@@ -1161,8 +1161,11 @@ describe('"This is still my product" (P2-S18)', () => {
       ...{ lastError, nextCheckAt: null, variant: null, gone: null, goneRun: null },
       ...{ blocked: false, product },
     }) as WatchListingView;
-  const REFUSED = card({ now: '900', refused: '700', taken: null }, 'other_id_here');
-  const TAKEN = card({ now: '700', refused: null, taken: { at: NEXT, before: '900' } }, null);
+  const REFUSED = card({ now: '900', refused: '700', taken: null, ended: null }, 'other_id_here');
+  const TAKEN = card(
+    { now: '700', refused: null, taken: { at: NEXT, before: '900' }, ended: null },
+    null,
+  );
   const posts = () => asked.filter((a) => a.method === 'POST');
   const said = (page: Awaited<ReturnType<typeof open>>) =>
     page
@@ -1198,7 +1201,7 @@ describe('"This is still my product" (P2-S18)', () => {
     listings = [REFUSED];
     const page = await open();
     answers['/watches/7/listings/3/product'] = { changed: false, listing: REFUSED };
-    listings = [card({ now: '900', refused: null, taken: null }, null)];
+    listings = [card({ now: '900', refused: null, taken: null, ended: null }, null)];
     await page.press(TAKE);
     expect(said(page)).toEqual([t.product.unchanged]);
     expect(buttons(page)).not.toContain(TAKE);

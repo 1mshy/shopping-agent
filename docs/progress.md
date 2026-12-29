@@ -92,6 +92,19 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - **Leaning against it, not told apart from chance** (100 rewrites an arm): a true statement that the person needed was gone in 19 and 27 (p 0.24), a product or search asked about was no longer named in 16 and 27 (p 0.08), a false statement was new in 1 and 3 (p 0.62).
   - Not fully blind: the readers' sessions showed them that main had shown raw markup twice and that a pull request waited on the run. No question asked about markup, and each reader says it used nothing of this.
 
+### 2026-12-29 · The card says when and why "this is still my product" ended (P2-S26a)
+
+- **Why:** when the shop answers with the listing's earlier product number again, the person's word ends by itself (P2-S18). Nothing said so: the first product's price was simply back.
+- **Now** the card says on which day the shop's answer ended it, on every watch that follows the listing, and where the other product is there again, before the button, that a new word ends in the same way. The words go with a new word, and 30 days after the end while the shop has the first product. No alert rule is changed.
+- **Nothing is stored for it, and there is no migration.** The time left out (`apart`) already ends a millisecond before the read that ended the word, so that read is the end. A field of its own in that record would have made an older build forget the time left out, for good.
+- One write is changed: a take-back sets the listing's last read time a millisecond later. Without it, after a take-back and a clock set back, the next read looked like an end.
+- **Three sentences of the draft were untrue in some state and were changed:** the number the listing had "first" (it can have changed before the word), that the app then takes "only" that number (a new one under the first title is accepted too), and that a new word ends "as soon as" the shop gives it (not at another address or without a price).
+- Measured on made-up shop histories of 60 days, against main: of 1,490 none differs, the whole database included. Of 170 with a take-back none; of 170 more with a clock that is 7 hours behind now and then, 2, in one stored time by the changed millisecond. Main's build going on with this build's file: 170 of 170 as on main.
+- **Not told:** an end by the first read after a word that was given while the clock stood behind the last read. The card then says nothing, or still tells the end before that one. The simulation found it, in 33 of the 1,490, since its shop answers in no time; with a minute between the press and the read the card was right at each of 77,751 checks. To mend it would leave more reads out of the judgement.
+- **Also left:** a new word taken back before anything was read leaves the words of the end before it, and the day the person said it is not told, since it is not kept.
+- 20 single breaks, each caught.
+- Not verified: a real shop.
+
 ### 2026-12-25 · A chat reply may write 4,096 tokens, thinking included (P2-8d-f17, PR 175, `02ff87a`)
 
 - **Why:** in the last live run two of the ten summaries of a long conversation were cut at 2,048 output tokens, 1,557 and 1,699 of them thinking, and the person got the fixed sentence.

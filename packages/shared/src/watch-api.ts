@@ -235,12 +235,15 @@ export interface UnblockResponse {
  * `refused`: the other number the last read was answered with and refused for; null once any other
  * read is the last. `taken`: a person said that what the shop has under `now` is still their
  * product, when, and the number the listing had `before`; null when nobody did, when it was taken
- * back, or when the listing has that number again.
+ * back, or when the listing has that number again. `ended`: the last such word ended by itself, at the
+ * read that found the product the listing had before; null when there was none, when one holds or was
+ * taken back, and 30 days after that read unless `refused` is there.
  */
 export interface ListingProductNumber {
   readonly now: string;
   readonly refused: string | null;
   readonly taken: { readonly at: Timestamp; readonly before: string } | null;
+  readonly ended: Timestamp | null;
 }
 
 /** POST …/product answers the listing, and whether its number changed: false on an old page. */
