@@ -3,6 +3,7 @@
 // directory under `src/` and is re-exported here; the test helpers (the in-memory run store and
 // stored-run replay) are `@agentic-dasher/agent/testing` (src/testing.ts).
 export * from './prompts/chat.ts';
+export * from './prompts/health-probe.ts';
 export * from './prompts/prompt.ts';
 export * from './prompts/search.ts';
 export * from './record/payload.ts';
