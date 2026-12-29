@@ -104,6 +104,18 @@ export type ListingReadIdentifiers = z.infer<typeof ListingReadIdentifiers>;
 /** The platform's own id of a product, as `listing.platform_product_id` holds one (migration 0018). */
 export const PlatformProductId = z.string().min(1).max(64);
 
+/** What a listing was before its address was taken for another product's (S§5.8). */
+const ListingBefore = z.strictObject({
+  id: PlatformProductId,
+  title: z.string(),
+  sku: z.string().nullable(),
+  externalId: z.string().nullable(),
+  condition: Condition,
+  variant: z.record(z.string(), z.string()),
+  identifiers: ListingReadIdentifiers.nullable(),
+  variantsSeen: VariantsSeen.nullable(),
+});
+
 /**
  * `listing.other_product_json` (migration 0019, S§5.8 "Another product at the listing's address"):
  * the shop's answer under another product id than the listing's, and what a person said of it. Each
@@ -111,25 +123,14 @@ export const PlatformProductId = z.string().min(1).max(64);
  * time. `taken`: the person said it is still their product; when (the first time, where they said it
  * again of another one), and what the listing was before. `apart`: that has ended, taken back or
  * because the first product answered again; from when to when its reads were the other product's.
+ * `anew`: the watches that followed the listing are archived, and a later one's search found another
+ * product there, which the listing is now; since when (no earlier read counts), and what it was.
  */
 export const ListingOtherProduct = z.strictObject({
   refused: z.strictObject({ id: PlatformProductId, at: Timestamp }).optional(),
-  taken: z
-    .strictObject({
-      at: Timestamp,
-      before: z.strictObject({
-        id: PlatformProductId,
-        title: z.string(),
-        sku: z.string().nullable(),
-        externalId: z.string().nullable(),
-        condition: Condition,
-        variant: z.record(z.string(), z.string()),
-        identifiers: ListingReadIdentifiers.nullable(),
-        variantsSeen: VariantsSeen.nullable(),
-      }),
-    })
-    .optional(),
+  taken: z.strictObject({ at: Timestamp, before: ListingBefore }).optional(),
   apart: z.strictObject({ from: Timestamp, to: Timestamp }).optional(),
+  anew: z.strictObject({ at: Timestamp, before: ListingBefore }).optional(),
 });
 export type ListingOtherProduct = z.infer<typeof ListingOtherProduct>;
 

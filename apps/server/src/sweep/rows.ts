@@ -235,7 +235,8 @@ export function trackedMembers(db: Database, watchId: number): Member[] {
 
 /**
  * Only what was read of the listing's own product: nothing of the time a person took another product
- * for it, once that word has ended (migration 0019, other-product.ts `apart`). Every query that judges
+ * for it, once that word has ended (migration 0019, other-product.ts `apart`), and, while the listing
+ * has begun anew as another product, nothing from before that (`anew`). Every query that judges
  * the listing by its reads, or shows one as how it stands now, uses it; the history and the chart
  * show every read.
  */
@@ -246,9 +247,11 @@ export function itsOwn(db: Database, listingId: number): SQL | undefined {
     .from(l)
     .where(eq(l.id, listingId))
     .get();
-  const apart = row && otherProductOf(row)?.apart;
-  return (
-    apart && sql`${schema.priceObservation.observedAt} not between ${apart.from} and ${apart.to}`
+  const { apart, anew } = (row && otherProductOf(row)) ?? {};
+  const { observedAt } = schema.priceObservation;
+  return and(
+    apart && sql`${observedAt} not between ${apart.from} and ${apart.to}`,
+    anew && gte(observedAt, anew.at),
   );
 }
 

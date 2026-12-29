@@ -13,11 +13,18 @@
 //
 // `apart` is one time, from the first word to the last end: what the listing's own product was read
 // for between two words is left out with the rest.
+//
+// `anew` is no person's word (P2-S29). The watches that followed the listing are archived, and the
+// search of a later one found another product at its address: the listing begins anew as that product.
+// Its number is not known until a read gives it, and no read made before counts for it, so the new
+// watch gets what a listing of its own would give it. It ends by itself when the first product's
+// number answers again: the listing is what it was, with its history, and the time between is `apart`.
 import { ListingOtherProduct, ListingReadIdentifiers, VariantsSeen } from '@agentic-dasher/shared';
 import type { CheckRow, ListingRow } from './rows.ts';
 
 type Holds = Pick<ListingRow, 'otherProduct'>;
 type Taken = NonNullable<ListingOtherProduct['taken']>;
+type Anew = NonNullable<ListingOtherProduct['anew']>;
 
 /** The stored record, or null when there is none (or it does not parse). */
 export function otherProductOf(listing: Holds): ListingOtherProduct | null {
@@ -57,7 +64,24 @@ export function takenNumber(listing: Holds): Taken | null {
   return otherProductOf(listing)?.taken ?? null;
 }
 
+/** Since when the listing is another product's than its archived watches followed, or null. */
+export function anewOf(listing: Holds): Anew | null {
+  return otherProductOf(listing)?.anew ?? null;
+}
+
 type Patch = Partial<ListingRow>;
+
+/** What the listing is now, to be put back later. Only for one whose product number is known. */
+const asItIs = (listing: ListingRow): Taken['before'] => ({
+  id: listing.platformProductId as string,
+  title: listing.title,
+  sku: listing.sku,
+  externalId: listing.externalId,
+  condition: listing.condition,
+  variant: listing.variant,
+  identifiers: ListingReadIdentifiers.safeParse(listing.identifiers).data ?? null,
+  variantsSeen: VariantsSeen.safeParse(listing.variantsSeen).data ?? null,
+});
 
 /**
  * The listing with the refused id for its own. `at`: no read made before the word is as late. A word on
@@ -66,28 +90,21 @@ type Patch = Partial<ListingRow>;
 export function takeNumber(listing: ListingRow, id: string, at: string): Patch {
   const { refused: _, ...rest } = otherProductOf(listing) ?? {};
   if (takenNumber(listing) !== null) return { platformProductId: id, otherProduct: rest };
-  const before = {
-    id: listing.platformProductId as string,
-    title: listing.title,
-    sku: listing.sku,
-    externalId: listing.externalId,
-    condition: listing.condition,
-    variant: listing.variant,
-    identifiers: ListingReadIdentifiers.safeParse(listing.identifiers).data ?? null,
-    variantsSeen: VariantsSeen.safeParse(listing.variantsSeen).data ?? null,
-  };
-  return { platformProductId: id, otherProduct: { ...rest, taken: { at, before } } };
+  return { platformProductId: id, otherProduct: { ...rest, taken: { at, before: asItIs(listing) } } };
 }
 
 /** The listing as it was before the word `taken`; `to` is the time of the last read made under it. */
 export function takeNumberBack(listing: ListingRow, taken: Taken, to: string | null): Patch {
   const { id, ...before } = taken.before;
-  const earlier = otherProductOf(listing)?.apart;
+  const { apart: earlier, anew } = otherProductOf(listing) ?? {};
   const apart = to !== null && to >= taken.at ? { from: earlier?.from ?? taken.at, to } : earlier;
   return {
     platformProductId: id,
     ...before,
-    otherProduct: apart === undefined ? null : { apart },
+    otherProduct: orNull({
+      ...(apart === undefined ? {} : { apart }),
+      ...(anew === undefined ? {} : { anew }),
+    }),
   };
 }
 
@@ -100,4 +117,47 @@ export function wordEnded(listing: ListingRow, id: string | null, atMs: number):
   if (taken === null || taken.before.id !== id) return null;
   // Every read of a listing is later than the one before it (check.ts), so this one stays outside.
   return takeNumberBack(listing, taken, new Date(atMs - 1).toISOString());
+}
+
+/**
+ * The listing as the product a search found there: `title` and `sku` are the result's, and nothing
+ * else is known of it. `at` is later than every read it has. Where it began anew before, the way back
+ * stays to what it was before the first time. Only for a listing whose product number is known.
+ */
+export function beginAnew(
+  listing: ListingRow,
+  { title, sku }: Pick<ListingRow, 'title' | 'sku'>,
+  at: string,
+): Patch {
+  const { apart, anew } = otherProductOf(listing) ?? {};
+  return {
+    title,
+    sku,
+    platformProductId: null,
+    externalId: null,
+    condition: 'unknown',
+    identifiers: null,
+    variantsSeen: null,
+    otherProduct: {
+      ...(apart === undefined ? {} : { apart }),
+      anew: { at, before: anew?.before ?? asItIs(listing) },
+    },
+  };
+}
+
+/** Whether an answer under this id is the product the listing was before it began anew. */
+export const isFirstProduct = (listing: Holds, id: string | null): boolean =>
+  id !== null && anewOf(listing)?.before.id === id;
+
+/**
+ * The listing as it was before it began anew, where a good read at `atMs` gave it the first product's
+ * id; null for any other read. A person's word given meanwhile ends with it.
+ */
+export function anewEnded(listing: ListingRow, id: string | null, atMs: number): Patch | null {
+  const anew = anewOf(listing);
+  if (anew === null || !isFirstProduct(listing, id)) return null;
+  const { id: first, ...before } = anew.before;
+  const from = otherProductOf(listing)?.apart?.from ?? anew.at;
+  const to = new Date(atMs - 1).toISOString();
+  return { platformProductId: first, ...before, otherProduct: { apart: { from, to } } };
 }

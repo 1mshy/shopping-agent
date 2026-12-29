@@ -114,7 +114,7 @@ import {
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
-import { afterRead, wordEnded } from './other-product.ts';
+import { afterRead, anewEnded, isFirstProduct, wordEnded } from './other-product.ts';
 import { productIdToKeep, sameProductPage, skusOf, type Whose, whoseAnswer } from './own.ts';
 import {
   CHECK_DEADLINE_MS,
@@ -421,7 +421,10 @@ function judgedReaders(
       const outcome = await reader.read(request, context);
       if (outcome.kind === 'not_applicable' || outcome.product === undefined) return outcome;
       const { product } = outcome;
-      const judged = whoseAnswer(listing, product, titles);
+      // The first product of a listing that began anew is its own again (other-product.ts).
+      const judged: Whose = isFirstProduct(listing, product.id)
+        ? { whose: 'own', by: 'product' }
+        : whoseAnswer(listing, product, titles);
       if (judged.whose !== 'other') {
         seen.stated = product;
         seen.judged = judged;
@@ -952,8 +955,11 @@ async function runCheck(
         const idToKeep = (l: ListingRow, first: boolean) =>
           read.rung === 'api' && stated !== null ? productIdToKeep(l, stated, judged, first) : null;
         const found = listingById(db, listingId) as ListingRow;
-        // Its first product answers again: a person's word for another one ends with this read.
-        const ended = wordEnded(found, idToKeep(found, false), atMs);
+        // Its first product answers again: a person's word for another one ends with this read, and
+        // so does the listing's time as another one that a search found there.
+        const ended =
+          anewEnded(found, read.rung === 'api' ? (stated?.id ?? null) : null, atMs) ??
+          wordEnded(found, idToKeep(found, false), atMs);
         const fresh: ListingRow = { ...found, ...ended };
         const adopt: Partial<ListingRow> = {};
         if (fresh.currency === 'unknown' && r.currency !== 'unknown') adopt.currency = r.currency;

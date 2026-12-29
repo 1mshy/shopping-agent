@@ -85,7 +85,14 @@ import {
   verdictKeys,
 } from '../sweep/identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
-import { refusedNumber, takeNumber, takeNumberBack, takenNumber } from '../sweep/other-product.ts';
+import {
+  anewOf,
+  beginAnew,
+  refusedNumber,
+  takeNumber,
+  takeNumberBack,
+  takenNumber,
+} from '../sweep/other-product.ts';
 import { hasHadTitle, titleKey } from '../sweep/own.ts';
 import { GONE_RECHECK_MS, readWatchRules } from '../sweep/policy.ts';
 import {
@@ -1250,6 +1257,61 @@ export function createWatchService(deps: WatchServiceDeps) {
     return out;
   }
 
+  /** Now, or the millisecond after the listing's last read where the clock is behind that. */
+  function afterReads(listingId: number, nowIso: string): string {
+    const last = latestObservation(db, listingId)?.observedAt;
+    return last === undefined || last < nowIso ? nowIso : iso(Date.parse(last) + 1);
+  }
+
+  /**
+   * What a result may do to a listing whose other watches are all archived. `anew`: its last read was
+   * refused by its product number, no person said that the other product is theirs, and the result, of a
+   * title it has never had, is `exact` for this watch, which nobody marked wrong. `own`: this watch was
+   * there when it began anew, so it writes as a watch alone does. Null: nothing, as beside any other.
+   * Never where the result's options are not the listing's.
+   */
+  function besideArchived(
+    w: WatchRow,
+    saved: { readonly listing: ListingRow; readonly store: StoreRow },
+    { c, link }: { readonly c: Candidate; readonly link: string },
+    found: {
+      readonly title: string;
+      readonly variant: Record<string, string>;
+      readonly strangers: boolean;
+    },
+    asked: MatchAsked,
+    specFp: string,
+  ): 'anew' | 'own' | null {
+    const { listing: l, store } = saved;
+    const stored = new Map(
+      Object.entries(l.variant).map(([k, v]) => [canonicalText(k), canonicalText(v)]),
+    );
+    const fits = Object.entries(found.variant).every(
+      ([k, v]) => stored.get(canonicalText(k)) === canonicalText(v),
+    );
+    if (!fits) return null;
+    const begun = anewOf(l);
+    if (begun !== null && w.createdAt <= begun.at) return 'own';
+    if (!found.strangers || takenNumber(l) !== null) return null;
+    if (refusedNumber(l, checkOf(db, l.id)) === null) return null;
+    const said = cachedVerdict(db, specFp, verdictKeys(l, store, l.sku), CODE_ONLY_VERSIONS);
+    if (said?.decidedBy === 'person' && said.relation !== 'exact') return null;
+    const text = (v: unknown, max: number): string | null =>
+      typeof v === 'string' && v.trim() !== '' && v.length <= max ? v.trim() : null;
+    const { relation } = decideMatch({
+      asked,
+      listing: {
+        title: found.title,
+        brand: text(c.brand, 200),
+        mpn: text(c.mpn, 64),
+        gtin: text(c.gtin, 32),
+        variant: l.variant,
+        url: link,
+      },
+    });
+    return relation === 'exact' ? 'anew' : null;
+  }
+
   /**
    * Links one candidate: tiers 1-2 of the matcher (or a person's cached verdict, which wins) decide;
    * only `exact` is tracked, everything else is a candidate the UI shows as unconfirmed. A person's choice
@@ -1258,6 +1320,11 @@ export function createWatchService(deps: WatchServiceDeps) {
    * never had the result's title. Taken out of the watch it would not be read again, also once its
    * own product is back. The title is written on the listing all the same, so it has had it from then
    * on: that product's reads are taken for its own, and the next such result takes it out.
+   *
+   * A listing that other watches have as well keeps its title, SKU and options. Where all of those are
+   * archived, for good, and its reads are refused as another product's, a result that is `exact` for
+   * this watch makes the listing begin anew as that product (sweep/other-product.ts): its title would
+   * otherwise never be learnt and every read refused. Its options stay, as does all that a person said.
    */
   function linkCandidate(
     w: WatchRow,
@@ -1286,28 +1353,41 @@ export function createWatchService(deps: WatchServiceDeps) {
         .get()?.role;
     // One shared row can serve several watches. A different result's display title or options
     // must not change the catalogue identity and check request already used by another watch.
-    const shared = o
-      .select({ id: watchListing.id })
+    const others = o
+      .select({ archivedAt: watch.archivedAt })
       .from(watchListing)
+      .innerJoin(watch, eq(watch.id, watchListing.watchId))
       .where(and(eq(watchListing.listingId, listingId), ne(watchListing.watchId, w.id)))
-      .limit(1)
-      .get();
+      .all();
+    const shared = others.length > 0;
     // A listing pinned to a variant keeps what its reads gave it: a search result names no variant.
     const pinned = pinOf(saved.listing);
-    const keep = shared !== undefined || pinned !== null;
+    const strangers =
+      saved.listing.platformProductId !== null &&
+      titleKey(title) !== '' &&
+      !hasHadTitle(saved.listing, title, () => titlesOf(db, saved.listing));
+    const beside =
+      shared && pinned === null && others.every((other) => other.archivedAt !== null)
+        ? besideArchived(w, saved, entry, { title, variant, strangers }, asked, specFp)
+        : null;
+    const keep = pinned !== null || (shared && beside === null);
     const current = keep
       ? saved.listing
       : {
           ...saved.listing,
           title: title || saved.listing.title,
-          variant,
-          sku: text(c.sku, 256) ?? saved.listing.sku,
+          variant: shared ? saved.listing.variant : variant,
+          sku: text(c.sku, 256) ?? (beside === 'anew' ? null : saved.listing.sku),
         };
     const keys = verdictKeys(current, saved.store, saved.listing.sku);
     const verdict = cachedVerdict(db, specFp, keys, CODE_ONLY_VERSIONS);
     if (!keep) {
       o.update(listing)
-        .set({ title: current.title, variant: current.variant, sku: current.sku })
+        .set(
+          beside === 'anew'
+            ? beginAnew(saved.listing, current, afterReads(listingId, nowIso))
+            : { title: current.title, variant: current.variant, sku: current.sku },
+        )
         .where(eq(listing.id, listingId))
         .run();
     }
@@ -1367,12 +1447,13 @@ export function createWatchService(deps: WatchServiceDeps) {
         },
       });
       saveCodeDecision(db, specFp, keys, decision, nowIso);
+      if (beside === 'anew') {
+        // Also as the listing it was, for the time its first product is back.
+        const first = verdictKeys(saved.listing, saved.store, saved.listing.sku);
+        saveCodeDecision(db, specFp, first, decision, nowIso);
+      }
       relation = decision.relation;
     }
-    const strangers =
-      saved.listing.platformProductId !== null &&
-      titleKey(title) !== '' &&
-      !hasHadTitle(saved.listing, title, () => titlesOf(db, saved.listing));
     const role: WatchListingRole =
       relation === 'exact' || undecided || (strangers && roleOf() === 'tracked')
         ? 'tracked'
