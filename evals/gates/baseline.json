@@ -1,8 +1,8 @@
 {
   "formatVersion": 1,
-  "commit": "229aebdbd7a293963232e4534be8b7c0aac220bc",
-  "ruling": "No older case edited, removed or skipped since a2f084e0; 19 cases added by PR 202 (P2-C4-f1, docs/spec.md 5.5 and 5.8, docs/progress.md of 2026-12-29). (1) The new area drop-own-condition, 17 cases: \"a drop they find is told only if this listing was dearer at an earlier read in the window (30 days, 500 reads at most) in the condition it has now\" (spec 5.8, \"A drop is of the same goods\"; the orchestrator, 2026-12-29, open to the owner). (2) reference-price, 2 cases and the source they quote, no older line touched: \"A price of a page that says only \"used\" never counts\" (spec 5.8, \"Reference price\"; the owner, 2026-12-28, P2-C4). The rulings behind the baseline before this one stand in docs/progress.md under P2-G1-f5 (PR 200)",
-  "fingerprint": "698a5fb2dc38a445aafbc4ed8d80d386bbf7083dc4599b6cfc42d02ebd6d24f8",
+  "commit": "05caea8663cf8859a9725c8a0de045b52f48405b",
+  "ruling": "No case added, edited, removed or skipped since 229aebdb. One text changed: rule (c) of the alert-price-rules contract, the second read that confirms a drop, by PR 135 (P2-S5, docs/spec.md 5.8, docs/progress.md of 2026-12-29). \"Checks that failed between the two, for whatever reason, are passed over when the later price is within 1% of the earlier (inclusive); when it is not, the later read waits for the next\" (spec 5.8, \"Alert rules\"; the orchestrator, 2026-12-23 and 2026-12-29, open to the owner). No case has a failed read between two low reads, so the corpus does not hold this rule: the tests of packages/core do. The rulings behind the baseline before this one stand in docs/progress.md under P2-G1-f6 (PR 203)",
+  "fingerprint": "c244970a92c5e926e0c94dc218d15ddfef97648961a03ccd061d0708807e531a",
   "harness": "289f7f8701553690eb5683099ca418f59fa1b1e5d685b2ad2077d30a5f15b6d4",
   "areas": {
     "alert-delivery-gating": {
@@ -25,7 +25,7 @@
       }
     },
     "alert-price-rules": {
-      "files": "2a6b4a90bf78671e074511df3aff2bf66ecee2873804634009be1233040802da",
+      "files": "fbfb8c047620ff6988f3dadf4193b47067129c708b7f11aa6ead596fce5ee692",
       "cases": {
         "target-reached-below-fires": "other:ab0c9d5a3053a1fb7b54b5351182c8bdca090b1e662e628534dbbdcfa0b45443",
         "target-not-reached-just-above-is-silent": "other:c240d98a483504ba0e512bdd5d7f048a38846b3b30a1c9c075f424e15cc47740",
