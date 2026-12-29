@@ -2836,7 +2836,14 @@ At most five agents at a time, reviewers included. The owner's message carried t
 - **PR 189's entry is in `docs/progress.md`,** from its description and its review.
 - **PR 178:** main merged in without conflict, head `811529177e08725671e13c9a23c2c595260e05ec`, pushed; my checks and CI run. PR 192 has changed code beside it since its last review, so a short look at the merge comes first (`brief-review-178d.md`).
 - **Five agents started with this entry:** that look; the short look at PR 194 (`brief-review-194.md`); PR 193's fragile test (`brief-p2-s21b-test.md`, tests only, its full review follows); P2-C4's build (`brief-p2-c4-build.md`); P2-S26a's build (`brief-p2-s26a.md`).
-- **Next as places come free:** PR 193's full review; P2-8d-f27 onto main once PR 178 is in; P2-S27's brute force; main's own gap found by it.
+- **PR 178, my checks on `81152917` (23:54 to 23:55): install, lint, typecheck, build and test exit 0, 13,898 tests in 536 files.** Both CI jobs green (seen 00:04). It waits for the look at the merge.
+- **PR 194 merged (00:05, `41767a5b`), P2-S24-f1.** The independent look (`reports/review-194.md`): merge this head, three lows. 18 of 18 deliveries go out beside a bad stored row (base 15); of 71 single faults the 46 in the later-read part fall back with one log line and the 25 in the alert's own records still throw; over 4,000 random histories no "Now" of a replaced price in 2,797 messages with a later read; 10 of 10 breaks caught. Left:
+  - A passing database fault in the later-read part also sends the old price as "Now", and that delivery is then done; before, the next pass said it right. As the brief asked. The spec's sentence for it goes in with PR 193's merge of main.
+  - `conditionSaidLast` passes over a title between the two reads it looks at, so "last listed as" can name the wrong condition (2 of 709 held messages, in histories wilder than a shop's); its comment promises more than it does. Owed, small.
+  - A listing marked wrong or taken off the watch still sends its waiting alert, with `fitsWatch: true`, as before. **For the owner.**
+- **P2-S27, second part, started (00:06; `brief-p2-s27b.md`):** the closed definition and the brute force only, then a hand-back.
+- **PR 193's builder merges main in after the test mend;** P2-C4's builder merges main in too.
+- **Next as places come free:** PR 193's full review; P2-8d-f27 onto main once PR 178 is in; main's own gap found by P2-S27.
 
 ### Phase 2 exit gates
 
