@@ -74,9 +74,9 @@ model steps are recorded as lost; the row only a model could decide reads "Uncon
 could not tell...", held to a sentence written in the drill; the watch path's reads, alerts and
 deliveries equal the control arm's, and none is more than a minute later (a tick of the sweep); the
 outage has one notice that names both endpoints as down, at the first slot that can see it, and one
-that names both as back, at the first slot after it. That first slot is the second where the health job finds the outage by
-itself (one run that cannot reach an endpoint is not evidence yet), and the first where searches
-opened the breakers before it.
+that names both as back, at the first slot after it. The first slot that can see it is the second
+where the health job finds the outage by itself (one run that cannot reach an endpoint is not
+evidence yet), and the first where searches opened the breakers before it.
 
 The server's jobs ask the model for its free record, and for one small call an endpoint and slot once
 that endpoint is notified as down (the health probe, S§5.7). Here that call is what says "is back",

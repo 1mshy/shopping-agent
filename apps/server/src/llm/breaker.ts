@@ -2,9 +2,10 @@
 // (migration 0010: consecutive_failures, last_failure_at, breaker_open_until; 0022: worked_at, the
 // last call that worked with none failed since, for the health job), behind the interface the
 // harness calls (`EndpointBreaker`, packages/agent run.ts). The harness decides what is evidence (a
-// 429, a refusal, a bad request and a cancel are never reported); this counts what it reports. Writes go through `briefly`, so a locked database costs a model call at most 250 ms:
-// a write that cannot get the lock is dropped and logged by code, and until a later write lands the
-// breaker answers from what this process holds. State is in the row, so it survives a restart.
+// 429, a refusal, a bad request and a cancel are never reported); this counts what it reports. Writes
+// go through `briefly`, so a locked database costs a model call at most 250 ms: a write that cannot
+// get the lock is dropped and logged by code, and until a later write lands the breaker answers from
+// what this process holds. State is in the row, so it survives a restart.
 //
 // After the open window one trial call is let through, and the breaker reads open to every other
 // caller while it is out; its failure opens the window again at once, its success closes the
