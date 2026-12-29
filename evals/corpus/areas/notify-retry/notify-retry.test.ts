@@ -49,6 +49,9 @@ function check(c: NotifyRetryCase): void {
         throw new TypeError(`${c.id}: ${a.status} is not a failure status`);
       }
     }
+    if (input.attempts.at(-1)?.kind === 'unanswered' && (input.unanswered ?? 0) < 1) {
+      throw new TypeError(`${c.id}: the last try is not counted as unanswered`);
+    }
     if (c.expected.action === 'attempt' || c.expected.action === 'not_due') {
       throw new TypeError(`${c.id}: a due-check answer after an attempt`);
     }

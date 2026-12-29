@@ -1,7 +1,7 @@
 // A push that this app cuts off itself while it is on its way (P2-S20): the outbox run is ended by
 // its deadline, because the machine slept or its clock was put forward or the queue was long, or
 // the server stops. It ended `failed` and was never sent again. Real scheduler and outbox; the
-// clock, the timers (the request's own 10 s limit too) and, but for one test, the receivers are
+// clock, the timers (the request's own 30 s limit too) and, but for one test, the receivers are
 // the test's. Each test makes its own of all these (`world`), and they stop with it.
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -269,9 +269,11 @@ describe('a push on its way when the machine sleeps or its clock is put forward'
     sleepMac(2.5 * MIN);
     await pass(3 * SEC);
     away = false;
-    const took = await until(() => delivery(0, hook)?.state === 'accepted', 300);
-    expect(delivery(0, hook)?.state).toBe('accepted');
-    expect(took).toBeLessThanOrEqual(90);
+    const took = await until(() => delivery(0, hook)?.state === 'accepted', 600);
+    // Each nap ran a request past its own limit, not the run past its deadline: two tries without an
+    // answer, and 5 min after the second (unanswered.test.ts).
+    expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 3, unanswered: 2 });
+    expect(took).toBeLessThanOrEqual(30 + 5 * 60 + 60);
     expect(errors).toEqual([]);
   });
 
@@ -348,7 +350,7 @@ describe('a push on its way when the server is stopped', () => {
   });
 });
 
-it('a request that ran out of its own 10 s is not called stopped by this app', async () => {
+it('a request that ran out of its own 30 s is not called stopped by this app', async () => {
   const { tmp, clock, secrets, pass, channel, recordAlert, receivers, sleepOnTimers } = world();
   const hook = channel('webhook', 'hook');
   recordAlert();
@@ -362,9 +364,9 @@ it('a request that ran out of its own 10 s is not called stopped by this app', a
   await pass(2 * MIN);
   expect((await running).deliveries.find((d) => d.channelId === hook)).toMatchObject({
     result: 'retry',
-    attempts: 4,
-    errorClass: 'transport',
-    detail: 'the request did not finish before its deadline',
+    attempts: 1,
+    errorClass: 'unanswered',
+    detail: 'no answer came before the deadline',
   });
 });
 
@@ -540,11 +542,13 @@ describe('what stands already when the run is cut', () => {
     expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 1 });
   });
 
-  it('a cut in the fourth attempt is tried again like one in the first', async () => {
+  it('a cut in the fourth attempt is tried again like one in the first, the next one keeps its place', async () => {
     const w = world();
     const { tmp, clock, secrets, pass, channel, recordAlert, delivery, sleepOnTimers } = w;
     const hook = channel('webhook', 'hook');
     recordAlert();
+    recordAlert();
+    const place = delivery(1, hook)?.nextAttemptAt;
     const run = new AbortController();
     const reason = Object.assign(new Error('deadline'), { name: 'DeadlineReached' });
     let n = 0;
@@ -565,6 +569,7 @@ describe('what stands already when the run is cut', () => {
     await running;
     expect(n).toBe(4);
     expect(delivery(0, hook)).toMatchObject({ state: 'pending', outcome: 'retry', attempts: 4 });
+    expect(delivery(1, hook)).toMatchObject({ attempts: 0, nextAttemptAt: place });
     await laterPass(w);
     expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 5 });
   });
@@ -657,10 +662,14 @@ describe('a receiver that never answers, while a sleep of 6 min cuts every run',
     expect(h.otherAccepted).toEqual(OTHER_CHANNEL);
   });
 
-  it('without the sleeps it is asked more often', async () => {
-    const h = await history(world(), false, () => true);
-    expect(h.requests).toBeGreaterThan(40);
-    expect(h.shortestGap).toBeLessThanOrEqual(12);
-    expect(h.accepted.every((s) => s > 0)).toBe(true);
+  it('without the sleeps it is asked no more often, and nothing is lost', async () => {
+    const w = world();
+    const h = await history(w, false, () => true);
+    expect(h.requests).toBeLessThanOrEqual(13);
+    expect(h.shortestGap).toBeGreaterThanOrEqual(60);
+    // The receiver is well at the end; each has its next try within its wait, 15 min by then.
+    const all = () => deliveriesOf(w.tmp.db).every((d) => d.state === 'accepted');
+    expect(await w.until(all, 20 * 60)).toBeLessThanOrEqual(15 * 60);
+    expect(all()).toBe(true);
   });
 });

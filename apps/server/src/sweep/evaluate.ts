@@ -66,7 +66,8 @@
 //   condition, their latest priced observations, market = the user's country): an outlier needs the
 //   read before it to be an observation that confirmOutlierRead confirms (within 1%, same path and
 //   rung). And an alert already on its way holds a repeat: while the watch's newest price event is
-//   awaiting delivery, a new one is recorded only for a price below it.
+//   awaiting delivery, a new one is recorded only for a price below it. One that ended without an
+//   answer on a push channel is not on its way, also while another channel still waits (recordAlert).
 //
 // evaluateRestock (restock.ts), when watch.restock_enabled_at is set:
 //   watch.currency, targetPrice   as above; restockRuleOnSince = watch.restock_enabled_at;
@@ -103,10 +104,12 @@ import type { Market } from '@agentic-dasher/sources';
 import { eq, sql } from 'drizzle-orm';
 import {
   alertEventKey,
-  deliveryStatus,
+  answeredSince,
   gatingDeliveries,
+  holdStatus,
   lastAcceptedAlert,
   recordEventInTransaction,
+  replaceWaiting,
 } from '../notify/index.ts';
 import { conditionHoldOf } from './condition.ts';
 import { identityOf, type ListingIdentityVerdict, type VerdictVersions } from './identity.ts';
@@ -161,7 +164,8 @@ export type HeldReason =
   | 'outlier_unconfirmed'
   | 'outlier_not_judged'
   | 'awaiting_delivery'
-  | 'undelivered_recently';
+  | 'undelivered_recently'
+  | 'unanswered';
 
 export interface RuleResult {
   /** An event stands for this decision: recorded now, or found under its key. */
@@ -833,8 +837,13 @@ function evaluateRestockRule(
  * watch is still on its way (awaiting delivery) and this one is not below it. An undelivered
  * earlier alert (its push failed for good) holds a repeat that is not a lower price for the watch's
  * cooldown, counted from that event, so a broken channel cannot turn one drop into an alert per
- * read. A restock is never held here: a restock decision is a new out→in transition, already
- * deduplicated against the transition observations in the audit trail.
+ * read. One that ended without an answer may have arrived, so after that time too its own price is
+ * not told again, as with an accepted alert (`unchanged_price`), until the channel has accepted
+ * another message: then the alert may as well have been lost. Any other price is. With several push
+ * channels one that ended so is enough, whatever still waits on another. What is recorded takes the
+ * place of an older alert at the same price that still waits on a channel. A restock is never
+ * held here: a restock decision is a new out→in transition, already deduplicated against the
+ * transition observations in the audit trail.
  */
 function recordAlert(
   ctx: EvaluationContext,
@@ -855,26 +864,26 @@ function recordAlert(
   const previous =
     alert.kind === 'price_drop' ? latestEventOf(db, watch.id, alert.kind) : undefined;
   if (previous !== undefined && previous.key !== key && previous.observationId !== null) {
-    const status = deliveryStatus(gatingDeliveries(db, previous.id));
+    const status = holdStatus(gatingDeliveries(db, previous.id));
     // A push that failed for good leaves the alert `undelivered`: nothing counts as delivered, so
     // no cooldown can be read back, and without a bound every read would record the same alert
     // again. The bound comes from the audit trail, not from a delivery: within the watch's
     // cooldown of the previous event, only a lower price is news. Nothing is stamped (S§2.11).
     const recent =
-      status === 'undelivered' &&
+      (status === 'undelivered' || status === 'unanswered') &&
       ctx.now() - Date.parse(previous.createdAt) < watch.cooldownS * 1000;
-    if (status === 'awaiting_delivery' || recent) {
+    if (status === 'awaiting_delivery' || status === 'unanswered' || recent) {
       const before = observationById(db, previous.observationId);
-      const lower =
-        alert.kind === 'price_drop' &&
-        before !== undefined &&
-        before.effective !== null &&
-        before.currency === alert.price.currency &&
-        alert.price.amountMinor < before.effective;
-      if (!lower) {
+      const told = before?.currency === alert.price.currency ? before.effective : null;
+      const lower = told !== null && alert.price.amountMinor < told;
+      const held =
+        status !== 'unanswered' ||
+        recent ||
+        (alert.price.amountMinor === told && !answeredSince(db, previous));
+      if (held && !lower) {
         return {
           fired: false,
-          silence: recent ? 'undelivered_recently' : 'awaiting_delivery',
+          silence: status === 'undelivered' ? 'undelivered_recently' : status,
           eventId: null,
           created: false,
         };
@@ -892,5 +901,6 @@ function recordAlert(
       observationId: alert.observationId,
     },
   });
+  if (recorded.created && alert.kind === 'price_drop') replaceWaiting(db, recorded.event.id);
   return { fired: true, silence: null, eventId: recorded.event.id, created: recorded.created };
 }
