@@ -24,8 +24,8 @@ const both = [
   { by_search: 1, looked_for: asked('Sonex XM4'), match: 'exact' },
 ];
 /** The same with who started each: the second one `second`, the first the model. */
-const bothBy = (second: 'the person' | 'you') =>
-  both.map((s) => ({ ...s, started_by: s.by_search === 2 ? second : 'you' }));
+const bothBy = (second: 'the person' | 'the chat') =>
+  both.map((s) => ({ ...s, started_by: s.by_search === 2 ? second : 'the chat' }));
 interface Said {
   readonly listing_id?: number;
   readonly search_id?: number;
@@ -37,7 +37,7 @@ interface Said {
  * is past the bytes of all of it. The facts given last (P2-8d-f18) take what there is before it.
  */
 function expectNoRoomForStarters(calls: readonly Message[], note: string | undefined) {
-  const starters = (ids: readonly number[]) => new Map(ids.map((id) => [id, 'you'] as const));
+  const starters = (ids: readonly number[]) => new Map(ids.map((id) => [id, 'the chat'] as const));
   const said = withStarters({ calls: new Map(), list: note ?? null }, starters).list;
   expect(said).toContain('started_by');
   const beside = (list: string | null) =>

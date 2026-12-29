@@ -27,6 +27,7 @@ interface Fields {
 const MOST = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES;
 const WORDS = 'Note from code: these ids stand above. ';
 const PERSON: Starter = 'the person';
+const CHAT: Starter = 'the chat';
 const search = (query: string): Call => ['search_products', { query }];
 const look = (listing: number): Call => ['get_listing', { listing_id: listing }];
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
@@ -39,7 +40,7 @@ describe('who started a search, beside what it is said to have made', () => {
   /** Search 1 is the person's, 2 the model's; of 3 it is not known. */
   const known = new Map<number, Starter>([
     [1, PERSON],
-    [2, 'you'],
+    [2, CHAT],
   ]);
   const of = (ids: readonly number[]) => new Map([...known].filter(([id]) => ids.includes(id)));
   const callsOf = (...answers: (readonly object[])[]): Carried =>
@@ -88,7 +89,7 @@ describe('who started a search, beside what it is said to have made', () => {
       {
         ...{ listing_id: 5, last_search: { search_id: 2 } },
         searches: [
-          { by_search: 2, started_by: 'you' },
+          { by_search: 2, started_by: CHAT },
           { by_search: 1, started_by: PERSON },
         ],
       },
@@ -101,7 +102,7 @@ describe('who started a search, beside what it is said to have made', () => {
     expect(list?.startsWith(WORDS)).toBe(true);
     expect(entriesIn(list)).toEqual([
       { search_id: 1, headline: { store: 's' }, started_by: PERSON },
-      { listing_id: 6, searches: [{ by_search: 2, match: 'exact', started_by: 'you' }] },
+      { listing_id: 6, searches: [{ by_search: 2, match: 'exact', started_by: CHAT }] },
       { listing_id: 7, by_search: 1, match: 'variant' },
     ]);
   });
@@ -228,8 +229,8 @@ describe('what a refused reply is told to call a search of the person’s', () =
           noteFor(
             asked,
             [
-              [2, 'you'],
-              [8, 'you'],
+              [2, CHAT],
+              [8, CHAT],
             ],
             unnamed,
           ),
@@ -245,7 +246,7 @@ describe('what a refused reply is told to call a search of the person’s', () =
       [kettle],
       [
         [1, PERSON],
-        [2, 'you'],
+        [2, CHAT],
       ],
     );
     expect(listed).toContain(
@@ -259,8 +260,8 @@ describe('what a refused reply is told to call a search of the person’s', () =
   it('offers it for one that the model started and that has no name here', () => {
     const elsewhere = [
       [1, PERSON],
-      [2, 'you'],
-      [3, 'you'],
+      [2, CHAT],
+      [3, CHAT],
     ] as const;
     expect(noteFor([kettle], elsewhere)).toContain(
       `${listedAs(kettle)}; for any other search that you started say ${NO_NAME}. A placeholder`,
@@ -273,7 +274,7 @@ describe('what a refused reply is told to call a search of the person’s', () =
         [],
         [
           [1, PERSON],
-          [3, 'you'],
+          [3, CHAT],
         ],
       ),
     ).toContain(
@@ -295,7 +296,7 @@ describe('what a refused reply is told to call a search of the person’s', () =
         [
           [10, PERSON],
           [9, PERSON],
-          [4, 'you'],
+          [4, CHAT],
         ],
       ),
     ).toContain(THEIRS('{asked:9}, {asked:10}', MANY));
@@ -361,8 +362,8 @@ describe('in a conversation', () => {
     await t.ask(id, 'look at it', asks([look(1)]), says('It is {listing:1}.'));
     const all = [
       [5, PERSON],
-      [3, 'you'],
-      [2, 'you'],
+      [3, CHAT],
+      [2, CHAT],
       [1, PERSON],
     ];
     expect(starts(t.results(t.requests.length - 1)[0])).toEqual(all);

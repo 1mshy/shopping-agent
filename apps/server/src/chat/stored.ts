@@ -359,7 +359,7 @@ function startersOf(
     rows.flatMap(({ id, origin, budget }): (readonly [number, Starter])[] => {
       const refines = (budget as { refines?: unknown } | null | undefined)?.refines;
       if (origin === 'user' || refines != null) return [[id, 'the person']];
-      return origin === 'chat' ? [[id, 'you']] : [];
+      return origin === 'chat' ? [[id, 'the chat']] : [];
     }),
   );
 }

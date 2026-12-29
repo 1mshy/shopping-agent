@@ -136,7 +136,7 @@ function names(broken: Broken): string {
   /** What to call a search that is not listed: of the model's own alone where `theirs` says the rest. */
   const mine = (listed: readonly Nameable[], ofAny: string, ofYours: string) => {
     if (theirs === '') return `${ofAny} say ${NO_NAME}`;
-    const yours = [...(broken.inView ?? [])].flatMap(([id, by]) => (by === 'you' ? [id] : []));
+    const yours = [...(broken.inView ?? [])].flatMap(([id, by]) => (by === 'the chat' ? [id] : []));
     const all = [...yours, ...broken.unnamed, ...asked.map((s) => s.id)];
     return all.every((id) => listed.some((s) => s.id === id)) ? '' : `${ofYours} say ${NO_NAME}`;
   };

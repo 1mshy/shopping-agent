@@ -1,6 +1,8 @@
 // Who started each search that a look at a listing or the list of ids (untold.ts) speaks of (S§5.7 "Chat
-// run"): the person, on the search page, or the model that is told it ("you"). Told of neither, a model
-// called the person's search its own in two replies of five (live, P2-8d-f25).
+// run"): the person, on the search page, or the chat, which is the model that is told it. Told of neither,
+// a model called the person's search its own in two replies of five (live, P2-8d-f25). It is not named
+// "you": a model copied that as "a search you started", which tells the person that it was theirs (live,
+// P2-8d-f27). "The chat", the name its system prompt gives it, is true in whoever's mouth it stands.
 //
 // In what is carried of earlier turns it is the last thing given and the first left out: it takes only
 // room that nothing else took, and only money that the first call leaves. It is said of every search
@@ -16,7 +18,7 @@ import {
 import { noteBytes, UNTOLD_MAX_BYTES } from './untold.ts';
 import type { Fields } from './unusual.ts';
 
-export type Starter = 'the person' | 'you';
+export type Starter = 'the person' | 'the chat';
 /** By its id, who started each of these searches; one of which that is not known is absent. */
 export type Starters = ReadonlyMap<unknown, Starter>;
 

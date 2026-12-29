@@ -109,7 +109,7 @@ function given(
 
 /** The same without who started each search (P2-8d-f27), which is given after everything else. */
 const unmarked = (records: readonly Record[]): Record[] =>
-  JSON.parse(JSON.stringify(records).replaceAll(',"started_by":"you"', ''));
+  JSON.parse(JSON.stringify(records).replaceAll(',"started_by":"the chat"', ''));
 
 /** A record without the facts that go in last (`withFacts`), which may only be added to what `was` there. */
 function withoutFacts(now: Record, was: Record): Record {
@@ -860,7 +860,7 @@ describe('in a conversation', () => {
     // Who started each search takes least: it goes first of all, alone (P2-8d-f27).
     const [marked, second] = await finer(whole?.nanos ?? 0, 125_000);
     expect(marked?.records).toEqual(full?.records);
-    expect(JSON.stringify(full?.records)).toContain('"started_by":"you"');
+    expect(JSON.stringify(full?.records)).toContain('"started_by":"the chat"');
     const all = unmarked(full?.records ?? []);
     expect(second?.records).toEqual(all);
     // Then the facts that were given last, alone.
