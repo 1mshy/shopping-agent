@@ -399,7 +399,14 @@ export function newestStatedCondition(
   return row?.stated ?? null;
 }
 
-/** The newest read of the listing that stated a condition, or gave a title that `names` one. */
+/** How many of the newest reads that gave either `newestReadNaming` looks at first. */
+const NEAR = 20;
+
+/**
+ * The newest read of the listing that stated a condition, or gave a title that `names` one. The last
+ * few are looked at first, and only their titles are judged. Only where none of those is it are all
+ * the listing's titles judged, each once, and all its reads looked through, once.
+ */
 export function newestReadNaming(
   db: Database,
   listingId: number,
@@ -407,20 +414,26 @@ export function newestReadNaming(
 ): ObservationRow | undefined {
   const o = schema.priceObservation;
   const t = schema.listingTitle;
-  // Each title once, however many reads gave it; as one value, for a listing can have had many.
+  const own = and(eq(o.listingId, listingId), sweepObservation(), itsOwn(db, listingId));
+  const stated = sql<number>`${o.statedCondition} <> 'unknown'`;
+  const near = db.orm
+    .select({ id: o.id, stated, title: t.title })
+    .from(o)
+    .leftJoin(t, eq(t.id, o.statedTitleId))
+    .where(and(own, sql`(${stated} or ${o.statedTitleId} is not null)`))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(NEAR)
+    .all();
+  const found = near.find((r) => r.stated || (r.title !== null && names(r.title)));
+  if (found) return db.orm.select().from(o).where(eq(o.id, found.id)).get();
+  if (near.length < NEAR) return undefined;
   const titles = db.orm.select().from(t).where(eq(t.listingId, listingId)).all();
-  const naming = JSON.stringify(titles.filter((r) => names(r.title)).map((r) => r.id));
+  // Numbers of our own table, written out: there can be more than a statement binds.
+  const naming = sql.raw(titles.flatMap((r) => (names(r.title) ? [r.id] : [])).join());
   return db.orm
     .select()
     .from(o)
-    .where(
-      and(
-        eq(o.listingId, listingId),
-        sql`(${o.statedCondition} <> 'unknown' or ${o.statedTitleId} in (select value from json_each(${naming})))`,
-        sweepObservation(),
-        itsOwn(db, listingId),
-      ),
-    )
+    .where(and(own, sql`(${stated} or ${o.statedTitleId} in (${naming}))`))
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(1)
     .get();
