@@ -48,6 +48,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Found, not mended: the rows of a carried search and of a carried watch list still say the other product's stock as of then; `get_listing`'s own answer has the same mix under `last_search`; and **with the clock set back after the word and before the next check, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product**, which touches watches and alerts.
 - Not verified: anything with a real model.
 
+### 2026-12-29 · The corpus baseline taken again (P2-G1-f5)
+
+- `evals/gates/baseline.json` was last taken at PR 123 (2026-12-23). The corpus drill therefore failed on main `a2f084e0`: all 991 cases it held were there, unchanged and passing, but the corpus harness and two area folders had been edited since, and 12 cases were not counted.
+- **No older case was edited, removed, renamed or skipped.** Two pull requests touched the corpus, each with its ruling:
+  - PR 141 (P2-T1): a limit of 120 s a case in the harness: "a raised limit on honest work was allowed from the unit's first brief" (ledger, 2026-12-24); no case asserted speed.
+  - PR 193 (P2-S21b): 12 new cases, 9 in `notify-retry` and 3 in `alert-delivery-gating`, for the alert that is never answered (ledger, 2026-12-25: "an end after 12 such tries (22.6 h) in words that do not claim it never came; refused and never connected go on without end as today"). That entry and its pull request say 11; there are 12.
+- **One older case means less than it did, with the same input and result:** `timeout-is-retried-as-a-transport-error` now stands for a connection not made in time. A request that was sent and not answered waits as `unanswered`, by the same ruling. Its description still says "A request timeout", and the older cases of that area still quote the spec's sentence from before the ruling. Left as they are: no corpus file is changed here.
+- The new baseline holds all 1,003 cases of 30 areas, none outside and none pending. Critical cases before and after: 162 (currency 79, variant 14, stale 10, fabricated 59). The 12 new ones are about delivery and stand for none of the four words. On the committed baseline the drill passes, 1,003 of 1,003.
+- It bites: in a scratch copy a case changed in its wording alone, one removed and one skipped each fail the drill by name, tried on a new case and on a critical one (6 of 6). So does the product with a 13th try, and the untouched copy passes.
+- What the count does not hold is as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
+
 ### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
 
 - Four lows of PR 168's review, all in `evals/gates`. No product code changed, and nothing was sent to a live model.
