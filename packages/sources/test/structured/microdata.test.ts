@@ -126,6 +126,16 @@ describe('microdata: rules', () => {
     });
   });
 
+  it.each([
+    ['UsedCondition', 'used'],
+    ['DamagedCondition', 'unknown'],
+  ])('reads %s as %s', (stated, condition) => {
+    const html = product(
+      `<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="price" content="9.00"><meta itemprop="priceCurrency" content="CAD"><link itemprop="itemCondition" href="https://schema.org/${stated}"></div>`,
+    );
+    expect(expectRead(read(html)).condition).toBe(condition);
+  });
+
   it('two prices in one product scope are multiple_prices', () => {
     const html = product(
       '<span itemprop="price">10.00</span><span itemprop="price">12.00</span><meta itemprop="priceCurrency" content="CAD">',

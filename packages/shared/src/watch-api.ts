@@ -318,9 +318,12 @@ export interface WatchListingView {
   readonly storeHost: string;
   readonly trustTier: TrustTier;
   readonly trustReasons: readonly string[];
-  /** The newest condition its page stated: a later read that states none does not take it back. */
+  /**
+   * The newest condition its page stated: a later read that states none does not take it back. Where
+   * that is only `used`, which has no grade, the word its title or an option gives (S§5.5).
+   */
   readonly condition: Condition;
-  /** No read has stated one. Shown with a flag; left out of the reference (S§5.8). */
+  /** No read has stated one. Shown with a flag; left out of the reference, as `used` is (S§5.8). */
   readonly conditionUnknown: boolean;
   /** Whether alerts can come of it, and if not, why; null for a listing the watch does not follow. */
   readonly alerts: ListingAlerts | null;

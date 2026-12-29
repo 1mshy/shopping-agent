@@ -337,6 +337,16 @@ describe('a later read of another condition', () => {
     expect(first).toBe(`CA$350.00 ${at}. ${OWN}`);
   });
 
+  it('says "used" of the read whose page states it, and "new" of the one after', async () => {
+    own({ statedCondition: 'used' });
+    read(12, { effective: 44999, statedCondition: 'new' });
+    const { title, first } = await sent();
+    expect(title).toBe(`Price alert (new): ${TITLE}`);
+    expect(first).toBe(
+      `CA$449.99 (new) ${at}. This alert was for CA$399.99 (used), read at 2026-11-17 09:29 UTC.`,
+    );
+  });
+
   it('puts no older read’s condition on the last one', async () => {
     own({ statedCondition: 'new' });
     read(5, { effective: 30000, statedCondition: 'refurbished' });
@@ -396,6 +406,49 @@ describe('a later read of another condition', () => {
         fitsWatch: false,
         observedAt: '2026-11-17T09:42:00.000Z',
       });
+    });
+
+    // A page that states used goods, and no grade (P2-C4).
+    it.each([
+      ['used', null, 'used'],
+      ['open box, as its title says', 'Sony WH-1000XM5 (Open Box)', 'open box'],
+    ])('is last listed as %s', async (_, title, says) => {
+      byName();
+      own({ statedCondition: 'new' });
+      const statedTitleId = title === null ? null : titled(title);
+      read(12, { effective: 5000, statedCondition: 'used', statedTitleId });
+      const { first, alert: a } = await sent();
+      expect(first).toBe(`No price that fits this watch ${at}: last listed as ${says}. ${OWN}`);
+      expect(a.laterRead).toMatchObject({
+        condition: title === null ? 'used' : 'open_box',
+        fitsWatch: false,
+      });
+    });
+
+    it.each([
+      ['an earlier read’s title', true],
+      ['its stored title', false],
+    ])('is open box where the used read gave no title and %s says so', async (_, byRead) => {
+      byName();
+      own({ statedCondition: 'new' });
+      const title = 'Sony WH-1000XM5 (Open Box)';
+      if (byRead) read(5, { statedCondition: 'unknown', statedTitleId: titled(title) });
+      else tmp.db.orm.update(schema.listing).set({ title }).run();
+      read(12, { effective: 5000, statedCondition: 'used', statedTitleId: null });
+      expect((await sent()).first).toBe(
+        `No price that fits this watch ${at}: last listed as open box. ${OWN}`,
+      );
+    });
+
+    it('is used again once a newer title no longer says open box', async () => {
+      byName();
+      own({ statedCondition: 'new' });
+      read(5, { statedCondition: 'used', statedTitleId: titled('Sony WH-1000XM5 (Open Box)') });
+      const statedTitleId = titled('Sony WH-1000XM5');
+      read(12, { effective: 5000, statedCondition: 'used', statedTitleId });
+      expect((await sent()).first).toBe(
+        `No price that fits this watch ${at}: last listed as used. ${OWN}`,
+      );
     });
 
     it('also where only an older read or the title said so', async () => {

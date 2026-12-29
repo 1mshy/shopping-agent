@@ -963,7 +963,9 @@ async function runCheck(
         if (placeholder && read.title !== null && read.title.trim() !== '') {
           adopt.title = read.title.trim().slice(0, 500);
         }
-        if (fresh.condition === 'unknown' && read.condition !== 'unknown') {
+        // `used` has no grade: a later statement takes its place, as it takes that of `unknown`.
+        const open = fresh.condition === 'unknown' || fresh.condition === 'used';
+        if (open && read.condition !== 'unknown') {
           adopt.condition = read.condition;
         }
         if ((fresh.sku ?? '') === '' && read.identifiers.sku !== null)

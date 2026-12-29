@@ -5,7 +5,7 @@ import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { carriedBy } from '../../src/chat/carried.ts';
-import { CARRIED_MAX_BYTES, CARRIED_MORE_BYTES } from '../../src/chat/carried-fit.ts';
+import { CARRIED_MAX_BYTES, CARRIED_MORE_BYTES, CONDITION } from '../../src/chat/carried-fit.ts';
 import { knownIds } from '../../src/chat/reply.ts';
 import { type Judgement, SEARCHES_PER_PAGE, storedReads } from '../../src/chat/stored.ts';
 import { noteBytes, UNTOLD_MAX_BYTES, untoldBy } from '../../src/chat/untold.ts';
@@ -326,15 +326,16 @@ describe('in a conversation', () => {
       await searchPage();
       await t.ask(id, 'look at it', asks([look(1)]), says('That.'));
       await t.ask(id, 'and?', says('It is {listing:1}.'));
-      // While no read says another thing the record has it as it was.
-      expect(sent().records).toMatchObject([{ listing_id: 1, condition: was }]);
-      expect(sent().records[0]).not.toHaveProperty('cond_then');
+      // Also while no read says another thing it is as of then: bare, it was taken for now (live, P2-8d-f16).
+      expect(sent().records).toMatchObject([{ listing_id: 1, cond_then: was }]);
+      for (const name of ['condition', 'cond_was'])
+        expect(sent().records[0]).not.toHaveProperty(name);
       await t.world.advance(DAY);
       t.swept(1, { effective: 5_000, statedCondition: now as never });
       await t.ask(id, 'and now?', says('Ok.'));
       const { records, list } = sent();
-      expect(records).toMatchObject([{ listing_id: 1, cond_then: was }]);
-      expect(records[0]).not.toHaveProperty('condition');
+      expect(records).toMatchObject([{ listing_id: 1, cond_was: was }]);
+      for (const name of ['condition', 'cond_then']) expect(records[0]).not.toHaveProperty(name);
       const first = list.find((e) => e.search_id === 1)?.headline;
       // Refurbished when it was searched, it was no first offer, and the list says of it what it said.
       if (first?.store)
@@ -342,7 +343,7 @@ describe('in a conversation', () => {
       // Beside a look of now there is one condition as of now, and it is that one.
       await t.ask(id, 'look again', asks([look(1)]), says('Ok.'));
       expect(sent().own).toMatchObject([{ condition_when_read: now }]);
-      expect(sent().records[0]).toMatchObject({ cond_then: was });
+      expect(sent().records[0]).toMatchObject({ cond_was: was });
     },
   );
 
@@ -356,8 +357,8 @@ describe('in a conversation', () => {
     t.swept(1, { effective: 5_000, statedCondition: 'refurbished' });
     await t.ask(id, 'and?', says('Ok.'));
     const [found, watches] = sent().records;
-    expect(found?.listings).toMatchObject([{ listing_id: 1, cond_then: 'new' }]);
-    expect(watches?.watches[0].first_tracked_listing).toMatchObject({ cond_then: 'new' });
+    expect(found?.listings).toMatchObject([{ listing_id: 1, cond_was: 'new' }]);
+    expect(watches?.watches[0].first_tracked_listing).toMatchObject({ cond_was: 'new' });
     expect(JSON.stringify(sent().records)).not.toContain('"condition":');
   });
 
@@ -393,12 +394,12 @@ describe('in a conversation', () => {
       for (const r of [stub, found]) expect(r).toHaveProperty('cut_to_fit');
       return [stub, found?.other_offers.find((o: Fields) => o.listing_id === used)];
     };
-    for (const of of await stubs()) expect(of).toMatchObject({ condition: 'refurbished' });
+    for (const of of await stubs()) expect(of).toMatchObject({ cond_then: 'refurbished' });
     await t.world.advance(DAY);
     t.swept(used, { effective: 5_000, statedCondition: 'new' });
     for (const of of await stubs()) {
-      expect(of).toMatchObject({ cond_then: 'refurbished' });
-      expect(of).not.toHaveProperty('condition');
+      expect(of).toMatchObject({ cond_was: 'refurbished' });
+      expect(of).not.toHaveProperty('cond_then');
     }
   });
 
@@ -424,7 +425,7 @@ describe('in a conversation', () => {
       await t.ask(id, 'and?', says('Ok.'));
       return sent().records.find((r) => r.listing_id === 1);
     };
-    const then = { cond_then: 'open_box', last_search: { cond_then: 'refurbished' } };
+    const then = { cond_was: 'open_box', last_search: { cond_was: 'refurbished' } };
     const whole = await record();
     expect(whole).toMatchObject(then);
     expect(whole).not.toHaveProperty('cut_to_fit');
@@ -434,7 +435,10 @@ describe('in a conversation', () => {
     expect(JSON.stringify([whole, stub])).not.toContain('"condition":');
   });
 
-  it('and nothing that was sent before is cut for it: each record is as long as it was', async () => {
+  it('and nothing that was sent before is cut for it: no name of a condition is longer than that was', async () => {
+    for (const name of Object.values(CONDITION)) {
+      expect(name.length).toBeLessThanOrEqual('condition'.length);
+    }
     const titles = [...'01234567'].map((s) => [
       urlOf(`shop-${s}`),
       { read: { title: `Acme ${s} `.padEnd(68, 'x') } },
@@ -465,8 +469,18 @@ describe('in a conversation', () => {
     const before = sizes.map(carried);
     for (const n of [1, 2, 3]) t.swept(n, { effective: 5_000, statedCondition: 'refurbished' });
     const after = sizes.map(carried);
-    expect(after.map((r) => r.replaceAll('"cond_then"', '"condition"'))).toEqual(before);
-    expect(after.every((r) => r.split('"cond_then"').length === 4)).toBe(true);
+    const rows = (records: readonly string[]) => records.map((r) => JSON.parse(r).listings);
+    for (const [i, now] of rows(after).entries()) {
+      const was = rows(before)[i];
+      // The three bytes that the three names are shorter by can let one row more in, and take none out.
+      expect(now.length).toBeGreaterThanOrEqual(was.length);
+      const named = JSON.stringify(now.slice(0, was.length)).replaceAll(
+        '"cond_was"',
+        '"cond_then"',
+      );
+      expect(named).toBe(JSON.stringify(was));
+    }
+    expect(after.every((r) => r.split('"cond_was"').length === 4)).toBe(true);
     // Rows were cut in some of them, or this would show nothing.
     expect(new Set(before.map((r) => JSON.parse(r).listings.length)).size).toBeGreaterThan(1);
   });
