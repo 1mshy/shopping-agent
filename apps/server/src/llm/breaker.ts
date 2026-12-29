@@ -52,7 +52,13 @@ export interface BreakerOptions {
   readonly log: (line: string) => void;
 }
 
-export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
+/** The breaker as the harness calls it, and its window alone, for what must not take the trial. */
+export interface PersistedBreaker extends EndpointBreaker {
+  /** Whether it is within its open window. Asking this lets no trial call through. */
+  windowOpen(): boolean;
+}
+
+export function persistedBreaker(options: BreakerOptions): PersistedBreaker {
   const { db, endpointId: id, now, log, connection, trial } = options;
   /** The row's breaker state, or null when the row is gone or is now another connection. */
   const select = (): State | null => {
@@ -115,22 +121,29 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
     }
   };
 
+  const windowOpen = (): boolean => {
+    const t = now();
+    const s = read();
+    if (s.openUntil === null) return false;
+    if (Date.parse(s.openUntil) > t + BREAKER_OPEN_MS) {
+      // Further ahead than a window can be: the clock was stepped back. At most one window.
+      const at = iso(t);
+      write((x) => ({
+        ...x,
+        lastFailureAt: x.lastFailureAt !== null && x.lastFailureAt > at ? at : x.lastFailureAt,
+        openUntil: iso(t + BREAKER_OPEN_MS),
+      }));
+      return true;
+    }
+    return Date.parse(s.openUntil) > t;
+  };
+
   return {
+    windowOpen,
     isOpen: () => {
+      if (windowOpen()) return true;
       const t = now();
-      const s = read();
-      if (s.openUntil !== null && Date.parse(s.openUntil) > t + BREAKER_OPEN_MS) {
-        // Further ahead than a window can be: the clock was stepped back. At most one window.
-        const at = iso(t);
-        write((x) => ({
-          ...x,
-          lastFailureAt: x.lastFailureAt !== null && x.lastFailureAt > at ? at : x.lastFailureAt,
-          openUntil: iso(t + BREAKER_OPEN_MS),
-        }));
-        return true;
-      }
-      if (s.openUntil !== null && Date.parse(s.openUntil) > t) return true;
-      if (s.failures < BREAKER_FAILURES) return false;
+      if (held.failures < BREAKER_FAILURES) return false;
       // After the window: one trial call at a time, for every served object of the connection.
       const start = trial.startedAt;
       if (start !== null && start <= t && t < start + BREAKER_TRIAL_MS) return true;

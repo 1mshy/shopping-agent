@@ -481,8 +481,8 @@ const TRIGGERS = [
 // 10 on chat_proposal and one on search_run.origin. 0016 adds 4 (one named): 2 on listing_title, 2 on
 // price_observation's new columns. 0017 adds one, on watch_listing.restock_held_through;
 // 0018 one, on listing.platform_product_id; 0019 one, on listing.other_product_json; 0020 three,
-// on delivery's new columns.
-const CHECK_COUNT = 280;
+// on delivery's new columns; 0021 one, on watch_listing.asks.
+const CHECK_COUNT = 281;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -575,7 +575,8 @@ describe('what only the SQL holds', () => {
       ],
       // 0014: when the watch began tracking the listing (S§5.2 "Currency steering").
       // 0017: what the restock rule passed over while the listing was held (S§5.8).
-      watch_listing: ['tracked_since', 'restock_held_through'],
+      // 0021: which of its own page's listings speaks for a link watch (S§5.8).
+      watch_listing: ['tracked_since', 'restock_held_through', 'asks'],
       job: ['retry_at'],
       job_run: ['reason', 'coalesced_slots', 'detail_json'],
       channel: ['name', 'created_at', 'disabled_at', 'removed_at'],
