@@ -2836,7 +2836,19 @@ At most five agents at a time, reviewers included. The owner's message carried t
 - **PR 189's entry is in `docs/progress.md`,** from its description and its review.
 - **PR 178:** main merged in without conflict, head `811529177e08725671e13c9a23c2c595260e05ec`, pushed; my checks and CI run. PR 192 has changed code beside it since its last review, so a short look at the merge comes first (`brief-review-178d.md`).
 - **Five agents started with this entry:** that look; the short look at PR 194 (`brief-review-194.md`); PR 193's fragile test (`brief-p2-s21b-test.md`, tests only, its full review follows); P2-C4's build (`brief-p2-c4-build.md`); P2-S26a's build (`brief-p2-s26a.md`).
-- **Next as places come free:** PR 193's full review; P2-8d-f27 onto main once PR 178 is in; P2-S27's brute force; main's own gap found by it.
+- **PR 178, my checks on `81152917` (23:54 to 23:55): install, lint, typecheck, build and test exit 0, 13,898 tests in 536 files.** Both CI jobs green (seen 00:04). It waits for the look at the merge.
+- **PR 194 merged (00:05, `41767a5b`), P2-S24-f1.** The independent look (`reports/review-194.md`): merge this head, three lows. 18 of 18 deliveries go out beside a bad stored row (base 15); of 71 single faults the 46 in the later-read part fall back with one log line and the 25 in the alert's own records still throw; over 4,000 random histories no "Now" of a replaced price in 2,797 messages with a later read; 10 of 10 breaks caught. Left:
+  - A passing database fault in the later-read part also sends the old price as "Now", and that delivery is then done; before, the next pass said it right. As the brief asked. The spec's sentence for it goes in with PR 193's merge of main.
+  - `conditionSaidLast` passes over a title between the two reads it looks at, so "last listed as" can name the wrong condition (2 of 709 held messages, in histories wilder than a shop's); its comment promises more than it does. Owed, small.
+  - A listing marked wrong or taken off the watch still sends its waiting alert, with `fitsWatch: true`, as before. **For the owner.**
+- **P2-S27, second part, started (00:06; `brief-p2-s27b.md`):** the closed definition and the brute force only, then a hand-back.
+- **PR 193's builder merges main in after the test mend;** P2-C4's builder merges main in too.
+- **PR 178 merged (00:15, `43f5cfe6`), P2-8d-f18, on the owner's yes, with its one missed line.** The look at the merge (`reports/review-178d.md`): merge after named changes, words only. 100 generated conversations: at most 20,468 bytes, 5,375 conditions, 4,550 stocks and 354 times with 0 wrong; PR 192's list the same to the byte in 100 of 100; 5 of 5 breaks caught. I made the five changes of words and one of main's own, with PR 194 merged in; my checks on `7b3c3a70` exit 0 (13,930 tests in 537 files), both CI jobs green. Left, small, a later unit:
+  - After "This is still my product" is taken back and before the next read, a carried look can show its own condition beside the other product's stock and time (`newestStock`, `carried.ts:169-174` and `:321-326`; 1 of 12 cases built for it, 0 of 354 generated).
+  - No chat test catches a carried condition that counts reads of an ended word; only an alert test in `product-number.test.ts` does.
+- **P2-8d-f27 goes on (00:16; `brief-p2-8d-f27-main2.md`),** a new builder: onto the main with PR 178, offline only. f25's 10 conversations with many searches are rows of their own. Then an independent code review, then the trial on my word.
+- **P2-8d-f22 and the next live run of the chat** (201 conversations, about USD 0.72) are free to start since PR 178 is in. They wait for a place, and the run for f27's answer, so that it is not paid twice.
+- **Next as places come free:** PR 193's full review; P2-8d-f22; main's own gap found by P2-S27.
 
 ### Phase 2 exit gates
 
