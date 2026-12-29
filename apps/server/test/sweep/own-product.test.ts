@@ -643,11 +643,12 @@ describe('a drop, with a refused answer between its two low reads', () => {
   const stranger = js({ ...GADGET, handle: 'gadget' }, `${GADGET_AT}.js`);
   const low = js({ variants: [{ id: 901, price: 8_000, sku: 'W-1' }] });
 
-  it.each<[string, Partial<typeof answers>]>([
+  const refusals: [string, Partial<typeof answers>][] = [
     ['other_id_here', { js: js(GADGET) }],
     ['other_id_elsewhere', { js: stranger, page: page('Gadget', '19.00', GADGET_AT) }],
     ['not_a_product_page', { js: NOT_FOUND, page: page('Deal', '5.00', `${HOST}/`) }],
-  ])('%s: told once its own product answers low again', async (cause, between) => {
+  ];
+  it.each(refusals)('%s: told once its own product answers low again', async (cause, between) => {
     const id = listingAt();
     for (let i = 0; i < 6; i++) await read(id);
     await read(id, { js: low });
@@ -658,6 +659,18 @@ describe('a drop, with a refused answer between its two low reads', () => {
     expect(eventsOf(tmp.db).map((e) => e.observationId)).toEqual([
       observationsOf(tmp.db, id).at(-1)?.id,
     ]);
+  });
+
+  it.each(refusals)('%s, then another low price: waits for the next read', async (_c, between) => {
+    const id = listingAt();
+    for (let i = 0; i < 6; i++) await read(id);
+    await read(id, { js: low });
+    await read(id, between);
+    const lower = js({ variants: [{ id: 901, price: 7_000, sku: 'W-1' }] });
+    await read(id, { js: lower });
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+    await read(id, { js: lower });
+    expect(eventsOf(tmp.db)).toHaveLength(1);
   });
 
   // The known gap of the rule above, which has no limit here: a page redirected to another product is
