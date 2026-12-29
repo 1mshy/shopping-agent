@@ -461,6 +461,32 @@ describe('a later read of another condition', () => {
       expect(a.laterRead).toMatchObject({ condition: null, fitsWatch: false });
     });
 
+    // Two reads, each with the condition it stated and the title it gave; then one with a plain title.
+    it.each([
+      [
+        'a title between',
+        ['new', 'Sony (Open Box)'],
+        ['unknown', 'Sony (Refurbished)'],
+        'refurbished',
+      ],
+      ['a title after used', ['used', 'Sony'], ['unknown', 'Sony (Open Box)'], 'open box'],
+      ['a title after refurbished', ['refurbished', null], ['unknown', 'Sony (Used)'], 'used'],
+      ['used after a title', ['unknown', 'Sony (Open Box)'], ['used', 'Sony'], 'used'],
+    ] as const)('is last listed as %s says, not a plain title later', async (_, one, two, says) => {
+      byName();
+      tmp.db.orm.update(schema.listing).set({ title: 'Sony WH-1000XM5 Refurbished' }).run();
+      own({ statedCondition: 'new' });
+      const plain = titled('Sony');
+      const idOf = (title: string | null) =>
+        title === 'Sony' ? plain : title === null ? null : titled(title);
+      read(5, { statedCondition: one[0], statedTitleId: idOf(one[1]) });
+      read(8, { statedCondition: two[0], statedTitleId: idOf(two[1]) });
+      read(12, { effective: 5000, statedCondition: 'unknown', statedTitleId: plain });
+      expect((await sent()).first).toBe(
+        `No price that fits this watch ${at}: last listed as ${says}. ${OWN}`,
+      );
+    });
+
     /** An older title holds it, and its page has stated new since. */
     const only = `No price that fits this watch ${at}.`;
     const refurbishedTitle = () => titled('Sony WH-1000XM5 (Refurbished)');

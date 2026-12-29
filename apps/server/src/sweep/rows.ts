@@ -11,7 +11,6 @@ import {
   eq,
   exists,
   gte,
-  isNotNull,
   isNull,
   lte,
   or,
@@ -377,19 +376,28 @@ export function newestStatedCondition(
   return row?.stated ?? null;
 }
 
-/** The newest read of the listing that stated a condition, or that gave a title. */
-export function newestReadWith(
+/** The newest read of the listing that stated a condition, or gave a title that `names` one. */
+export function newestReadNaming(
   db: Database,
   listingId: number,
-  what: 'condition' | 'title',
+  names: (title: string) => boolean,
 ): ObservationRow | undefined {
   const o = schema.priceObservation;
-  const gave =
-    what === 'title' ? isNotNull(o.statedTitleId) : sql`${o.statedCondition} <> 'unknown'`;
+  const t = schema.listingTitle;
+  // Each title once, however many reads gave it; as one value, for a listing can have had many.
+  const titles = db.orm.select().from(t).where(eq(t.listingId, listingId)).all();
+  const naming = JSON.stringify(titles.filter((r) => names(r.title)).map((r) => r.id));
   return db.orm
     .select()
     .from(o)
-    .where(and(eq(o.listingId, listingId), gave, sweepObservation(), itsOwn(db, listingId)))
+    .where(
+      and(
+        eq(o.listingId, listingId),
+        sql`(${o.statedCondition} <> 'unknown' or ${o.statedTitleId} in (select value from json_each(${naming})))`,
+        sweepObservation(),
+        itsOwn(db, listingId),
+      ),
+    )
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(1)
     .get();
