@@ -88,8 +88,8 @@ hear. In `error_503` the free record tells nothing apart: it is answered in the 
 arm or during `hang`, on one before the "down" or after the "back", on a second for an endpoint at one
 slot, on one that no run row holds, and on one to an endpoint whose breaker is open. It reads each
 call as the server heard it: the stored key and model, no tools, thinking off, at most 16 output
-tokens. And it fails when a breaker has counted a failure over a slot, when nobody searches: a probe
-that fails is not to be counted. In `error_503` a probe is sent and fails at every slot after the
+tokens. And it fails when a breaker has counted a failure over one of the slots 1 to 5, when nobody
+searches: a probe that fails is not to be counted. In `error_503` a probe is sent and fails at every slot after the
 "down" but slot 5, where the second searches have just opened the breakers, and the arm shows that
 none of them brings a "back" before the server answers again.
 
@@ -109,6 +109,10 @@ What it does not show:
   over is one no job ran in, so every arm steps through the minute after each read, where the outbox
   sends an alert, whether or not it searches there. `--real-time` waits
   instead (control and `refused`, five slots and one of recovery), after a jumped baseline.
+- **A failure other than a 503.** No other failed answer is played: a "back" after a 401, a 404, a 429
+  or a probe that timed out would not be seen here (`apps/server/test/llm` has such cases).
+- **A failure counted late.** From slot 6 on the breakers are read only after the health run, so a
+  failed probe counted there is not seen, and "open" is as that run left it.
 - **One notice per outage.** "Fires once" is read per endpoint: with a planner and a judge on one
   server, one outage gives two notices. The record holds both numbers.
 - **Whose probe was heard.** Both endpoints have one server, key and model, so the server's side gives

@@ -163,7 +163,7 @@ export interface ArmRecord {
     readonly heard: readonly { readonly keyed: boolean; readonly body: unknown }[];
     /** The endpoints whose probe was recorded, one entry a probe. */
     readonly probed: readonly number[];
-    /** The endpoints whose breaker was open as the slot began. */
+    /** The endpoints whose breaker was open as the slot began; from slot 6 on, after its health run. */
     readonly open: readonly number[];
     /** The endpoints whose breaker counted a failed call from then on: nobody searches meanwhile. */
     readonly failed: readonly number[];
