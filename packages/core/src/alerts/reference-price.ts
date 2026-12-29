@@ -140,8 +140,8 @@ function adoptCurrency(
 /**
  * Works the reference out afresh: the user-confirmed price in the watch's currency, else the median
  * of the eligible listings' latest prices (eligible: the watch's product, `exact` with verified
- * identity, a known condition other than `used`, a real read; only the new first-party retail ones when any exist),
- * with an even count rounded half up. `keep` when that equals the watch's reference (price and
+ * identity, a known condition other than `used`, a real read; only the new first-party retail ones
+ * when any exist), with an even count rounded half up. `keep` when that equals the watch's reference (price and
  * kind) in an adopted currency, `set` otherwise. Refuses with a RangeError a negative or unsafe
  * amount.
  */

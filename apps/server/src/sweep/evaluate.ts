@@ -41,7 +41,8 @@
 //   confirmed listing adopts watch.currency (S§5.8 Intake), so a target can be compared.
 //
 // Both alert rules leave out a listing held for its condition (condition.ts): one the lookup found
-// that says it is not new, on a watch that does not ask for that. The reference still counts it, unless its condition is `used`.
+// that says it is not new, on a watch that does not ask for that. The reference still counts it,
+// unless its condition is `used`.
 //
 // evaluatePriceAlert (price-rules.ts), for the listing just read, when it is confirmed, not gone,
 // its store is not blocked and it is not held for its condition:

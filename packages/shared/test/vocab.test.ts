@@ -59,6 +59,7 @@ const SPEC: [list: string, schema: string, where: string, values: string[]][] = 
       'new',
       'open_box',
       'refurbished',
+      'used',
       'used_like_new',
       'used_good',
       'used_fair',

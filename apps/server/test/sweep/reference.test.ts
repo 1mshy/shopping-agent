@@ -178,6 +178,73 @@ describe('a listing whose condition is unknown', () => {
   });
 });
 
+// A price read while the page says "used" never counts (P2-C4, owner 2026-12-28), whatever the
+// listing's own column holds: that keeps what was stated before it, or takes what comes after it.
+describe('a page that states used goods', () => {
+  type Said = NonNullable<Parameters<typeof readOf>[0]>['condition'];
+  function saying(condition: 'new' | 'unknown' = 'unknown') {
+    const listingId = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db), condition });
+    const watchId = insertWatch(tmp.db, clock);
+    follow(tmp.db, watchId, listingId);
+    const read = async (said: Said, ...prices: number[]) => {
+      for (const sticker of prices) {
+        const read = readOf({ condition: said, sticker });
+        const deps = depsOf(tmp, clock, async () => ({
+          ...{ kind: 'read' as const, read, candidates: read.candidates, methods: [] },
+        }));
+        clock.advance(30 * MIN);
+        await checkListing(deps, listingId, { force: true });
+      }
+      return watchRow(tmp.db, watchId)?.referencePrice;
+    };
+    return { listingId, read };
+  }
+
+  it('gives no reference', async () => {
+    const { listingId, read } = saying();
+    expect(await read('used', 10_000, 10_000, 10_000)).toBeNull();
+    expect(listingRow(tmp.db, listingId)?.condition).toBe('used');
+  });
+
+  it('new, then used: the reference stays that of the new ones', async () => {
+    const { listingId, read } = saying();
+    expect(await read('new', 20_000, 20_000)).toBe(20_000);
+    expect(await read('used', 5_000, 5_000, 5_000, 5_000)).toBe(20_000);
+    expect(listingRow(tmp.db, listingId)?.condition).toBe('new');
+    expect(await read('new', 20_000)).toBe(20_000);
+  });
+
+  it('used, then new: only what was read as new counts', async () => {
+    const { listingId, read } = saying();
+    await read('used', 5_000, 5_000, 5_000, 5_000);
+    expect(await read('new', 20_000, 20_000)).toBe(20_000);
+    expect(listingRow(tmp.db, listingId)?.condition).toBe('new');
+  });
+
+  it('nor does a read after it that states nothing, until one states another condition', async () => {
+    const { read } = saying();
+    await read('new', 20_000, 20_000);
+    await read('used', 5_000);
+    expect(await read('unknown', 5_000, 5_000, 5_000, 5_000)).toBe(20_000);
+  });
+
+  it('also where it was stated before the days that the reference looks at', async () => {
+    const { read } = saying();
+    await read('new', 20_000);
+    await read('used', 5_000);
+    clock.advance(60 * 24 * 60 * MIN);
+    // Every read in the window states nothing: the goods are used still.
+    const before = await read('unknown', 5_000, 5_000);
+    expect(before).not.toBe(5_000);
+    expect(await read('new', 20_000, 20_000)).toBe(20_000);
+  });
+
+  it('a grade counts as it did', async () => {
+    const { read } = saying();
+    expect(await read('used_good', 5_000, 5_000, 5_000)).toBe(5_000);
+  });
+});
+
 describe('only in-stock reads count towards the reference', () => {
   it('out-of-stock reads at a placeholder price do not turn a steady price into a drop', async () => {
     const { listingId, watchId, url } = watched();
