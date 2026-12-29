@@ -480,8 +480,9 @@ const TRIGGERS = [
 // watch_listing.tracked_since. 0015 adds 21 (4 named): 2 on chat_conversation, 8 on chat_message,
 // 10 on chat_proposal and one on search_run.origin. 0016 adds 4 (one named): 2 on listing_title, 2 on
 // price_observation's new columns. 0017 adds one, on watch_listing.restock_held_through;
-// 0018 one, on listing.platform_product_id; 0019 one, on listing.other_product_json.
-const CHECK_COUNT = 277;
+// 0018 one, on listing.platform_product_id; 0019 one, on listing.other_product_json; 0020 three,
+// on delivery's new columns.
+const CHECK_COUNT = 280;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -590,6 +591,9 @@ describe('what only the SQL holds', () => {
       ],
       // 0009: the gone reads since the page last answered, and a moved URL (S§5.8).
       listing_check: ['gone_since', 'gone_reason', 'gone_reads', 'moved_to'],
+      // 0020: the tries that got no answer, when their wait was last cut short, and why a failed one
+      // ended (S§5.11).
+      delivery: ['unanswered', 'woken_at', 'end_reason'],
       // 0010: the endpoint's wire, name, times, prices, probe time and circuit breaker (S§4.4,
       // S§5.7).
       llm_endpoint: [

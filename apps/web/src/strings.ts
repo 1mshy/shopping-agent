@@ -106,6 +106,8 @@ export const t = {
   delivery: {
     accepted: 'delivered',
     awaiting_delivery: 'awaiting delivery',
+    // MAX_UNANSWERED (packages/core): apps/server/test/notify/unanswered.test.ts holds the two together.
+    unanswered: 'sent 12 times, but no answer came: it may have arrived',
     undelivered: 'not delivered',
   } as Record<string, string>,
   open: 'Open',
@@ -309,6 +311,11 @@ export const t = {
     } as Record<string, string>,
     taken: (when: string) =>
       `Since ${when} the app takes another product number at this link as this product, because you said that it is still your product. This holds for every watch that follows this listing.`,
+    /** `when`: the read at which the word ended by itself (`endedText`). */
+    ended: (when: string) =>
+      `You said that what the store has here under another product number is still your product. On ${when} the store answered at this link with the product number this listing had before you said so, and that ended it: the app went back to that product, for every watch that follows this listing.`,
+    sayAgain:
+      'You can say it again. It ends in the same way once the app reads the product at this link with the number this listing has now.',
     versions:
       'The last read showed no price for the version followed here. If the store made the versions of your product again, such as its sizes, open the link, choose yours there, and paste the address of that page on the Watches page.',
     takeBack: 'This is not my product after all: stop using its prices',
@@ -491,6 +498,8 @@ export const t = {
   confirmChannelRemoval: (name: string) => `Remove “${name}”?`,
   cancelChannel: 'Cancel',
   test: 'Test',
+  testWaiting: 'Test sent. Waiting for the answer: this can take up to 30 seconds.',
+  testUnanswered: 'Test: no answer came. The message may have arrived all the same.',
   testResult: (text: string) => `Test: ${text}`,
   enabled: 'on',
   disabled: 'off',

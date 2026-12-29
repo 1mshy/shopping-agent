@@ -11,7 +11,6 @@ import {
   eq,
   exists,
   gte,
-  isNotNull,
   isNull,
   lte,
   or,
@@ -252,6 +251,29 @@ export function itsOwn(db: Database, listingId: number): SQL | undefined {
   );
 }
 
+/**
+ * When the last word for another product ended by itself: the time of the read that ended it. Null
+ * where there was none, one holds, or the person took the last one back. Nothing is stored for it, so
+ * that a build which does not know it loses nothing: `apart` ends a millisecond before that read
+ * (other-product.ts `wordEnded`), and no read is made a millisecond after a take-back
+ * (watches/service.ts `setProductNumber`).
+ */
+export function wordEndedAt(
+  db: Database,
+  listing: Pick<ListingRow, 'id' | 'otherProduct'>,
+): string | null {
+  const record = otherProductOf(listing);
+  if (record?.apart === undefined || record.taken !== undefined) return null;
+  const at = new Date(Date.parse(record.apart.to) + 1).toISOString();
+  const o = schema.priceObservation;
+  const read = db.orm
+    .select({ id: o.id })
+    .from(o)
+    .where(and(eq(o.listingId, listing.id), eq(o.observedAt, at), sweepObservation()))
+    .get();
+  return read === undefined ? null : at;
+}
+
 /** Up to and including the observation `upTo` (by time, then id); every one without it. */
 function until(upTo: ReadPoint | null): SQL | undefined {
   const o = schema.priceObservation;
@@ -377,19 +399,41 @@ export function newestStatedCondition(
   return row?.stated ?? null;
 }
 
-/** The newest read of the listing that stated a condition, or that gave a title. */
-export function newestReadWith(
+/** How many of the newest reads that gave either `newestReadNaming` looks at first. */
+const NEAR = 20;
+
+/**
+ * The newest read of the listing that stated a condition, or gave a title that `names` one. The last
+ * few are looked at first, and only their titles are judged. Only where none of those is it are all
+ * the listing's titles judged, each once, and all its reads looked through, once.
+ */
+export function newestReadNaming(
   db: Database,
   listingId: number,
-  what: 'condition' | 'title',
+  names: (title: string) => boolean,
 ): ObservationRow | undefined {
   const o = schema.priceObservation;
-  const gave =
-    what === 'title' ? isNotNull(o.statedTitleId) : sql`${o.statedCondition} <> 'unknown'`;
+  const t = schema.listingTitle;
+  const own = and(eq(o.listingId, listingId), sweepObservation(), itsOwn(db, listingId));
+  const stated = sql<number>`${o.statedCondition} <> 'unknown'`;
+  const near = db.orm
+    .select({ id: o.id, stated, title: t.title })
+    .from(o)
+    .leftJoin(t, eq(t.id, o.statedTitleId))
+    .where(and(own, sql`(${stated} or ${o.statedTitleId} is not null)`))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(NEAR)
+    .all();
+  const found = near.find((r) => r.stated || (r.title !== null && names(r.title)));
+  if (found) return db.orm.select().from(o).where(eq(o.id, found.id)).get();
+  if (near.length < NEAR) return undefined;
+  const titles = db.orm.select().from(t).where(eq(t.listingId, listingId)).all();
+  // Numbers of our own table, written out: there can be more than a statement binds.
+  const naming = sql.raw(titles.flatMap((r) => (names(r.title) ? [r.id] : [])).join());
   return db.orm
     .select()
     .from(o)
-    .where(and(eq(o.listingId, listingId), gave, sweepObservation(), itsOwn(db, listingId)))
+    .where(and(own, sql`(${stated} or ${o.statedTitleId} in (${naming}))`))
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(1)
     .get();

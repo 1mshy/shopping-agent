@@ -183,6 +183,22 @@ export function takenText(
 }
 
 /**
+ * That such a word ended by itself, when and why; where the page offers to say it again
+ * (`productOffer`), also how that one would end. Null where none did, or it is long past (the server
+ * decides: `ListingProductNumber.ended`).
+ */
+export function endedText(
+  l: Pick<WatchListingView, 'role' | 'lastError' | 'product'>,
+  watch: Pick<WatchView, 'status'>,
+  time: TimeText,
+): string | null {
+  const ended = l.product?.ended ?? null;
+  if (ended === null) return null;
+  const said = t.product.ended(time(ended));
+  return productOffer(l, watch) === null ? said : `${said} ${t.product.sayAgain}`;
+}
+
+/**
  * Said beside a target price that the last price read already meets, so that its first alert is no
  * surprise (S§5.8: a target fires when it is reached, moved or not). `target` is what is typed, in
  * the currency it would be saved in. Only a price that an alert would compare with it counts: of a

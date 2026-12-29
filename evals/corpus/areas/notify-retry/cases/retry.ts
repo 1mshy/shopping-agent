@@ -22,6 +22,22 @@ const after = (...attempts: AttemptResult[]): NotifyRetryInput => ({
   now: NOW,
   attempts,
 });
+/** The `n`th try of a delivery, over all its passes, that connected and got no answer. */
+const unanswered = (n: number, ...before: AttemptResult[]): NotifyRetryInput => ({
+  kind: 'after_attempt',
+  now: NOW,
+  attempts: [...before, { kind: 'unanswered' }],
+  unanswered: n,
+});
+const backOff = (minutes: number): NotifyRetryDecision => ({
+  action: 'back_off',
+  outcome: 'retry',
+  notBefore: plus(minutes * 60),
+});
+const SPEC_UNANSWERED = {
+  how: 'spec',
+  ref: 'S§5.11 Retry policy: a message the channel may have taken without an answer is sent again after 1, 5, 15 and 60 minutes, then every 3 hours, and ends after 12 such tries (P2-S21b, ruled 2026-12-25)',
+} as const;
 const dns: AttemptResult = { kind: 'transport_error', cause: 'dns' };
 const connect: AttemptResult = { kind: 'transport_error', cause: 'connect' };
 const status = (code: number, retryAfter: string | null = null): AttemptResult => ({
@@ -128,6 +144,8 @@ export const retryCases: readonly NotifyRetryCase[] = [
     notes:
       'S§5.11 does not say what follows the 15 s retry. The predecessor returned an error for that dispatch and, because nothing was accepted, sent again on the next sweep; with an outbox that is the delivery staying pending for the next pass (no provider deadline).',
   },
+  // Since P2-S21b this is a connection not made in time; a request sent and not answered is
+  // `unanswered` (its cases are at the end).
   {
     id: 'timeout-is-retried-as-a-transport-error',
     what: 'A request timeout counts as a transport error',
@@ -373,5 +391,48 @@ export const retryCases: readonly NotifyRetryCase[] = [
     ],
     notes:
       'reports/2026-09-18-reliability.md: the actual notification transport received HTTP 503 then HTTP 200 in the freeze test.',
+  },
+  ...(
+    [
+      [1, 1],
+      [2, 5],
+      [3, 15],
+      [4, 60],
+      [5, 180],
+      [11, 180],
+    ] as const
+  ).map(
+    ([n, minutes]): NotifyRetryCase => ({
+      id: `unanswered-${n}-waits-${minutes}-min`,
+      what: `The ${n}. try without an answer is followed by one ${minutes} min later, not in this pass`,
+      input: unanswered(n),
+      expected: backOff(minutes),
+      from: [SPEC_UNANSWERED],
+      divergence: `The predecessor sent it again after 2 s, whatever the channel had taken (${TN}:128: a ReadTimeout is transient).`,
+    }),
+  ),
+  {
+    id: 'unanswered-12-ends-the-delivery',
+    what: 'The 12th try without an answer is the last',
+    input: unanswered(12),
+    expected: { action: 'give_up', outcome: 'failed' },
+    from: [SPEC_UNANSWERED],
+    divergence:
+      'The predecessor had no end: an alert that no channel accepted was sent on every sweep.',
+  },
+  {
+    id: 'unanswered-after-a-503-is-counted-by-its-own-number',
+    what: 'A 503 and then silence: the wait goes by the tries without an answer, not by the attempts',
+    input: unanswered(1, status(503)),
+    expected: backOff(1),
+    from: [SPEC_UNANSWERED],
+    divergence: 'The predecessor waited 5 s after the second failure of any kind.',
+  },
+  {
+    id: 'a-refusal-after-unanswered-tries-is-retried-in-the-pass',
+    what: 'A connection error is retried after 2 s, however often the message went unanswered before',
+    input: { kind: 'after_attempt', now: NOW, attempts: [connect], unanswered: 11 },
+    expected: wait(2000),
+    from: [SPEC_UNANSWERED, SPEC_RETRY],
   },
 ];
