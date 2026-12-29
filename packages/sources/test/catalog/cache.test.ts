@@ -175,7 +175,7 @@ describe('the cache', () => {
     const cache = createCatalogCache(c.monotonic);
     const lead = { withoutPrice: () => lead } as unknown as CatalogLead;
     const given: CatalogLead[] = [lead];
-    cache.set('k', given, noDrops());
+    cache.set('k', given, noDrops(), { products: 1, total: null });
     given.push(lead);
     given.length = 0;
     const held = cache.get('k');

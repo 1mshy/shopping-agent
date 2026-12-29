@@ -48,6 +48,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Found, not mended: the rows of a carried search and of a carried watch list still say the other product's stock as of then; `get_listing`'s own answer has the same mix under `last_search`; and **with the clock set back after the word and before the next check, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product**, which touches watches and alerts.
 - Not verified: anything with a real model.
 
+### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
+
+- The question was whether to ask the Shopify Catalog for 50 products and not 20. **Asking for more brings nothing: without credentials Shopify now cuts every answer to 10 products and says so** (`pagination_limit_clamped`), in 157 of 157 answers, at 20 and at 50. Each says it has 20 and offers a second page, which the search does not ask for. On 2026-11-23 a limit of 20 brought 20.
+- Measured on the gold set's 39 development products in CA, US and DE: 117 pairs at limit 20, and 40 of them (14 products) at 50 too. 159 requests to the Catalog, at least 3.2 s apart, all answered; no shop, search engine or model was asked. For 97 of the 117 pairs the query is the typed name, not a planner's.
+- **Line (a), a median of at least 1 new shop a pair whose offer the code matcher does not refuse: MISSED, the median is 0** (3 such shops in 40 pairs; in 33 pairs the ten products are the same). Line (b), their share not refused at least half that of the first answer: met, 3 of 6 against 149 of 230, on too few offers to mean anything. So the limit stays 20.
+- Where the 1,170 offers of the 117 answers at limit 20 end: 655 handed on to be read, **316 dropped for their currency (27%; 12 of 120 on 2026-11-23)**, 199 past two listings a shop. No other reason occurred. Of those handed on the matcher does not refuse 388 (59%); a pair has a median of 3 shops with such an offer, and 11 pairs have none.
+- The currency drop is the spec's rule (S§5.3) and was not changed. The matcher does not refuse 183 of the 316, and they would add 1.26 shops a pair (median 1). Whether those shops show the shopper's currency on their own page was not looked at.
+- **Built: the counts, in the Catalog's entry of the search's coverage record**: asked, returned, how many the Catalog says it has, offers, dropped by reason, handed on. Every offer is counted once, and the schema refuses a record where they do not add up. Until now the search dropped a third listing of a shop without a count, and the source's own counts were not stored. No migration; older records stay valid; which listings are read has not changed, and neither the page nor the chat shows the counts.
+- Not built, each a decision of its own: following the cursor to the second page, the owner's own Shopify credentials (which lift the cut by Shopify's own words), and the currency rule.
+
 ### 2026-12-29 · The corpus baseline taken again (P2-G1-f5)
 
 - `evals/gates/baseline.json` was last taken at PR 123 (2026-12-23). The corpus drill therefore failed on main `a2f084e0`: all 991 cases it held were there, unchanged and passing, but the corpus harness and two area folders had been edited since, and 12 cases were not counted.
