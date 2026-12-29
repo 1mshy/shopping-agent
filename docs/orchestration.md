@@ -2870,7 +2870,9 @@ At most five agents at a time, reviewers included. The owner's message carried t
   My checks on it (02:04 to 02:05): install, lint, typecheck, build and test exit 0, 14,006 tests in 539 files.
 - **PR 196 reviewed (02:06, `reports/review-196.md`): merge after named changes, words and one test.** 1,600 random histories: 64,000 looks at the card, no end told that did not happen; alerts and requests as on main; 510 rows of the rig beside the main with PR 195, 0 differ but for the card. An end that is not told happens a little more widely than the text said (any ending read stamped before the press). Its builder makes the changes; then my checks and the merge.
   - **Ruled: one case is accepted and named although it meets the review's own "no" line** ("the card tells an end that did not happen"). A take-back made by a build before this one, then a clock behind at the very next good read, is shown as an end. This build writes nothing that leads there, and no price or alert follows. Whether something stored could tell the two apart was not looked into.
-- **Next as places come free:** P2-8d-f22 after P2-8d-f27.
+- **PR 196 merged (02:17, `7a0e324c`), P2-S26a: the card says when and why "this is still my product" ended.** After the review only words and one test changed (`1c7f302d`, no file under `src`); my checks exit 0 (14,013 tests), both CI jobs green. PRs 193 and 197 each merge with this main without conflict.
+- **P2-8d-f30 started (02:20; `brief-p2-8d-f30.md`),** the two small things left by PR 178: a carried look must not show the other product's stock once "still my product" is taken back, and the chat test that nobody has for a carried condition. It shares no source file with P2-8d-f27.
+- **Next as places come free:** P2-8d-f22 after P2-8d-f27; `evals/gates/baseline.json` after PR 193.
 
 ### Phase 2 exit gates
 
