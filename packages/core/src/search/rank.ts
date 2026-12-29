@@ -64,10 +64,9 @@ export interface RankListing {
 }
 
 /** The hard constraints a SearchIntent carries (S§5.6 step 6), its currency and its market. */
-export type RankIntent = Pick<
-  SearchIntent,
-  'currency' | 'location' | 'budget' | 'conditions' | 'mustHave'
->;
+export type RankIntent = Pick<SearchIntent, 'currency' | 'location' | 'budget' | 'mustHave'> & {
+  readonly conditions: readonly Condition[];
+};
 
 /** Item price by default; a delivered total only where every component is known (S§5.5). */
 export type PriceBasis = 'item' | 'delivered';
@@ -215,10 +214,15 @@ const NOT_USED: ReadonlySet<Condition> = new Set(['new', 'unknown']);
 /** The conditions an intent asks a title's class by. */
 const ASKED_BY: Readonly<Record<TitleCondition, readonly Condition[]>> = {
   for_parts: ['for_parts'],
-  used: ['used_like_new', 'used_good', 'used_fair'],
+  used: ['used', 'used_like_new', 'used_good', 'used_fair'],
   refurbished: ['refurbished'],
   open_box: ['open_box'],
 };
+/** Whether the intent asks for what a page states: `used` by any grade of it, since it has none. */
+const asks = ({ conditions }: RankIntent, stated: Condition): boolean =>
+  stated === 'used'
+    ? ASKED_BY.used.some((c) => conditions.includes(c))
+    : conditions.includes(stated);
 const NOT_EXACT: ReadonlySet<MatchRelation> = new Set([
   'variant',
   'bundle',
@@ -250,12 +254,14 @@ function invalid(detail: string): RankResult {
 }
 
 /**
- * The title's condition class where it counts (S§5.5 "Title signal"): the page states new or
- * nothing. Any other stated condition governs. It moves the row to the used group and excludes it
+ * The title's condition class where it counts (S§5.5 "Title signal"): the page states new, nothing,
+ * or only that the item is used, which a title can say more of ("open box", "for parts"). Any other
+ * stated condition governs. It moves the row to the used group and excludes it
  * where its class was not asked; it never lifts an exclusion.
  */
 function activeSignal(l: Pick<RankListing, 'condition' | 'titleCondition'>): TitleCondition | null {
-  return NOT_USED.has(l.condition) ? (l.titleCondition ?? null) : null;
+  const counts = NOT_USED.has(l.condition) || l.condition === 'used';
+  return counts ? (l.titleCondition ?? null) : null;
 }
 
 /** The title's class as a row carries it: absent where the listing gives none. */
@@ -444,7 +450,7 @@ function problemOf(l: RankListing): string | null {
  * other condition is its own set.
  *
  * A row with an active title signal (`activeSignal`) vouches for no new or unstated row: it is
- * judged, and judges, in the set of its class (`used`, which no page condition is, has its own). But
+ * judged, and judges, in the set of its class (`used` is also what a page states with no grade). But
  * a signal takes a voucher away, never a contradiction: every row, signalled or not, is also set
  * apart where the set of its page's condition, signals ignored, sets it apart. So a signal releases
  * no row, its own included.
@@ -553,7 +559,7 @@ function exclusionsOf(
     // The title's signal can only add to this: a page that states new stays unasked in a search
     // for refurbished, whatever its title says.
     condition_not_asked:
-      (l.condition !== 'unknown' && !intent.conditions.includes(l.condition)) ||
+      (l.condition !== 'unknown' && !asks(intent, l.condition)) ||
       (signal !== null && !ASKED_BY[signal].some((c) => intent.conditions.includes(c))),
     // An unstated condition may headline from a retail store when new was asked (S§5.5): stores
     // often leave the condition unstated, and a run had nine exact priced rows and no headline.
