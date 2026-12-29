@@ -146,7 +146,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - **The cost:** where the very first answer at a listing's address was already another product's, that product's id is the one kept, as on main; the listing's own product under a new address with a session is then refused, as at a shop without sessions, where main read it (4 histories). "This is still my product" is the way out.
   - "The same product" being asked before home and listing page in the gone rule has a test.
 - **`cut-by-us.test.ts`:** each test has a database, clock, timers and server of its own. A test that ran out of its time went on moving the clock of those after it: with its longest test cut at 100 to 900 ms the old file fails a second test each time, the new one only that one. Of the 34 single breaks of the code that this file was tried with before, the old one catches 30 and the new one the same 30, by the same tests. No assertion changed.
-- Seen, not changed: a listing saved with a session in its address, whose shop sends it home and whose endpoint answers 404 at an address without it, is never confirmed gone.
+- Seen, not changed: a product sent home counts as gone only where its endpoint answers 404 at the very address asked. A session that the shop adds to that address or takes out of it is enough for it never to count, as on main.
 - Not verified: a real shop with a session in its path.
 
 ### 2026-12-25 · A clock set back no longer stops the jobs (P2-S13b, PR 180)
