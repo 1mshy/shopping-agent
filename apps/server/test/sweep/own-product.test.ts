@@ -217,12 +217,24 @@ describe('two addresses of one product page', () => {
       [URL_OWN, 'https://www.shop.example.ca/collections/all/products/widget/'],
       [`${URL_OWN}#variant=id%3A5`, URL_OWN],
       [`${HOST}/product/tent/`, `${HOST}/product/tent`],
+      // A session in the path, on either or both.
+      [`${HOST}/product/tent`, `${HOST}/product/tent;jsessionid=1`],
+      [`${HOST}/product/tent/;jsessionid=1`, `${HOST}/product/tent;SID=2`],
+      [URL_OWN, `${URL_OWN};jsessionid=1?variant=5`],
+      [`${HOST}/en-ca;jsessionid=1/products/Widget`, URL_OWN],
+      // The endpoint of a listing saved with one, as it is asked.
+      [`${URL_OWN};jsessionid=1`, `${URL_OWN}%3Bjsessionid%3D1.js`],
     ] as const;
     for (const [a, b] of same) expect(sameProductPage(a, b), `${a} ${b}`).toBe(true);
     const other = [
       [URL_OWN, `${HOST}/products/gadget`],
       [URL_OWN, 'https://other.example/products/widget'],
       [`${HOST}/product/tent`, `${HOST}/product/tent-6`],
+      [`${HOST}/product/tent;jsessionid=1`, `${HOST}/product/stove;jsessionid=1`],
+      [`${URL_OWN};jsessionid=1`, `${HOST}/products/gadget;jsessionid=1`],
+      // Not a session: the shop's own name for another product, or a character of the name.
+      [`${HOST}/product/bolt`, `${HOST}/product/bolt;m8`],
+      [URL_OWN, `${URL_OWN}%3Bjsessionid=1`],
       [URL_OWN, 'nonsense'],
     ] as const;
     for (const [a, b] of other) expect(sameProductPage(a, b), `${a} ${b}`).toBe(false);
@@ -619,6 +631,21 @@ describe('the address leads to another product', () => {
     expect(failure()).toMatchObject({
       detail: `the page read is not the listing's: its request ended at ${to}, which the platform says is another product`,
     });
+  });
+
+  it('refuses it with a session in its path too, and the own page with one is its own', async () => {
+    const id = listingAt();
+    await read(id);
+    const there = page('Gadget', '19.00', `${HOST}/products/gadget;jsessionid=1`);
+    expect(await read(id, { js: stranger, page: there })).toMatchObject({
+      ...{ kind: 'failed', cause: 'other_id_elsewhere' },
+      gone: { kind: 'moved' },
+    });
+    expect(prices(id)).toEqual([10_000]);
+    // Its own page answered without a price: that is why, and no other number is offered to take.
+    const own = { ...HTML, at: `${URL_OWN};jsessionid=2` };
+    expect(await read(id, { js: stranger, page: own })).toMatchObject({ cause: 'no_price' });
+    expect(listingRow(tmp.db, id)?.otherProduct).toBeNull();
   });
 
   it('is confirmed gone by a redirect home once the endpoint states another product', async () => {

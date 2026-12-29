@@ -80,6 +80,12 @@ describe('a session in the path of the address a listing was sent on to', () => 
     }
   });
 
+  it('the same product under a collection is no collection page, wherever the session stands', () => {
+    const to = '/collections/a/products;jsessionid=1/widget';
+    expect(signalOf('/products/widget', to, 200)).toEqual({ kind: 'answered' });
+    expect(signalOf('/products/widget', to, 404).kind).toBe('weak');
+  });
+
   it.each([
     ['another product', '/product/widget', '/product/other;jsessionid=1'],
     ['another product, Shopify', '/products/widget', '/products/other;jsessionid=1'],
