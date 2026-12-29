@@ -114,4 +114,40 @@ export const ownConditionCases: readonly OwnConditionCase[] = [
     expected: false,
     why: 'The same price as before is not a dearer one.',
   },
+  {
+    id: 'stated-while-out-of-stock',
+    what: 'New at 300, a sold-out read that says used, then the page states nothing at 200',
+    reads: [
+      ...at('new', 30_000, 3),
+      ...at('used', 30_000, 1, { availability: 'out' }),
+      ...at('unknown', 20_000, 2),
+    ],
+    expected: false,
+    why: 'A sold-out page still says what it sells; only its price is no earlier price.',
+  },
+  {
+    id: 'stated-in-another-currency',
+    what: 'New at 300, a read in another currency that says used, then nothing stated at 200',
+    reads: [
+      ...at('new', 30_000, 3),
+      ...at('used', 30_000, 1, { currency: 'USD' }),
+      ...at('unknown', 20_000, 2),
+    ],
+    expected: false,
+    why: 'The currency says how a price is compared, not whether the page was understood.',
+  },
+  {
+    id: 'used-then-cheaper-for-parts',
+    what: 'Used at 300 four times, then for parts at 200',
+    reads: [...at('used', 30_000, 4), ...at('for_parts', 20_000, 2)],
+    expected: false,
+    why: 'What is sold for parts is no grade of used goods: it need not work.',
+  },
+  {
+    id: 'refurbished-then-cheaper-open-box',
+    what: 'Refurbished at 300 four times, then open box at 200',
+    reads: [...at('refurbished', 30_000, 4), ...at('open_box', 20_000, 2)],
+    expected: false,
+    why: 'Two conditions, though neither is new and neither is used.',
+  },
 ];

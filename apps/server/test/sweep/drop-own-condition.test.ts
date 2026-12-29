@@ -45,6 +45,10 @@ function watched(rules: Record<string, unknown> = {}) {
   });
   const watchId = insertWatch(tmp.db, clock, { rules });
   follow(tmp.db, watchId, listingId);
+  return { listingId, watchId, ...reader(listingId) };
+}
+
+function reader(listingId: number) {
   let silence: string | null | undefined;
   /** Reads the page `n` times, 30 minutes apart, and gives how many alerts were recorded in all. */
   const read = async (condition: Read['condition'], price: number, n = 1, more: Read = {}) => {
@@ -60,7 +64,7 @@ function watched(rules: Record<string, unknown> = {}) {
     }
     return eventsOf(tmp.db).length;
   };
-  return { listingId, watchId, read, silence: () => silence };
+  return { read, silence: () => silence };
 }
 
 describe('a drop of goods that never cost more in the condition they have now', () => {
@@ -87,6 +91,22 @@ describe('a drop of goods that never cost more in the condition they have now', 
     clock.advance(40 * DAY);
     await read('unknown', 30_000, 3);
     expect(await read('new', 20_000, 3)).toBe(0);
+  });
+
+  it('is not told where another listing of the watch, looked at first, never stated any', async () => {
+    const quiet = watched();
+    const listingId = insertListing(tmp.db, clock, {
+      storeId: insertStore(tmp.db),
+      condition: 'unknown',
+    });
+    follow(tmp.db, quiet.watchId, listingId);
+    const { read, silence } = reader(listingId);
+    await read('used', 30_000);
+    clock.advance(40 * DAY);
+    await quiet.read('unknown', 30_000);
+    await read('unknown', 30_000, 3);
+    expect(await read('new', 20_000, 2)).toBe(0);
+    expect(silence()).toBe('never_dearer_in_condition');
   });
 
   it('is not told of used goods either, where only the new ones were dearer', async () => {
@@ -140,6 +160,15 @@ describe('what the question does not touch', () => {
     await read('used', 30_000, 4);
     expect(await read('new', 20_000)).toBe(1);
     expect(eventsOf(tmp.db)[0]?.observationId).toBe(observationsOf(tmp.db, listingId)[4]?.id);
+  });
+
+  it('nor does a target price wait where the same read confirms a drop that is not told', async () => {
+    const { read } = watched({
+      ...{ targetPrice: { amountMinor: 20_000, currency: 'CAD' }, dropBasisPoints: 500 },
+    });
+    await read('used', 30_000, 4);
+    expect(await read('used', 20_500)).toBe(0);
+    expect(await read('new', 20_000)).toBe(1);
   });
 
   it('a drop from the price a person confirmed needs no dearer read', async () => {
