@@ -2857,7 +2857,7 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - The drop rule still compares with prices read while a page said used, as main does: a false drop and a lost one are possible. Named in the spec, a unit of its own if wanted.
   - The builder makes the changes of words and two tests; then my checks and the merge.
 - **PR 195 merged (01:13, `b9c2f5ee`), P2-C4: a page that states used goods is read as "used".** The review's changes of words and two tests are in (`475d566f`); the product code is the reviewed one to the byte (427 lines compared); my checks exit 0 (14,000 tests), both CI jobs green. One of the review's two uncaught breaks changed nothing as it was written; its builder tested the form that does. PR 193 merges with this main without conflict.
-- **P2-S28, small things owed, started (01:20; `brief-p2-s28.md`):** a condition word from a title passed over (review 194), the session in `sameProductPage` and the uncaught order break (review 189), the slow test in `cut-by-us.test.ts`.
+- **P2-S28, small things owed, started (01:14; `brief-p2-s28.md`):** a condition word from a title passed over (review 194), the session in `sameProductPage` and the uncaught order break (review 189), the slow test in `cut-by-us.test.ts`.
 - **P2-8d-f22 waits for P2-8d-f27:** both change what the chat's model is told of a search, and each would move the other's figures.
 - **Next as places come free:** main's own gap found by P2-S27; P2-8d-f22 after P2-8d-f27.
 
