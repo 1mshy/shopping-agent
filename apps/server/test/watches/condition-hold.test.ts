@@ -398,7 +398,11 @@ describe('a page that states used, and no grade', () => {
     const seen = { key: 'sku:O', label: 'Open Box', selector: { sku: 'O' }, options: variant };
     await read(w.id, {
       ...{ ...SEEN, variant },
-      variants: { seen: [{ ...seen, named: true }], chosen: { ...seen, named: true }, byDefault: true },
+      variants: {
+        seen: [{ ...seen, named: true }],
+        chosen: { ...seen, named: true },
+        byDefault: true,
+      },
     });
     expect(await w.view()).toMatchObject({ condition: 'open_box', alerts: { says: 'open_box' } });
   });
