@@ -114,7 +114,7 @@ import {
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
-import { afterRead, anewEnded, isFirstProduct, wordEnded } from './other-product.ts';
+import { afterRead, anewEnded, asItWas, wordEnded } from './other-product.ts';
 import { productIdToKeep, sameProductPage, skusOf, type Whose, whoseAnswer } from './own.ts';
 import {
   CHECK_DEADLINE_MS,
@@ -398,6 +398,8 @@ interface EndpointProduct {
   stated: StatedProduct | null;
   /** What `stated` was judged, before anything of this read was stored. */
   judged: Whose;
+  /** `stated` is the product the listing was before it began anew (other-product.ts). */
+  isFirst: boolean;
   /** The other product the endpoint answered with. */
   other: StatedProduct | null;
 }
@@ -411,9 +413,10 @@ interface EndpointProduct {
 function judgedReaders(
   readers: readonly EndpointReader[],
   listing: ListingRow,
-  titles: () => readonly string[],
+  titles: (first: boolean) => readonly string[],
   seen: EndpointProduct,
 ): EndpointReader[] {
+  const was = asItWas(listing);
   return readers.map((reader) => ({
     method: reader.method,
     applies: (request) => reader.applies(request),
@@ -421,13 +424,14 @@ function judgedReaders(
       const outcome = await reader.read(request, context);
       if (outcome.kind === 'not_applicable' || outcome.product === undefined) return outcome;
       const { product } = outcome;
-      // The first product of a listing that began anew is its own again (other-product.ts).
-      const judged: Whose = isFirstProduct(listing, product.id)
-        ? { whose: 'own', by: 'product' }
-        : whoseAnswer(listing, product, titles);
+      // What the listing would have taken for its own before it began anew is so again.
+      const first = was === null ? null : whoseAnswer(was, product, () => titles(true));
+      const isFirst = first?.whose === 'own';
+      const judged = isFirst ? first : whoseAnswer(listing, product, () => titles(false));
       if (judged.whose !== 'other') {
         seen.stated = product;
         seen.judged = judged;
+        seen.isFirst = isFirst;
         return outcome;
       }
       seen.other = product;
@@ -709,6 +713,7 @@ async function runCheck(
   const endpointProduct: EndpointProduct = {
     stated: null,
     judged: { whose: 'unknown' },
+    isFirst: false,
     other: null,
   };
   const readers = judgedReaders(
@@ -717,7 +722,7 @@ async function runCheck(
         learnt = p;
       }),
     listing,
-    () => titlesOf(db, listing),
+    (first) => titlesOf(db, listing, first),
     endpointProduct,
   );
 
@@ -958,8 +963,9 @@ async function runCheck(
         // Its first product answers again: a person's word for another one ends with this read, and
         // so does the listing's time as another one that a search found there.
         const ended =
-          anewEnded(found, read.rung === 'api' ? (stated?.id ?? null) : null, atMs) ??
-          wordEnded(found, idToKeep(found, false), atMs);
+          read.rung === 'api' && endpointProduct.isFirst
+            ? anewEnded(found, pending?.observedAt ?? null)
+            : wordEnded(found, idToKeep(found, false), atMs);
         const fresh: ListingRow = { ...found, ...ended };
         const adopt: Partial<ListingRow> = {};
         if (fresh.currency === 'unknown' && r.currency !== 'unknown') adopt.currency = r.currency;

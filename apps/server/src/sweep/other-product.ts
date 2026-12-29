@@ -15,10 +15,11 @@
 // for between two words is left out with the rest.
 //
 // `anew` is no person's word (P2-S29). The watches that followed the listing are archived, and the
-// search of a later one found another product at its address: the listing begins anew as that product.
-// Its number is not known until a read gives it, and no read made before counts for it, so the new
-// watch gets what a listing of its own would give it. It ends by itself when the first product's
-// number answers again: the listing is what it was, with its history, and the time between is `apart`.
+// search of a later one found another product at its address, whose number the last read was refused
+// for: the listing begins anew as that product. No read made before counts for it, so the new watch
+// gets what a listing of its own would give it. It ends by itself with any answer that the listing as it
+// was would have taken for its own (check.ts): it is that listing again, with its history, and what was
+// read between is `apart`.
 import { ListingOtherProduct, ListingReadIdentifiers, VariantsSeen } from '@agentic-dasher/shared';
 import type { CheckRow, ListingRow } from './rows.ts';
 
@@ -90,7 +91,10 @@ const asItIs = (listing: ListingRow): Taken['before'] => ({
 export function takeNumber(listing: ListingRow, id: string, at: string): Patch {
   const { refused: _, ...rest } = otherProductOf(listing) ?? {};
   if (takenNumber(listing) !== null) return { platformProductId: id, otherProduct: rest };
-  return { platformProductId: id, otherProduct: { ...rest, taken: { at, before: asItIs(listing) } } };
+  return {
+    platformProductId: id,
+    otherProduct: { ...rest, taken: { at, before: asItIs(listing) } },
+  };
 }
 
 /** The listing as it was before the word `taken`; `to` is the time of the last read made under it. */
@@ -121,24 +125,19 @@ export function wordEnded(listing: ListingRow, id: string | null, atMs: number):
 }
 
 /**
- * The listing as the product a search found there: `title` and `sku` are the result's, and nothing
- * else is known of it. `at` is later than every read it has. Where it began anew before, the way back
- * stays to what it was before the first time. Only for a listing whose product number is known.
+ * The listing as the product a search found there: the number `id` its last read was refused for, and
+ * the result's title and SKU. Nothing else is known of it. `at` is later than every read it has. Where it
+ * began anew before, the way back stays to what it was before the first time.
  */
 export function beginAnew(
   listing: ListingRow,
-  { title, sku }: Pick<ListingRow, 'title' | 'sku'>,
+  { id, title, sku }: { readonly id: string; readonly title: string; readonly sku: string | null },
   at: string,
 ): Patch {
   const { apart, anew } = otherProductOf(listing) ?? {};
   return {
-    title,
-    sku,
-    platformProductId: null,
-    externalId: null,
-    condition: 'unknown',
-    identifiers: null,
-    variantsSeen: null,
+    ...{ platformProductId: id, title, sku, externalId: null },
+    ...{ condition: 'unknown', identifiers: null, variantsSeen: null },
     otherProduct: {
       ...(apart === undefined ? {} : { apart }),
       anew: { at, before: anew?.before ?? asItIs(listing) },
@@ -146,19 +145,26 @@ export function beginAnew(
   };
 }
 
-/** Whether an answer under this id is the product the listing was before it began anew. */
-export const isFirstProduct = (listing: Holds, id: string | null): boolean =>
-  id !== null && anewOf(listing)?.before.id === id;
+/** The listing as it was before it began anew, or null where it did not. */
+export function asItWas(listing: ListingRow): ListingRow | null {
+  const anew = anewOf(listing);
+  if (anew === null) return null;
+  const { id, ...before } = anew.before;
+  return { ...listing, platformProductId: id, ...before };
+}
 
 /**
- * The listing as it was before it began anew, where a good read at `atMs` gave it the first product's
- * id; null for any other read. A person's word given meanwhile ends with it.
+ * What a listing that began anew is once an answer is the first product's: what it was. `last` is the
+ * time of the newest read stored before that answer. A person's word given meanwhile ends too. `apart`
+ * ends at that newest read and not right before the answer, which would say on the card that a
+ * person's word ended (rows.ts `wordEndedAt`).
  */
-export function anewEnded(listing: ListingRow, id: string | null, atMs: number): Patch | null {
+export function anewEnded(listing: ListingRow, last: string | null): Patch | null {
   const anew = anewOf(listing);
-  if (anew === null || !isFirstProduct(listing, id)) return null;
-  const { id: first, ...before } = anew.before;
-  const from = otherProductOf(listing)?.apart?.from ?? anew.at;
-  const to = new Date(atMs - 1).toISOString();
-  return { platformProductId: first, ...before, otherProduct: { apart: { from, to } } };
+  if (anew === null) return null;
+  const { id, ...before } = anew.before;
+  const earlier = otherProductOf(listing)?.apart;
+  const apart =
+    last !== null && last >= anew.at ? { from: earlier?.from ?? anew.at, to: last } : earlier;
+  return { platformProductId: id, ...before, otherProduct: apart === undefined ? null : { apart } };
 }

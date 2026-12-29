@@ -13,6 +13,7 @@ import {
   gte,
   isNotNull,
   isNull,
+  lt,
   lte,
   or,
   type SQL,
@@ -238,9 +239,9 @@ export function trackedMembers(db: Database, watchId: number): Member[] {
  * for it, once that word has ended (migration 0019, other-product.ts `apart`), and, while the listing
  * has begun anew as another product, nothing from before that (`anew`). Every query that judges
  * the listing by its reads, or shows one as how it stands now, uses it; the history and the chart
- * show every read.
+ * show every read. `first`: of a listing that began anew, what was read before that instead.
  */
-export function itsOwn(db: Database, listingId: number): SQL | undefined {
+export function itsOwn(db: Database, listingId: number, first = false): SQL | undefined {
   const l = schema.listing;
   const row = db.orm
     .select({ otherProduct: l.otherProduct })
@@ -251,7 +252,7 @@ export function itsOwn(db: Database, listingId: number): SQL | undefined {
   const { observedAt } = schema.priceObservation;
   return and(
     apart && sql`${observedAt} not between ${apart.from} and ${apart.to}`,
-    anew && gte(observedAt, anew.at),
+    anew && (first ? lt(observedAt, anew.at) : gte(observedAt, anew.at)),
   );
 }
 
@@ -445,13 +446,13 @@ export function newestStatedTitle(
  * search's: it does not judge whose product it read, so it can store another one's title. Nor those of
  * another product's time (`itsOwn`).
  */
-export function titlesOf(db: Database, listing: Pick<ListingRow, 'id'>): string[] {
+export function titlesOf(db: Database, listing: Pick<ListingRow, 'id'>, first = false): string[] {
   const o = schema.priceObservation;
   const t = schema.listingTitle;
   const bySweep = db.orm
     .select({ id: o.id })
     .from(o)
-    .where(and(eq(o.statedTitleId, t.id), sweepObservation(), itsOwn(db, listing.id)));
+    .where(and(eq(o.statedTitleId, t.id), sweepObservation(), itsOwn(db, listing.id, first)));
   return db.orm
     .select({ title: t.title })
     .from(t)

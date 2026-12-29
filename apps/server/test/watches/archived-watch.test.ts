@@ -169,7 +169,7 @@ async function replaced(product: Product = REMADE, name = product.title) {
 describe('a new watch beside an archived one', () => {
   it("learns the shop's new title, reads the listing and is told of its falls", async () => {
     const { next } = await replaced();
-    expect(row()).toMatchObject({ title: NEW, sku: 'S-700', platformProductId: null });
+    expect(row()).toMatchObject({ title: NEW, sku: 'S-700', platformProductId: '700' });
     expect(roleOf(next)).toBe('tracked');
     expect(await reads(REMADE, 4)).toEqual(['read', 'read', 'read', 'read']);
     expect(row()).toMatchObject({ platformProductId: '700', externalId: '701' });
@@ -212,10 +212,10 @@ describe('the first product answers again', () => {
     const { next } = await replaced();
     const began = kept()?.anew?.at;
     await reads(REMADE, 2);
-    const until = clock.ms + 12 * HOUR - 1;
+    const last = clock.iso();
     expect(await reads(at(FIRST, 30_000))).toEqual(['read']);
     expect(row()).toMatchObject({ title: OLD, platformProductId: '900', externalId: '901' });
-    expect(kept()).toEqual({ apart: { from: began, to: new Date(until).toISOString() } });
+    expect(kept()).toEqual({ apart: { from: began, to: last } });
     expect(titlesOf(tmp.db, { id: 1 })).toEqual([OLD]);
     // A fall from the first product's own prices is told.
     await reads(at(FIRST, 30_000));
@@ -228,7 +228,49 @@ describe('the first product answers again', () => {
     const { next } = await replaced();
     await reads(at(FIRST, 30_000), 2);
     expect(row()).toMatchObject({ title: OLD, platformProductId: '900' });
+    expect(kept()).toBeNull();
     expect(drops(next)).toBe(1);
+  });
+
+  it('and the card does not say that a word of the person ended: there was none', async () => {
+    const { next } = await replaced();
+    await reads(REMADE, 2);
+    await reads(FIRST);
+    const [view] = service.get(1, next).listings;
+    expect(view?.product).toEqual({ now: '900', refused: null, taken: null, ended: null });
+  });
+
+  it('also under a new number, where the listing had the title from a search', async () => {
+    const old = await refused();
+    await search(old);
+    expect(row().title).toBe(NEW);
+    expect(await reads(OTHER)).toEqual(['failed']);
+    service.archive(1, old);
+    await watchFor(STRANGER);
+    expect(row().title).toBe(STRANGER);
+    expect(await reads(REMADE)).toEqual(['read']);
+    expect(row()).toMatchObject({ title: NEW, platformProductId: '700' });
+    expect(kept()).toBeNull();
+  });
+
+  it('also where a search found a third product meanwhile, which is not taken in', async () => {
+    const { next } = await replaced();
+    shop = OTHER;
+    await search(next);
+    expect(roleOf(next)).toBe('tracked');
+    expect(row().title).toBe(NEW);
+    expect(await reads(OTHER)).toEqual(['failed']);
+    await reads(at(FIRST, 30_000), 2);
+    expect(drops(next)).toBe(1);
+  });
+
+  it('but a search that finds it for a watch on the other takes the listing out, as on any', async () => {
+    const { next } = await replaced(OTHER);
+    expect(roleOf(next)).toBe('tracked');
+    shop = FIRST;
+    await search(next);
+    expect(roleOf(next)).toBe('candidate');
+    expect(row().title).toBe(STRANGER);
   });
 
   it('also where the listing began anew twice: the way back is to the first', async () => {

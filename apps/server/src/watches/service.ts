@@ -87,6 +87,7 @@ import {
 import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
 import {
   anewOf,
+  asItWas,
   beginAnew,
   refusedNumber,
   takeNumber,
@@ -1272,11 +1273,11 @@ export function createWatchService(deps: WatchServiceDeps) {
   }
 
   /**
-   * What a result may do to a listing whose other watches are all archived. `anew`: its last read was
-   * refused by its product number, no person said that the other product is theirs, and the result, of a
-   * title it has never had, is `exact` for this watch, which nobody marked wrong. `own`: this watch was
-   * there when it began anew, so it writes as a watch alone does. Null: nothing, as beside any other.
-   * Never where the result's options are not the listing's.
+   * What a result that is `exact` for this watch may do to a listing whose other watches are all
+   * archived. `anew`: its last read was refused by its product number, it has never had the result's
+   * title, no person said that the other product is theirs, and nobody marked it wrong for this watch.
+   * `own`: this watch was there when it began anew, and writes its title and SKU as a watch alone does.
+   * Null: nothing, as beside any other. Never where the result's options are not the listing's.
    */
   function besideArchived(
     w: WatchRow,
@@ -1298,12 +1299,6 @@ export function createWatchService(deps: WatchServiceDeps) {
       ([k, v]) => stored.get(canonicalText(k)) === canonicalText(v),
     );
     if (!fits) return null;
-    const begun = anewOf(l);
-    if (begun !== null && w.createdAt <= begun.at) return 'own';
-    if (!found.strangers || takenNumber(l) !== null) return null;
-    if (refusedNumber(l, checkOf(db, l.id)) === null) return null;
-    const said = cachedVerdict(db, specFp, verdictKeys(l, store, l.sku), CODE_ONLY_VERSIONS);
-    if (said?.decidedBy === 'person' && said.relation !== 'exact') return null;
     const text = (v: unknown, max: number): string | null =>
       typeof v === 'string' && v.trim() !== '' && v.length <= max ? v.trim() : null;
     const { relation } = decideMatch({
@@ -1317,7 +1312,13 @@ export function createWatchService(deps: WatchServiceDeps) {
         url: link,
       },
     });
-    return relation === 'exact' ? 'anew' : null;
+    if (relation !== 'exact') return null;
+    const begun = anewOf(l);
+    if (begun !== null && w.createdAt <= begun.at) return 'own';
+    if (!found.strangers || takenNumber(l) !== null) return null;
+    if (refusedNumber(l, checkOf(db, l.id)) === null) return null;
+    const said = cachedVerdict(db, specFp, verdictKeys(l, store, l.sku), CODE_ONLY_VERSIONS);
+    return said?.decidedBy === 'person' && said.relation !== 'exact' ? null : 'anew';
   }
 
   /**
@@ -1370,10 +1371,13 @@ export function createWatchService(deps: WatchServiceDeps) {
     const shared = others.length > 0;
     // A listing pinned to a variant keeps what its reads gave it: a search result names no variant.
     const pinned = pinOf(saved.listing);
+    // A listing that began anew has had the titles of its first product as well.
+    const was = asItWas(saved.listing);
     const strangers =
       saved.listing.platformProductId !== null &&
       titleKey(title) !== '' &&
-      !hasHadTitle(saved.listing, title, () => titlesOf(db, saved.listing));
+      !hasHadTitle(saved.listing, title, () => titlesOf(db, saved.listing)) &&
+      !(was !== null && hasHadTitle(was, title, () => titlesOf(db, saved.listing, true)));
     const beside =
       shared && pinned === null && others.every((other) => other.archivedAt !== null)
         ? besideArchived(w, saved, entry, { title, variant, strangers }, asked, specFp)
@@ -1393,7 +1397,11 @@ export function createWatchService(deps: WatchServiceDeps) {
       o.update(listing)
         .set(
           beside === 'anew'
-            ? beginAnew(saved.listing, current, afterReads(listingId, nowIso))
+            ? beginAnew(
+                saved.listing,
+                { ...current, id: refusedNumber(saved.listing, checkOf(db, listingId)) as string },
+                afterReads(listingId, nowIso),
+              )
             : { title: current.title, variant: current.variant, sku: current.sku },
         )
         .where(eq(listing.id, listingId))
