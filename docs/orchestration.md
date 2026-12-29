@@ -2828,6 +2828,16 @@ Every merge is one plain call with nothing chained: `rtk gh pr merge N --squash 
 - **rtk shortens a diff that is saved through it:** save patches with `rtk proxy git diff`, and try `git apply --check -R`.
 - **Refused by the auto-mode check and not done another way:** the entry on PR 189 in `docs/progress.md` (the owner's question below), PR 185's description (it keeps two statements that are out of date), a reviewer's edit of its case script after a first run, a search over this ledger by script.
 
+### Resumed 2026-12-28, 23:50 EST, sixteenth session (owner: "Continue the implementation with a max of 5 agents. Follow the recommendations.", under the last message of the fifteenth session)
+
+At most five agents at a time, reviewers included. The owner's message carried the text it answers, which asks three questions by name with "I recommend yes to each" and recommends closing PR 148. **So it is read as: yes to merging PR 178 with its missed line; yes to the entry on PR 189; yes to P2-C4 for "used"; PR 148 closed.** It gave no recommendation for PRs 115, 135, 147 and 157: they stay with the owner. Reports, briefs and files go on under `lab/out/session-13/`.
+
+- **State found (23:50, load 8 to 16, swap 9.2 of 10.2 GB):** main `41c96d34`, clean, equal to `origin/main`; every pull request at the head of the handoff's table.
+- **PR 189's entry is in `docs/progress.md`,** from its description and its review.
+- **PR 178:** main merged in without conflict, head `811529177e08725671e13c9a23c2c595260e05ec`, pushed; my checks and CI run. PR 192 has changed code beside it since its last review, so a short look at the merge comes first (`brief-review-178d.md`).
+- **Five agents started with this entry:** that look; the short look at PR 194 (`brief-review-194.md`); PR 193's fragile test (`brief-p2-s21b-test.md`, tests only, its full review follows); P2-C4's build (`brief-p2-c4-build.md`); P2-S26a's build (`brief-p2-s26a.md`).
+- **Next as places come free:** PR 193's full review; P2-8d-f27 onto main once PR 178 is in; P2-S27's brute force; main's own gap found by it.
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
@@ -2878,6 +2888,7 @@ On 2026-12-07 the owner allowed live requests without asking and left the open q
   - **P2-C4, may a page that states used goods be read as "used"** (ungraded, from structured data, after a live capture of at least 12 shops)? It reverses the recorded ruling that such goods read as unknown; today they can headline a search for new and alert a name watch. Since 2026-12-25 damaged goods too, and a corrected proposal (V4 in `reports/p2-s25-note.md`).
   - **May the chat show the words of a search it chose itself** (the person asked for "a gift", the chat searched "Hario V60 …" and may not say so today)? It puts a digit the model chose on the screen, under a label that says the chat chose it, and reverses review 125's H1. **Answered 2026-12-25: yes** (P2-8d-f26).
   - Smaller: a narrower clarifying split is still not asked when the widest fails the 4-times step (P2-F6); the review queue's privacy rule was left as it is (P2-9c-f1); PRs 135 and 115 as before.
+- **Answered 2026-12-28 ("Follow the recommendations", under the message that asked them):** PR 178 yes; the entry on PR 189 yes; P2-C4 yes for "used", with damaged left as it is and "open box" kept; PR 148 to be closed. The entries on these four, above and below, are settled by this.
 - **Added 2026-12-25, fifteenth session, asked at the end of each message and not answered by 18:48:**
   - **PR 178: should it be merged though it misses its limit by one reply?** Recommended: yes.
   - **The entry on PR 189 in `docs/progress.md` is missing: may the orchestrator write it?** A permission check refused the builder's call. Recommended: yes.
