@@ -2848,7 +2848,9 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - No chat test catches a carried condition that counts reads of an ended word; only an alert test in `product-number.test.ts` does.
 - **P2-8d-f27 goes on (00:16; `brief-p2-8d-f27-main2.md`),** a new builder: onto the main with PR 178, offline only. f25's 10 conversations with many searches are rows of their own. Then an independent code review, then the trial on my word.
 - **P2-8d-f22 and the next live run of the chat** (201 conversations, about USD 0.72) are free to start since PR 178 is in. They wait for a place, and the run for f27's answer, so that it is not paid twice.
-- **Next as places come free:** PR 193's full review; P2-8d-f22; main's own gap found by P2-S27.
+- **PR 193's fragile test mended, main merged in (handed back 00:16), head `7498b3578fffaa2fcf79fab88412240b0dcba16a`, CI green.** The cause as I had read it, now shown: with a small limit on the long test the same ten others fail; it is cut inside an outbox pass whose timer the next test has replaced, and goes on there. Now each test has its own state; the 60 h walk takes 0.22 s for 1.24; no assertion changed; 10 of 10 beside three busy processes; forced to time out, only that test fails, 5 of 5. The same kind of test stands in `cut-by-us.test.ts` ("a queue that a slow receiver does not finish in 5 min", 1.2 s, from PR 188): owed, small.
+- **PR 193's full independent review started (00:17; `brief-review-193.md`, then `brief-review-193-now.md`).**
+- **Next as places come free:** P2-8d-f22; main's own gap found by P2-S27.
 
 ### Phase 2 exit gates
 
