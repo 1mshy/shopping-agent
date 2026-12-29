@@ -481,8 +481,8 @@ const TRIGGERS = [
 // 10 on chat_proposal and one on search_run.origin. 0016 adds 4 (one named): 2 on listing_title, 2 on
 // price_observation's new columns. 0017 adds one, on watch_listing.restock_held_through;
 // 0018 one, on listing.platform_product_id; 0019 one, on listing.other_product_json; 0020 three,
-// on delivery's new columns.
-const CHECK_COUNT = 280;
+// on delivery's new columns; 0021 one, on watch_listing.asks; 0022 two, on llm_endpoint's.
+const CHECK_COUNT = 283;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -575,7 +575,8 @@ describe('what only the SQL holds', () => {
       ],
       // 0014: when the watch began tracking the listing (S§5.2 "Currency steering").
       // 0017: what the restock rule passed over while the listing was held (S§5.8).
-      watch_listing: ['tracked_since', 'restock_held_through'],
+      // 0021: which of its own page's listings speaks for a link watch (S§5.8).
+      watch_listing: ['tracked_since', 'restock_held_through', 'asks'],
       job: ['retry_at'],
       job_run: ['reason', 'coalesced_slots', 'detail_json'],
       channel: ['name', 'created_at', 'disabled_at', 'removed_at'],
@@ -618,6 +619,9 @@ describe('what only the SQL holds', () => {
         'breaker_open_until',
         // 0013: what the record cannot say in its columns (S§5.7 "Endpoint service").
         'record_meta_json',
+        // 0022: when a call last worked, and what the health job holds it to be (S§5.7).
+        'worked_at',
+        'health_json',
       ],
       // 0010: what the user typed, the market, and the search's times (S§4.2, S§6).
       search_run: [

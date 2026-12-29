@@ -172,7 +172,7 @@ export function recordEventInTransaction(db: Database, options: RecordEventOptio
 
 /**
  * The health notice `eventId` of the model endpoints has just been recorded: earlier ones that still
- * wait on a push channel are not sent any more, those of before migration 0021 too. Each says all that
+ * wait on a push channel are not sent any more, those of before migration 0022 too. Each says all that
  * is so (S§5.7), and without this an "is down" could arrive after the "is back" (P2-H7). The caller
  * holds the transaction that recorded it.
  */

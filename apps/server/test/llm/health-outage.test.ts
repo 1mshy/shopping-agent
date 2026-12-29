@@ -315,7 +315,7 @@ describe('health notices that wait on a push channel', () => {
     const ids = {
       price: record({ kind: 'price_drop', key: 'price', watchId, listingId, observationId }),
       other: record({ kind: 'system', key: 'backup:1', text: 'The backup failed.' }),
-      // As the job wrote them before migration 0021.
+      // As the job wrote them before migration 0022.
       old: record({ kind: 'system', key: `llm-endpoint:1:${born}:1:down`, text: 'Down.' }),
     };
     r.route = error(401);

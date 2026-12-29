@@ -1,5 +1,5 @@
 // The per-endpoint circuit breaker (S§5.7 "Reliability"), persisted in the endpoint's row
-// (migration 0010: consecutive_failures, last_failure_at, breaker_open_until; 0021: worked_at, the
+// (migration 0010: consecutive_failures, last_failure_at, breaker_open_until; 0022: worked_at, the
 // last call that worked with none failed since, for the health job), behind the interface the
 // harness calls (`EndpointBreaker`, packages/agent run.ts). The harness decides what is evidence (a
 // 429, a refusal, a bad request and a cancel are never reported); this counts what it reports. Writes go through `briefly`, so a locked database costs a model call at most 250 ms:

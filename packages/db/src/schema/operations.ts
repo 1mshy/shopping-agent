@@ -339,7 +339,7 @@ export const llmEndpoint = sqliteTable(
      * (EndpointRecordMeta, packages/shared); null on a row written before 0013.
      */
     recordMeta: text('record_meta_json', { mode: 'json' }),
-    // Migration 0021.
+    // Migration 0022.
     /** When a model call to it last worked, until a call fails or the health job finds it down. */
     workedAt: timestamp('worked_at'),
     /**

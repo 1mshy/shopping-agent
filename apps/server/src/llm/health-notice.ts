@@ -22,7 +22,7 @@ export const DOWN_REASONS = [
 ] as const;
 export type DownReason = (typeof DOWN_REASONS)[number];
 
-/** `reason` is null for an outage told before migration 0021; `told`: the last notice said "down". */
+/** `reason` is null for an outage told before migration 0022; `told`: the last notice said "down". */
 export const HealthState = z.strictObject({
   down: z.boolean(),
   reason: z.enum(DOWN_REASONS).nullable(),

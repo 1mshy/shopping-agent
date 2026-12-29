@@ -2964,6 +2964,12 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - **A cost the texts did not name:** "Wrong match" on the old refurbished card does nothing if the new version was stopped before its page was confirmed gone: 26 unasked alerts in the smallest case, seen in 1 of 400 histories. Accepted for this pull request, named in its texts.
   - **Ruled: the mend for another product at the page is a unit of its own, P2-C2-f3,** after the merge, with the "Wrong match" cost: it widens the rule the owner said yes to. About 5 lines; lost 316 to 103 and 219 to 91 on the reviewer's histories, unasked 0.
   - The round goes to the builder 17:31 (`brief-147-last-round.md`), with main merged in; then the reviewer's confirmation and my checks on the new head.
+- **Main `50f500c1` (PRs 135 and 115 together): my whole checks all exit 0,** 14,390 tests in 551 files (17:32).
+- **P2-H7: the note is ruled on and the build started 17:43** (`reports/p2-h7-note.md`, `ruling-p2-h7.md`; my rulings, open to the owner).
+  - **At most one health notice a run for the whole app.** A server's first "down" and the end of all of it are told at once; any other difference after it has stood 60 minutes; each notice names what is still down. On 300 model sequences 2.3 notices a sequence against 3.8 today, no failure left untold and no working endpoint told "down" for good; the tenth session's scheme leaves 25 and 32 sequences so.
+  - **A "down" ends after a call that works,** kept in a column, so a restart changes nothing. False "back" 151 against 149 of 2,400.
+  - A waiting "down" is taken back when a newer health notice is recorded. The n-th "back" in 24 hours waits n−1 hours (97 notices a day fall to 3), never a "down". One migration, after PR 147's.
+  - Stays a limit: an endpoint whose free request is always answered 401 never comes back.
 - **Next as places come free:** P2-C2-f3 after PR 147; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
