@@ -2919,6 +2919,12 @@ At most five agents at a time, reviewers included. The owner's message carried t
     - The drill does not see whether the sweep asks the drop guard at all, since the corpus calls the function itself. The sweep's own tests do (7 of 15 fail). Said in the gate row.
     - The progress entry says the guard is asked after the drop rule, without the two exceptions spec 5.8 names (a target also reached, a price the person confirmed). Left.
   - The builder could not write its full report to the main checkout; it is in its worktree (`agent-a249c7a7aa59f3714`), which stays until that is settled.
+- **The owner's answer, 2026-12-29, about 15:20:** "you have about $200 worth of credits you can use that expire jan 11. go ham. 2. yes go ahead 3. follow your gut. Save whatever you decide to memory and keep implementing". Read so:
+  - **The live trial of P2-8d-f27 (PR 198) is approved.** Started 15:21, cap USD 1.50.
+  - **PR 147: yes**, the owner's word. Main merged in, its migration renumbered to 0021, a fresh review, then the merge.
+  - **PRs 115, 135 and 157: my rulings, open to the owner. 115 yes:** it stops false "is back" notices. **135 yes:** a shop that refuses every second check never had a drop told, and that outweighs its few more false alerts. **157 no, closed, branch kept:** with the default drop rule 15 fewer false alerts against 75 true ones later and 25 lost, and three lines of its own bar missed. The principle: a real drop never told is worse than a rare false alert.
+  - **Budget:** about USD 200 in all until 2027-01-11, in place of USD 100 a month; Haiku 5.5 stays the model.
+  - Three builders bring 147, 115 and 135 onto main (`brief-three-prs-onto-main.md`); two places are kept for the trial's blind readers.
 - **Next as places come free:** P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
