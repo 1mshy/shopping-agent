@@ -2982,7 +2982,8 @@ At most five agents at a time, reviewers included. The owner's message carried t
 - **PR 204 (P2-G1-f7) merged 18:36 as `e0465db2`,** head `5007296c`: 204a all exit 0 on the reviewed head before it (14,507 tests), then two lines of the progress log; CI green and the reviewer's confirmation on the merged head.
 - **P2-8d-f27's second trial:** head and harness are ready (candidate `94600253`, main's arm `dd7a68c2`), but the dry run of all 132 conversations put 5 out through faults in the rows, three of them long, over the ruled limit of two. Ruled 18:36, nothing having been sent: the limit stays and the five rows are mended by another blind author (six lines; the rows as they were are kept). Dry runs again and the independent review of head, mend and harness run since 18:36; the live run waits for both.
 - **Started 18:36: P2-G1-f8,** corpus cases for PR 135's price rule, for a read on another path, and for a used price left out of the reference. Cases only: the baseline is taken once after it and P2-V4.
-- **Next as places come free:** P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
+- **P2-X1's report is in** (18:37, kept off the repository). Two units come from it, `brief-p2-x2-x3.md`: **P2-X2,** the work a page can cause is bounded (started 18:39), and **P2-X3,** channels, notices and response headers (next free place).
+- **Next as places come free:** P2-X3; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
 
