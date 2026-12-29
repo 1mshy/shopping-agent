@@ -4,19 +4,24 @@
 // where it is told again, the bad channel must not get every copy at once when it is back. The real
 // sweep and the real outbox on one clock; the receivers are functions.
 import { schema } from '@agentic-dasher/db';
+import type { WatchDetail } from '@agentic-dasher/shared';
 import { and, eq, lt } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   alertEventKey,
   createChannelService,
+  gatingDeliveries,
   lastAcceptedAlert,
+  PARKED_AT,
   recordEvent,
   replaceWaiting,
   runOutboxPass,
 } from '../../src/notify/index.ts';
 import { checkListing } from '../../src/sweep/index.ts';
+import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import { testSecrets } from '../notify/harness.ts';
 import {
+  CA,
   Clock,
   depsOf,
   eventsOf,
@@ -33,7 +38,7 @@ import {
 } from './harness.ts';
 
 /** `reset`: the message may have been taken. `refused`: no connection was made. */
-type Answer = 200 | 500 | 'reset' | 'refused';
+type Answer = 200 | 400 | 401 | 500 | 'reset' | 'refused';
 interface Sent {
   readonly channel: string;
   readonly text: string;
@@ -67,10 +72,14 @@ beforeEach(async () => {
 });
 afterEach(() => tmp.dispose());
 
+const channels = () => createChannelService({ db: tmp.db, secrets, now: clock.now });
 function channel(name: string): number {
-  const service = createChannelService({ db: tmp.db, secrets, now: clock.now });
   const config = { url: `http://127.0.0.1:9/${name}` };
-  return service.create(PROFILE, { type: 'webhook', name, config }).id;
+  return channels().create(PROFILE, { type: 'webhook', name, config }).id;
+}
+function offAndOn(channelId: number): void {
+  channels().setEnabled(PROFILE, channelId, false);
+  channels().setEnabled(PROFILE, channelId, true);
 }
 
 /** One read, half an hour after the last. */
@@ -218,6 +227,103 @@ it('one that is replaced while a pass is trying it is not tried again', async ()
   const got = sent.slice(from).filter((s) => s.channel === 'hook' && isAlert(s));
   expect(got.map((s) => s.answer)).toEqual([500, 200]);
   expect(waitingOn(hook)).toEqual([]);
+});
+
+it('a channel switched off and on while a pass is trying it is not tried again by that pass', async () => {
+  const hook = channel('hook');
+  answer = () => 500;
+  await read(9_000);
+  let once = false;
+  await pass(async () => {
+    if (once) return;
+    once = true;
+    offAndOn(hook);
+    answer = () => 200;
+  });
+  expect(once).toBe(true);
+  expect(sent.map((s) => s.answer)).toEqual([500]);
+  // What waited when it was switched off is not sent later either; the next deal is.
+  await reads(2, 9_000);
+  expect(told('hook')).toEqual([]);
+  await reads(2, 8_500);
+  expect(told('hook')).toEqual(['85.00']);
+});
+
+it('the watch page says "awaiting delivery" while another channel still waits, until none does', async () => {
+  const phone = channel('phone');
+  const hook = channel('hook');
+  const watches = createWatchService({
+    ...{ db: tmp.db, now: clock.now, market: () => CA },
+    discover: async () => [],
+  });
+  const refresh = () => ({ runId: 1, joined: false });
+  const app = createWatchRoutes({ db: tmp.db, watches, refresh });
+  const page = async () => {
+    const shown = (await (await app.request(`/watches/${watchId}`)).json()) as WatchDetail;
+    return shown.watch.lastAlerts.price_drop?.delivery;
+  };
+  answer = (name) => (name === 'hook' ? 500 : 'reset');
+  await reads(50, 9_000);
+  expect(endReasons(phone)).toEqual(['unanswered']);
+  expect(waitingOn(hook)).toEqual([alerts()[0]?.id]);
+  expect(await page()).toBe('awaiting_delivery');
+  channels().setEnabled(PROFILE, hook, false);
+  expect(await page()).toBe('unanswered');
+});
+
+describe('only an end without an answer lifts the hold, while a bad channel still waits', () => {
+  const cases = [
+    { what: 'the well channel refused the alert with 400', refusal: 400 },
+    { what: 'the well channel refused the alert with 401', refusal: 401 },
+    { what: 'the well channel was added after the alert', refusal: null },
+  ] as const;
+  it.each(cases)('$what: a later deal that is not lower is held, a lower one told', async (c) => {
+    if (c.refusal !== null) channel('phone');
+    const hook = channel('hook');
+    answer = (name) => (name === 'hook' ? 500 : (c.refusal ?? 200));
+    await reads(2, 9_000);
+    if (c.refusal === null) channel('phone');
+    answer = (name) => (name === 'hook' ? 500 : 200);
+    other('hello');
+    await reads(26, 10_000); // past the 12 h
+    await reads(4, 9_300);
+    expect(sent.filter((s) => s.channel === 'phone' && s.answer === 200)).toHaveLength(1);
+    expect(alerts()).toHaveLength(1);
+    expect(waitingOn(hook)).toContain(alerts()[0]?.id);
+    await reads(2, 8_500);
+    expect(told('phone')).toEqual(['85.00']);
+  });
+});
+
+it('a message parked when its channel was switched off is not marked as replaced', async () => {
+  const hook = channel('hook');
+  answer = () => 'refused';
+  await reads(1, 9_000);
+  offAndOn(hook);
+  const [first] = alerts();
+  const d = schema.delivery;
+  const its = and(eq(d.eventId, first?.id as number), eq(d.channelId, hook));
+  const due = () => tmp.db.orm.select().from(d).where(its).get()?.nextAttemptAt;
+  expect(due()).toBe(PARKED_AT);
+  const { observationId, key } = eventsOf(tmp.db).find(
+    (e) => e.id === first?.id,
+  ) as typeof first & {
+    observationId: number;
+    key: string;
+  };
+  const event = {
+    kind: 'price_drop' as const,
+    key: `${key}:again`,
+    watchId,
+    listingId,
+    observationId,
+  };
+  const again = recordEvent(tmp.db, { profileId: PROFILE, now: clock.now, event }).event.id;
+  replaceWaiting(tmp.db, again);
+  expect(waitingOn(hook)).toEqual([again]);
+  // It still counts for nothing beside the app's own acceptance.
+  expect(due()).toBe(PARKED_AT);
+  expect(gatingDeliveries(tmp.db, first?.id as number).map((x) => x.channelId)).not.toContain(hook);
 });
 
 it('only the older alert of the same watch and rule is replaced', async () => {
