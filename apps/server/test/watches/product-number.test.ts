@@ -81,6 +81,7 @@ const OTHER = js(700, 'Gadget', 6_000);
 const THIRD = js(500, 'Gizmo', 2_000);
 const ELSEWHERE = js(700, 'Gadget', 6_000, 'gadget');
 const NOT_FOUND: Answer = { status: 404, body: '' };
+const WALL: Answer = { status: 403, body: '' };
 const HTML: Answer = { body: '<!doctype html><html><body>Hello</body></html>' };
 const soldOut = (answer: { body: string }) => ({
   body: answer.body.replaceAll('"available":true', '"available":false'),
@@ -122,7 +123,10 @@ const shop: Fetcher = {
     const contentType = api ? 'application/json' : 'text/html; charset=utf-8';
     const text = answer.body ?? '';
     return {
-      outcome: { kind: status === 404 ? 'not_found' : 'ok', rung: request.rung },
+      outcome:
+        status === 403
+          ? { kind: 'wall', rung: request.rung, vendor: null, mode: 'access_denied' }
+          : { kind: status === 404 ? 'not_found' : 'ok', rung: request.rung },
       response: {
         ...{ status, finalUrl: answer.at ?? request.url, headers: { 'content-type': contentType } },
         setCookies: ['cart_currency=CAD; path=/'],
@@ -249,14 +253,14 @@ describe('the number a page can offer', () => {
       const at = listed();
       expect(await productOf(at)).toBeNull();
       await read(at.id);
-      expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null });
+      expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null, ended: null });
       const page = {
         body: '<!doctype html><title>Gadget</title>',
         at: `${HOST}/products/gadget`,
       };
       await read(at.id, { js: answer, page: answer === OTHER ? NOT_FOUND : page });
       expect(checkRow(tmp.db, at.id)?.lastError).toBe(cause);
-      expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null });
+      expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null, ended: null });
       expect(listingRow(tmp.db, at.id)?.otherProduct).toEqual({
         refused: { id: '700', at: clock.iso() },
       });
@@ -314,6 +318,7 @@ describe('taking the number', () => {
       now: '700',
       refused: null,
       taken: { at: clock.iso(), before: '900' },
+      ended: null,
     });
     expect(view).toMatchObject({ lastError: null, consecutiveErrors: 0, title: 'Widget' });
     expect(requests).toBe(asked);
@@ -374,7 +379,12 @@ describe('taking the number', () => {
     ] as const) {
       const { status, json } = await press(at, from, to);
       expect({ status, changed: json.changed }).toEqual({ status: 200, changed: false });
-      expect(json.listing.product).toEqual({ now: '900', refused: '700', taken: null });
+      expect(json.listing.product).toEqual({
+        now: '900',
+        refused: '700',
+        taken: null,
+        ended: null,
+      });
     }
     // Another product answers since the page was drawn.
     await read(at.id, { js: THIRD });
@@ -464,7 +474,7 @@ describe('taking it back', () => {
 
     expect(dueNow(at.id)).toBe(false);
     const view = await pressed(at, '700', '900');
-    expect(view.product).toEqual({ now: '900', refused: null, taken: null });
+    expect(view.product).toEqual({ now: '900', refused: null, taken: null, ended: null });
     expect(dueNow(at.id)).toBe(true);
     const { title, sku, externalId, identifiers, variantsSeen } = was ?? {};
     expect(listingRow(tmp.db, at.id)).toMatchObject({
@@ -474,7 +484,7 @@ describe('taking it back', () => {
     expect(prices(at.id)).toEqual([...FIRST, 6_000, 6_000, 6_000]);
 
     for (let i = 0; i < 2; i++) expect((await read(at.id)).kind).toBe('failed');
-    expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null });
+    expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null, ended: null });
     expect((await read(at.id, { js: OWN })).kind).toBe('read');
     expect(prices(at.id).at(-1)).toBe(10_000);
     expect(logs.filter((l) => l.event === 'product_number_set').map((l) => l.act)).toEqual([
@@ -563,7 +573,8 @@ describe('taking it back', () => {
     await read(at.id);
     // Its first title is still one the listing has had, so it is the listing's.
     expect((await read(at.id, { js: OWN })).kind).toBe('read');
-    expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null });
+    const ended = clock.iso();
+    expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null, ended });
     expect((await press(at, '700', '900')).json.changed).toBe(false);
   });
 });
@@ -578,12 +589,12 @@ describe('one way back, to what the listing was before the first word that holds
     await read(at.id, { js: THIRD });
     // The button for the third product is the word for that one, never the way back.
     expect((await pressed(at, '700', '500')).product).toEqual({
-      ...{ now: '500', refused: null, taken: { at: first?.at, before: '900' } },
+      ...{ now: '500', refused: null, taken: { at: first?.at, before: '900' }, ended: null },
     });
     await read(at.id);
     expect((await press(at, '500', '700')).json.changed).toBe(false);
     expect((await pressed(at, '500', '900')).product).toEqual({
-      ...{ now: '900', refused: null, taken: null },
+      ...{ now: '900', refused: null, taken: null, ended: null },
     });
     const { title, sku, variantsSeen } = was ?? {};
     expect(listingRow(tmp.db, at.id)).toMatchObject({ title, sku, variantsSeen });
@@ -600,7 +611,7 @@ describe('one way back, to what the listing was before the first word that holds
     clock.advance(HOUR);
     await pressed(at, '700', '900');
     for (let i = 0; i < 3; i++) expect((await read(at.id)).kind).toBe('failed');
-    expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null });
+    expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null, ended: null });
     expect(eventsOf(tmp.db)).toEqual([]);
   });
 
@@ -674,7 +685,7 @@ describe('a word that holds', () => {
     // The same title under a new number, by which the rule accepts it.
     for (let i = 0; i < 2; i++)
       expect((await read(at.id, { js: js(710, 'Gadget', 6_000) })).kind).toBe('read');
-    expect(await productOf(at)).toEqual({ now: '710', refused: null, taken: given });
+    expect(await productOf(at)).toEqual({ now: '710', refused: null, taken: given, ended: null });
     await pressed(at, '710', '900');
     for (const js of [OTHER, THIRD]) expect((await read(at.id, { js })).kind).toBe('failed');
   });
@@ -685,7 +696,7 @@ describe('a word that holds', () => {
     await read(at.id);
     // Accepted by the variant number that the listing knows.
     expect((await read(at.id, { js: js(900, 'Widget', 10_000, 'widget-2') })).kind).toBe('read');
-    expect(await productOf(at)).toEqual({ now: '700', refused: null, taken: given });
+    expect(await productOf(at)).toEqual({ now: '700', refused: null, taken: given, ended: null });
     expect((await read(at.id, { js: OTHER })).kind).toBe('read');
   });
 });
@@ -700,7 +711,7 @@ const ENDS = {
 
 describe.each(Object.entries(ENDS))(
   'what was read while the word held, once it is %s',
-  (_, end) => {
+  (how, end) => {
     /** 700 taken for the listing's product, read `times` with `next`, and the word ended. */
     async function after(next: Partial<typeof answers>, times = 1) {
       const at = await refused();
@@ -721,7 +732,8 @@ describe.each(Object.entries(ENDS))(
         tmp.db.orm.update(schema.listing).set(its).run();
       }
       expect((await read(at.id, { js: OWN })).kind).toBe('read');
-      expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null });
+      const ended = how === 'ended by itself' ? clock.iso() : null;
+      expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null, ended });
       expect(listingRow(tmp.db, at.id)).toMatchObject({
         title: 'Widget',
         platformProductId: '900',
@@ -822,6 +834,182 @@ describe.each(Object.entries(ENDS))(
     });
   },
 );
+
+describe('that a word ended by itself (P2-S26)', () => {
+  const endedOf = async (at: { watchId: number; id: number }) => (await productOf(at))?.ended;
+  /** 700 taken and read, and ended by the first product's answer; with the time of that read. */
+  async function over(answer: Answer = OTHER) {
+    const at = await refused(answer);
+    await pressed(at, '900', '700');
+    await read(at.id);
+    expect(await endedOf(at)).toBeNull();
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+    return { ...at, ended: clock.iso() };
+  }
+
+  it('is told with its time, on every watch, whatever answers next; nothing is stored for it', async () => {
+    const at = await over();
+    const second = insertWatch(tmp.db, clock);
+    follow(tmp.db, second, at.id);
+    expect((await viewOf(second, at.id)).product?.ended).toBe(at.ended);
+    // The record holds what a build before this one reads, and loses nothing by.
+    const record = listingRow(tmp.db, at.id)?.otherProduct;
+    expect(record).toEqual({ apart: { from: expect.any(String), to: expect.any(String) } });
+    for (const next of [OTHER, THIRD, NOT_FOUND, OWN]) {
+      await read(at.id, { js: next });
+      expect(await endedOf(at)).toBe(at.ended);
+    }
+    await read(at.id, { js: WALL, page: WALL });
+    expect(checkRow(tmp.db, at.id)?.lastError).toBe('wall');
+    expect(await endedOf(at)).toBe(at.ended);
+    // Confirmed gone, and asked for again by the person.
+    tmp.db.orm.update(schema.listing).set({ goneAt: clock.iso() }).run();
+    expect(await endedOf(at)).toBe(at.ended);
+    service.unblockListing(1, at.watchId, at.id);
+    expect(await endedOf(at)).toBe(at.ended);
+  });
+
+  it('is told for 30 days, and after them only while the shop answers with another number', async () => {
+    const at = await over();
+    await read(at.id, {}, 30 * DAY - 1);
+    expect(await endedOf(at)).toBe(at.ended);
+    clock.advance(1);
+    expect(await endedOf(at)).toBeNull();
+    await read(at.id, { js: OTHER });
+    expect(await productOf(at)).toMatchObject({ refused: '700', ended: at.ended });
+    await read(at.id, { js: OWN });
+    expect(await endedOf(at)).toBeNull();
+  });
+
+  it('is told no more once the person says it again, and then of the last end alone', async () => {
+    const at = await over();
+    await read(at.id, { js: OTHER });
+    await pressed(at, '900', '700');
+    expect(await endedOf(at)).toBeNull();
+    await read(at.id);
+    await pressed(at, '700', '900');
+    expect(await endedOf(at)).toBeNull();
+    await read(at.id);
+    await pressed(at, '900', '700');
+    await read(at.id);
+    expect(await endedOf(at)).toBeNull();
+    await read(at.id, { js: OWN });
+    expect(await endedOf(at)).toBe(clock.iso());
+  });
+
+  it('is told again where the new word is taken back before any read: all is as it was', async () => {
+    const at = await over();
+    await read(at.id, { js: OTHER });
+    await pressed(at, '900', '700');
+    await pressed(at, '700', '900');
+    expect(await endedOf(at)).toBe(at.ended);
+  });
+
+  it('is told of two words, one on top of the other, as of one', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await read(at.id, { js: THIRD });
+    await pressed(at, '700', '500');
+    await read(at.id);
+    await read(at.id, { js: OWN });
+    expect(await endedOf(at)).toBe(clock.iso());
+  });
+
+  it.each([
+    ['good', OTHER],
+    ['refused', THIRD],
+  ])('is right when the clock is set back, after a %s read', async (_, last) => {
+    // Ended by itself: told, at the time the read is stored with.
+    let at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await read(at.id, { js: last });
+    await read(at.id, { js: OWN }, -3 * HOUR);
+    expect(await endedOf(at)).toBe(checkRow(tmp.db, at.id)?.lastReadAt);
+    // Taken back: never told, though the next read comes as soon after it as one can.
+    again();
+    at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await read(at.id, { js: last });
+    await pressed(at, '700', '900');
+    expect((await read(at.id, { js: OWN }, -3 * HOUR)).kind).toBe('read');
+    expect(await endedOf(at)).toBeNull();
+    expect(prices(at.id).at(-1)).toBe(10_000);
+  });
+
+  it('is kept from a take-back by one millisecond on the last read’s time, and no more', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    const last = Date.parse(checkRow(tmp.db, at.id)?.lastReadAt ?? '');
+    await pressed(at, '700', '900');
+    expect(checkRow(tmp.db, at.id)?.lastReadAt).toBe(new Date(last + 1).toISOString());
+  });
+
+  it('is not told where the clock is behind at the press and the first read after it ends the word', async () => {
+    // Nothing was read under the word, so no time is left out for it: known, and left (S§5.8).
+    const first = await refused();
+    clock.advance(-3 * HOUR);
+    await pressed(first, '900', '700');
+    await read(first.id, { js: OWN }, MIN);
+    expect(await productOf(first)).toMatchObject({ now: '900', taken: null, ended: null });
+    // After an end before it, that one is still told.
+    again();
+    const at = await over();
+    await read(at.id, { js: OTHER });
+    clock.advance(-3 * HOUR);
+    await pressed(at, '900', '700');
+    expect(await endedOf(at)).toBeNull();
+    await read(at.id, { js: OWN }, MIN);
+    expect(await productOf(at)).toMatchObject({ now: '900', taken: null, ended: at.ended });
+  });
+
+  it('comes only with the number the listing had at the press, read at this link', async () => {
+    // The shop had made the first product again before: the listing's number was then 910.
+    const at = await refused();
+    const AGAIN = js(910, 'Widget', 10_000);
+    await read(at.id, { js: AGAIN });
+    await read(at.id, { js: OTHER });
+    await pressed(at, '910', '700');
+    await read(at.id);
+    const noPrice = { body: AGAIN.body.replaceAll('"price":10000', '"price":null') };
+    for (const next of [OWN, js(910, 'Widget', 10_000, 'widget-2'), noPrice]) {
+      await read(at.id, { js: next });
+      expect((await productOf(at))?.taken?.before).toBe('910');
+      expect(await endedOf(at)).toBeNull();
+    }
+    expect((await read(at.id, { js: soldOut(AGAIN) })).kind).toBe('read');
+    expect(await productOf(at)).toEqual({
+      ...{ now: '910', refused: null, taken: null, ended: clock.iso() },
+    });
+  });
+
+  it('is not told by a search’s or another listing’s read of that moment, nor where the word was never read under', async () => {
+    let at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await pressed(at, '700', '900');
+    const last = observationsOf(tmp.db, at.id).at(-1) as { id: number; observedAt: string };
+    const { id: _, ...row } = last;
+    const observedAt = new Date(Date.parse(row.observedAt) + 1).toISOString();
+    const o = schema.priceObservation;
+    const plain = insertListing(tmp.db, clock, { storeId: 1, url: `${HOST}/products/plain` });
+    for (const its of [{ origin: 'search' }, { listingId: plain, statedTitleId: null }])
+      tmp.db.orm
+        .insert(o)
+        .values({ ...row, observedAt, ...its } as unknown as typeof o.$inferInsert)
+        .run();
+    expect(await endedOf(at)).toBeNull();
+    again();
+    at = await refused();
+    await pressed(at, '900', '700');
+    await pressed(at, '700', '900');
+    await read(at.id, { js: OWN });
+    expect(await endedOf(at)).toBeNull();
+  });
+});
 
 describe('the page after the word is taken back', () => {
   it('has no reference made of the other product’s prices, on any watch that follows the listing', async () => {
@@ -1031,6 +1219,7 @@ describe('a read under way at the press', () => {
       now: '700',
       refused: null,
       taken: { at: clock.iso(), before: '900' },
+      ended: null,
     });
     expect(dueNow(at.id)).toBe(true);
     expect(checkRow(tmp.db, at.id)?.lastError).toBeNull();

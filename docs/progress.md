@@ -125,6 +125,23 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - **Leaning against it, not told apart from chance** (100 rewrites an arm): a true statement that the person needed was gone in 19 and 27 (p 0.24), a product or search asked about was no longer named in 16 and 27 (p 0.08), a false statement was new in 1 and 3 (p 0.62).
   - Not fully blind: the readers' sessions showed them that main had shown raw markup twice and that a pull request waited on the run. No question asked about markup, and each reader says it used nothing of this.
 
+### 2026-12-29 · The card says when and why "this is still my product" ended (P2-S26a)
+
+- **Why:** when the shop answers with the listing's earlier product number again, the person's word ends by itself (P2-S18). Nothing said so: the first product's price was simply back.
+- **Now** the card says on which day the shop's answer ended it, on every watch that follows the listing, and where the other product is there again, before the button, that a new word ends in the same way. The words go with a new word, and 30 days after the end while the shop has the first product. No alert rule is changed.
+- **Nothing is stored for it, and there is no migration.** The time left out (`apart`) already ends a millisecond before the read that ended the word, so that read is the end. A field of its own in that record would have made an older build forget the time left out, for good.
+- One write is changed: a take-back sets the listing's last read time a millisecond later. Without it, after a take-back and a clock set back, the next read looked like an end.
+- **One untrue text is known and accepted (review):** a take-back made by a build before this one, followed by a good read stamped a millisecond after the last one because the clock ran behind, is shown as an end by the shop. The text goes with a new word, or 30 days after that read, later only while the shop answers with another number. No price or alert follows from it, and no take-back made by this build leads there.
+- **Three sentences of the draft were untrue in some state and were changed:** the number the listing had "first" (it can have changed before the word), that the app then takes "only" that number (a new one under the first title is accepted too), and that a new word ends "as soon as" the shop gives it (not at another address or without a price).
+- Measured on made-up shop histories of 60 days, against main: of 1,490 none differs, the whole database included. Of 170 with a take-back none; of 170 more with a clock that is 7 hours behind now and then, 2, in one stored time by the changed millisecond. Main's build going on with this build's file: 170 of 170 as on main.
+- **MISSED: "both texts go with the next press or take-back".** Two corners are left:
+  - Where the clock was set back, before the word or after it, so that the read that ends the word is stamped no later than the word, that end is not told. The card says nothing, or after a second word still tells the end before it, which is true of the earlier word and out of date. The simulation found it, in 33 of the 1,490, since its shop answers in no time; with a minute between the press and the read the card was right at each of 77,751 checks. The review found that it is wider than first written here: also with the clock set back after the press, and not only at the first read. To mend it would leave more reads out of the judgement, which can change alerts.
+  - A new word taken back before anything was read under it brings the words of the end before it back.
+- **Also left:** the day the person said it is not told, since it is not kept.
+- 20 single breaks, each caught. Of the review's 18 one was not, a take-back that moves the last read by a second and not a millisecond; it has a test since.
+- **Independent review: merge after named changes,** words and that test only. In its 1,600 random histories the card never tells an end that did not happen (64,000 checks), and no alert, request or reference price differs from main's. With the clock set back between a take-back and the next read, a price can be called old where main calls it current (17 steps), and in one step main went on showing the other product's price and this does not.
+- Not verified: a real shop.
+
 ### 2026-12-25 · A chat reply may write 4,096 tokens, thinking included (P2-8d-f17, PR 175, `02ff87a`)
 
 - **Why:** in the last live run two of the ten summaries of a long conversation were cut at 2,048 output tokens, 1,557 and 1,699 of them thinking, and the person got the fixed sentence.

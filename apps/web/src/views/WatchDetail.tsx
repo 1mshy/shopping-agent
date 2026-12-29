@@ -13,6 +13,7 @@ import {
   availabilityText,
   checkNowText,
   checkUnderWay,
+  endedText,
   goneRunText,
   heldText,
   listingHeading,
@@ -426,9 +427,10 @@ function VariantLine({
 }
 
 /**
- * "This is still my product", and the same taken back (S§5.8): each button beside what it does, and
- * the answer beside them. The press sends the two numbers this page shows, so one that is old changes
- * nothing. Mounted also with nothing to offer, so that the answer is announced.
+ * "This is still my product", and the same taken back (S§5.8): each button beside what it does, the
+ * answer beside them, and above them that such a word ended by itself. The press sends the two
+ * numbers this page shows, so one that is old changes nothing. Mounted also with nothing to offer, so
+ * that the answer is announced.
  */
 function ProductNumber({
   watch,
@@ -445,6 +447,7 @@ function ProductNumber({
   const [busy, setBusy] = useState(false);
   const offer = productOffer(listing, watch);
   const taken = takenText(listing, watch, formatTime);
+  const ended = endedText(listing, watch, formatTime);
   const id = `product-${listing.listingId}`;
 
   async function give(to: string, done: string) {
@@ -481,6 +484,7 @@ function ProductNumber({
   );
   return (
     <div>
+      {ended !== null && <p className="muted">{ended}</p>}
       {offer !== null && (
         <>
           <p id={`${id}-offer`}>{offer.hint}</p>

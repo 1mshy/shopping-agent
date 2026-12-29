@@ -170,7 +170,7 @@ describe('"This is still my product" on a card (P2-S18)', () => {
       />,
     );
   it('has its button right after why the read was refused, described by the words beside it', () => {
-    const product = { now: '900', refused: '700', taken: null };
+    const product = { now: '900', refused: '700', taken: null, ended: null };
     const html = drawn({ listingId: 5, lastError: 'other_id_here', product });
     const refused = html.indexOf('it is read again by itself');
     const hint = html.indexOf('<p id="product-5-offer">If it is your product');
@@ -185,15 +185,32 @@ describe('"This is still my product" on a card (P2-S18)', () => {
     const product = {
       ...{ now: '700', refused: '500' },
       taken: { at: '2026-11-20T09:00:00.000Z', before: '900' },
+      ended: null,
     };
     const html = drawn({ listingId: 5, lastError: 'other_id_here', product });
     expect(html).toContain('>This is still my product: use its prices</button>');
     expect(html).toContain('aria-describedby="product-5-taken"');
     expect(html).toContain('>This is not my product after all: stop using its prices</button>');
   });
+  it('says that the word ended by itself after why the read was refused and before the offer', () => {
+    const product = { now: '900', refused: '700', taken: null, ended: '2026-11-20T09:00:00.000Z' };
+    const html = drawn({ listingId: 5, lastError: 'other_id_here', product });
+    const at = ['it is read again by itself', 'and that ended it', 'You can say it again.'].map(
+      (x) => html.indexOf(x),
+    );
+    const places = [...at, html.indexOf('<p id="product-5-offer">')];
+    expect(places).not.toContain(-1);
+    expect(places).toEqual([...places].sort((a, b) => a - b));
+    const alone = drawn({ lastError: null, product: { ...product, refused: null } });
+    expect(alone).toContain('and that ended it');
+    expect(alone).not.toMatch(/say it again|<button[^>]*>This is/);
+  });
   it('shows none of it on a listing with nothing to say', () => {
-    const html = drawn({ product: { now: '900', refused: null, taken: null }, lastError: null });
-    expect(html).not.toMatch(/still (my|your) product|after all/);
+    const html = drawn({
+      product: { now: '900', refused: null, taken: null, ended: null },
+      lastError: null,
+    });
+    expect(html).not.toMatch(/still (my|your) product|after all|ended it/);
   });
 });
 
