@@ -18,8 +18,8 @@
 //   free request was not answered 429. This is the job's only model call: an endpoint that is not
 //   notified as down is never sent one.
 //
-// A run that is cut (its deadline, a shutdown) records the endpoints it had an answer about, as it is
-// cut, and nothing of the others.
+// A run that is cut (its deadline, a shutdown) records the endpoints it had an answer about, and
+// nothing of the others.
 //
 // One system notification when an endpoint goes from up to down, none while it stays down, and
 // one "back" notice when it recovers. The once-only state is the outbox's own audit trail: each
@@ -191,21 +191,15 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
       // The breakers as the run begins, and every endpoint at once: one that hangs holds up the run by
       // its own limits, not by one limit for each. Then judged and recorded in a fixed order.
       const found = new Map<Row, Awaited<ReturnType<typeof look>>>();
-      const looking = Promise.all(
+      // A run that is cut ends at once: whatever is out lets go with the signal, whether or not its
+      // transport does.
+      await Promise.all(
         rows.map(async (row) => {
           const seen = await look(row, signal);
           // What ends after the cut was ended by it, and shows nothing.
           if (!signal.aborted) found.set(row, seen);
         }),
       );
-      let atCut = () => {};
-      const cut = new Promise<void>((resolve) => {
-        atCut = resolve;
-      });
-      signal.addEventListener('abort', atCut, { once: true });
-      // At once when it is cut: the job's next run may begin before the last request has let go.
-      await Promise.race([looking, cut]);
-      signal.removeEventListener('abort', atCut);
       for (const row of rows) {
         const seen = found.get(row);
         if (seen === undefined) continue;
@@ -248,8 +242,6 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         notices += 1;
         log(`llm: health_${reason === null ? 'up' : 'down'} endpoint=${row.id}`);
       }
-      // One still out ends with the signal, and the record of its probe with it.
-      await looking;
       return { checked: found.size, down, notices };
     },
   };

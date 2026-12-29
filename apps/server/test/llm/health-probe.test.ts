@@ -496,6 +496,24 @@ describe('at most 96 probes of an endpoint in any 24 hours', () => {
       expect(posts()).toHaveLength(sent);
     });
   }
+
+  it('after a clock set back by 6 h in an outage, they go on to 96, and then wait 6 h', async () => {
+    const start = Date.parse('2026-12-22T12:00:00.000Z');
+    vi.useFakeTimers({ now: start - MINUTE, toFake: ['Date'] });
+    await downEndpoint();
+    r.route = calls(error(503));
+    const health = job();
+    const sent: number[] = [];
+    // Slots by true time; the clock is set back before slot 40, ten hours into the outage.
+    for (let i = 0; i < 140; i += 1) {
+      vi.setSystemTime(start + i * 15 * MINUTE - (i < 40 ? 0 : 6 * 60 * MINUTE));
+      r.clock.t = Date.now();
+      const before = posts().length;
+      await health.handler(context());
+      if (posts().length > before) sent.push(i);
+    }
+    expect(sent).toEqual([...range(0, 96), ...range(120, 140)]);
+  });
 });
 
 /** A transport that never answers, and ignores the signal it is given. */
@@ -761,6 +779,23 @@ it('a key changed while the probe is out: the reply is not about the new key', a
   r.db.orm.update(T).set({ authEnc }).where(eq(T.id, id)).run();
   release();
   expect(await running).toMatchObject({ notices: 0 });
+  expect(words()).toEqual(['down']);
+});
+
+it('a clock set back while the probe is out: it ends within its limit, and no earlier than it began', async () => {
+  await downEndpoint();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const from = performance.now();
+  r.route = calls(() => {
+    vi.setSystemTime(Date.now() - 60 * MINUTE);
+    return { hang: true };
+  });
+  expect(await job({ probeMs: 100 }).handler(context())).toMatchObject({ notices: 0 });
+  // Its limit, and the harness's second of grace: the adapter read its limit from the clock.
+  expect(performance.now() - from).toBeLessThan(10_000);
+  const [row] = probeRuns();
+  expect(row?.budgetHits).toEqual(['deadline']);
+  expect(Date.parse(row?.endedAt ?? '') - Date.parse(row?.startedAt ?? '')).toBeGreaterThan(98);
   expect(words()).toEqual(['down']);
 });
 

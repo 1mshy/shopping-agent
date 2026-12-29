@@ -375,6 +375,34 @@ describe('outages through the scheduler and its network gate', () => {
     );
     expect(told()).toEqual(['12:15 down', '12:30 up']);
   });
+
+  it('the clock set back five hours in an outage: probed at the next slot but one, and told back', async () => {
+    let works = false;
+    const probes = () =>
+      r.db.orm
+        .select()
+        .from(schema.run)
+        .all()
+        .map((x) => x.startedAt.slice(11, 16));
+    await live(
+      claude(),
+      () => true,
+      async () => {
+        r.route = (q) => (works ? endpoints()(q) : onlyCalls(error(503))(q));
+        for (const t of ['12:12', '12:13', '12:14']) await failingCall(t, 'judge');
+        await until('12:50');
+        expect([told(), probes()]).toEqual([['12:15 down'], ['12:30', '12:45']]);
+        vi.setSystemTime(at('07:50'));
+        await until('08:20');
+        // At 08:00 the breaker's old window is cut to 300 s from then.
+        expect(probes()).toEqual(['12:30', '12:45', '08:15']);
+        works = true;
+        await until('08:50');
+      },
+    );
+    expect(told()).toEqual(['12:15 down', '08:30 up']);
+    expect(probes()).toHaveLength(4);
+  });
 });
 
 describe('what the free request is answered at a slot after "down"', () => {
@@ -676,35 +704,66 @@ describe('a run with several endpoints', () => {
     ).toEqual(told.map((role) => [role, 'it refused the stored key']));
   });
 
-  it('that is cut records at once, whatever is still held by a transport that ignores it', async () => {
-    r = rig();
-    await r.service.create(localEndpoint({ name: 'Deaf', model: 'deaf' }), signal());
-    r.route = error(401);
-    const { db, secrets, clock } = r;
-    const deaf: ProbeFetch = (input, init) =>
-      init?.method === 'POST' ? new Promise(() => {}) : r.fetch(input, init);
-    const health = llmHealthJob({ db, secrets, now: clock.now, fetch: deaf });
-    await health.handler(context());
-    r.route = endpoints();
-    await r.service.create(localEndpoint({ role: 'judge', name: 'Other' }), signal());
-    r.route = (q) =>
-      (q.method === 'GET' && notices().length === 1 ? answers.shift() : null) ?? error(401)();
-    const answers: (Reply | undefined)[] = [json({ object: 'list', data: [] })];
-    const stop = new AbortController();
-    let ended = false;
-    const running = health.handler(context({ signal: stop.signal })).finally(() => {
-      ended = true;
-    });
-    // The probe of the first is out; the second refused its key long ago.
-    await vi.waitFor(() => expect(r.db.orm.select().from(schema.run).all()).toHaveLength(1));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(notices()).toHaveLength(1);
-    stop.abort();
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(ended).toBe(false);
-    expect(notices().map((n) => n.key.split(':')[1])).toEqual(['1', '2']);
-    expect(await running).toMatchObject({ checked: 1, notices: 1, down: [2] });
-  });
+  /** Never answers and ignores its signal: no headers, or a body that never comes. */
+  const DEAF = {
+    headers: () => new Promise<Response>(() => {}),
+    body: async () => {
+      const never = () => new Promise<void>(() => {});
+      return new Response(new ReadableStream({ pull: never, cancel: never }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  };
+  for (const wire of ['chat_completions', 'anthropic_messages'] as const) {
+    for (const request of ['GET', 'POST'] as const) {
+      for (const at of ['headers', 'body'] as const) {
+        const what = `${request === 'GET' ? 'the free request' : 'the probe'}, ${wire}, ${at}`;
+        it(`that is cut ends at once, though a transport ignores its signal: ${what}`, async () => {
+          r = rig();
+          const [deaf, other] =
+            wire === 'chat_completions' ? [localEndpoint(), claude()] : [claude(), localEndpoint()];
+          await r.service.create(deaf, signal());
+          const { db, secrets, clock } = r;
+          // A probe is sent only after a "down".
+          r.route = error(401);
+          if (request === 'POST') await job().handler(context());
+          const before = notices().length;
+          r.route = endpoints();
+          const { endpoint } = await r.service.create(other, signal());
+          const host = new URL(rowOf(db, endpoint.id)?.baseUrl ?? '').host;
+          let held = 0;
+          const fetch: ProbeFetch = async (input, init) => {
+            if (new URL(String(input)).host === host) return new Response('{}', { status: 401 });
+            if ((init?.method ?? 'GET') !== request) return r.fetch(input, init);
+            held += 1;
+            return DEAF[at]();
+          };
+          const stop = new AbortController();
+          let ended = false;
+          const running = llmHealthJob({ db, secrets, now: clock.now, fetch })
+            .handler(context({ signal: stop.signal }))
+            .finally(() => {
+              ended = true;
+            });
+          await vi.waitFor(() => expect(held).toBe(1));
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect([ended, notices().length]).toEqual([false, before]);
+          stop.abort();
+          await new Promise((resolve) => setImmediate(resolve));
+          // One turn of the event loop later it is over, with the word of the one that had answered.
+          expect(ended).toBe(true);
+          expect(await running).toMatchObject({ checked: 1, notices: 1, down: [endpoint.id] });
+          expect(
+            notices()
+              .slice(before)
+              .map((n) => n.key.split(':')[1]),
+          ).toEqual(['2']);
+          const probes = db.orm.select().from(schema.run).all();
+          expect(probes.map((x) => x.status)).toEqual(request === 'POST' ? ['cancelled'] : []);
+        });
+      }
+    }
+  }
 });
 
 describe('a clock set back while the breaker is open', () => {
