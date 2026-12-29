@@ -18,6 +18,23 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-29 · One health notice for an outage, and a "down" that ends (P2-H7)
+
+- When a model server goes down, a person gets one notice, and one when it is back, however many endpoints it serves. Before, each endpoint had its own two. A notice says all that is so: what went down, what is back, what is still down. Spec 5.7.
+- The first "down" of a server and the end of all of it are said at once; any other difference once it has stood for an hour. The n-th "back" in 24 hours waits until it has stood for n−1 hours. A "down" never waits for that.
+- **A "down" no longer stands for good on an endpoint that a person's calls show to work**, except where its free request is always answered 401 or never answered. The time of the last call that worked is stored with the endpoint (migration 0022, `worked_at`), so neither a restart nor what earlier runs saw matters. It goes in the write that the breaker already made for the call: no call costs a write more. What the job holds an endpoint to be, and whether that was told, is stored too (`health_json`); outages open at the upgrade go on.
+- A newer health notice replaces those that still wait on a push channel, never a price alert or a notice of another kind.
+- One endpoint that cannot be read no longer costs the others their verdict: one bad read among four gave no notice at all before, and now the other three are told.
+- The real job against a model of the rule, by notices, states and probes: 300 sequences of three and four endpoints, 0 differ; with a restart before each slot in turn, 10,764 plays, 0 differ.
+- Held out: 300 sequences from another generator, hashed first and run once on the finished code (872 notices, 729 endpoints). By what the job had found: 0 failures never told, 0 working endpoints told down at the end, 0 notices that call down an endpoint found working. 352 times the last word was still "down" while a "back" waited, 223 of them for an hour at most, the longest 5 hours.
+- **By the truth of the server the same run ends with 23 working endpoints told "down", and 58 failing ones never told.** All 23 have a free request that is always answered 401, which the job takes as down: a limit accepted before the build, and the spec says what a person can do. The 58 get some answer to the free request, and no run found their breaker open: the limit there was before.
+- The 2,400 histories of PR 115's review: none of the 1,707 "down" missing, 120 false "back" (the limit was 151; 149 before). 38 of the 120 were found back by an earlier run and had waited.
+- Notices in a day for an endpoint that answers the probe and fails real calls, with one, two or three failed calls before every second run: at most 5, 3 and 3 (32, 48 and 97 before).
+- The outage drill now holds one "down" and one "back" for the outage. It passes in all four outage arms, each with two endpoints on one server.
+- Different from the approved note: a "back" is not said in a run that could not reach the endpoint, and an endpoint whose "back" waits does not count as an outage that is still on, or it could have delayed the "down" of its neighbour.
+- The cost: on a day of several outages "back" comes hours late.
+- Not verified: anything on a real model or provider.
+
 ### 2026-12-25 · Under each answer: what its searches looked for, and whose words those are (P2-8d-f29)
 
 - The owner agreed that searches the chat chose itself are shown, labelled as its own. The page now says it, not the model: under each answer its searches by number (as before), the words in quotes, "(words you typed)" or "(the assistant’s wording, not exactly yours)" or no label where code cannot be certain, and what became of each. Spec 5.7 and 5.12. No migration; old conversations have it too.
