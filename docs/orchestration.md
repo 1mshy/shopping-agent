@@ -2880,6 +2880,11 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - **The session part comes out.** The line is not moved for a shop nobody has seen. The test for the uncaught order break stays if it holds on main's code.
   - The right word in "last listed as" stays (0 untrue in 2,537 sentences, main 174). Its missed cost line is wider than its entry said (where every read states a condition: 2.0 times main's at 2,000 titles, 36 times with a new title at each of 17,520 reads; at most about 80 ms more); its builder tries the reviewer's smaller way, with the bar as it was, and adds the missing test with two listings.
   - Then a second look at that diff.
+- **P2-8d-f30 built: [PR 199](https://github.com/1mshy/shopping-agent/pull/199), head `0279f30640e3888143bbc229c28ff420fdb1a4d1`, CI green (`reports/p2-8d-f30.md`).** A carried look leaves out the stock, time and condition read of another product in the time of an ended word. 4,359 of 4,362 requests in 200 generated conversations are main's to the byte, the other 3 hold such a read; no row or record lost. **Two lines MISSED.** Ruled, if its review bears them out (started 02:53; `brief-review-199.md`):
+  - C1, "no look holds anything of the other product after the end": 13 of 38 looks still do (main 36). They were read outside the time that the app recorded for the word, and the condition's own rule does not see them either. Accepted and named.
+  - C4, "while a word holds, as on main": 244 of 744 looks differ where a word is said again after one that ended. My brief asked for the condition's own rule, which is what does it.
+  - **Found, on main too, not mended:** with the clock set back after the word and before the first check under it, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product. It touches watches and alerts. A possible unit on the word's recorded time, together with C1's rest.
+  - It conflicts with PR 198 in `docs/spec.md` only.
 - **Next as places come free:** P2-8d-f22 after P2-8d-f27; `evals/gates/baseline.json` after PR 193.
 
 ### Phase 2 exit gates
