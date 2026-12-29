@@ -2958,7 +2958,9 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - Owed: the corpus baseline, taken once after PRs 115, 135 and 147 are all in. Until then the corpus drill fails on main on one check, `alert-price-rules` edited since the baseline.
 - **P2-S31 started 17:22** (`brief-p2-s31-redirected-read.md`): a page that sends its visitors on to another product, read while the shop's endpoint is silent, is taken for the listing's own price; so on main before PR 135 too. A note first, then the smallest rule; four lines fixed before any run. The two test gaps of PR 135's review go with it.
 - **PR 115's text needed two more rounds.** The reviewer ran nine sequences and found the clause on when a person's call ends a "down" false in both directions; the writer then found that my replacement failed the ninth. The spec's own rule was right all along and the other places now point to it (head `f0958db9`, confirmation asked). Tried and true: deleting and creating the endpoint again ends a stuck "down"; but a model needing over 20 s for its first reply is then saved switched off, with the old one gone. For the one-notice unit: the comment at `health-probe.ts` line 41 has the same error.
-- **Next as places come free:** one notice per outage after PR 115; P2-8d-f22 after P2-8d-f27.
+- **PR 115 (P2-H4) merged 17:30 as `50f500c1`,** head `f0958db9`: documents only since the code of 115a (all exit 0, 14,327 tests), CI green, the reviewer's confirmation on that head. "Is back" is said when a model call has worked, a person's or one small probe of the job's own. My whole checks run on main `50f500c1`, since PRs 115 and 135 had not been tested together.
+- **P2-H7 started 17:30, a note only** (`brief-p2-h7-one-notice.md`): one health notice per outage, the owner's decision of 2026-12-23. What one outage is, a "down" that a person's working call always ends, a "down" sent again after "back", the upgrade, a bound on pairs, one endpoint's failed `look`. I rule on the note before any code.
+- **Next as places come free:** P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
 
