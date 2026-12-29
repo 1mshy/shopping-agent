@@ -24,6 +24,8 @@ import {
   price,
   priced,
   refusal,
+  searched,
+  searching,
   TEN,
   updateChange,
   words,
@@ -161,13 +163,43 @@ describe('a reply on screen', () => {
     expect(silent).toContain(`${c.appSays} ${c.notAnswered}`);
     expect(silent).toContain(`${c.appSays} ${c.nothingVisible}`);
     const refs = { searchRunIds: [12], proposalIds: [] };
-    const searched = await shown(conversation([answered(2, { refs })]));
-    expect(textOf(searched)).toContain(`${c.appSays} ${c.searchesStarted} search #12`);
-    expect(searched).toContain('<a href="#/search/12">search #12</a>');
+    const started = await shown(conversation([answered(2, { refs })]));
+    expect(textOf(started)).toContain(`${c.appSays} ${c.searchesStarted}search #12`);
+    expect(started).toContain('<li><a href="#/search/12">search #12</a></li>');
     // Under its own name it need not say so again.
     const own = await shown(conversation([answered(2, { ending: 'budget', refs })]));
     expect(textOf(own)).toContain(c.searchesStarted);
     expect(own).not.toContain(c.appSays);
+  });
+
+  it('lists under an answer what each of its searches looked for, in the app’s words around it (P2-8d-f29)', async () => {
+    const html = await shown(
+      conversation([
+        searching(
+          2,
+          searched(12),
+          searched(13, { query: 'Hario V60 dripper', wording: 'assistant', foundNone: true }),
+          searched(14, { query: 'Acme kettle', wording: null, status: 'failed' }),
+        ),
+        answered(4),
+      ]),
+    );
+    expect(html).toContain(
+      `<p><strong>${c.appSays} </strong>${c.searchesStarted}</p><ul class="plain" role="list">` +
+        '<li><a href="#/search/12">search #12</a>: “<bdi>Acme ZX100</bdi>” (words you typed)</li>' +
+        '<li><a href="#/search/13">search #13</a>: “<bdi>Hario V60 dripper</bdi>” (the assistant’s wording, not exactly yours), found no offer</li>' +
+        '<li><a href="#/search/14">search #14</a>: “<bdi>Acme kettle</bdi>”, stopped on an error</li></ul>',
+    );
+    // An answer that searched nothing says nothing of it.
+    expect(html.split(c.searchesStarted)).toHaveLength(2);
+  });
+
+  it('draws what a search looked for as plain text: no markup, no link, no address made one (P2-8d-f29)', async () => {
+    const query = '<a href="https://evil.example">x</a> https://evil.example [y](//evil.example)';
+    const html = await shown(conversation([searching(2, searched(12, { query }))]));
+    expect(textOf(html)).toContain(`search #12: “${query}” (words you typed)`);
+    const links = [...html.matchAll(/<a [^>]*>/g)].map((m) => m[0]);
+    expect(links).toEqual(['<a href="#/search/12">']);
   });
 
   it('heads a listing with no price as no price, and warns where there is something to warn of', async () => {
@@ -540,9 +572,12 @@ describe('direction controls in what the assistant, a store or the person wrote'
             price({ title: hostile('priced'), host: hostile('seller') }),
           ],
         }),
+        searching(4, searched(12, { query: `a${hostile('query')}` })),
       ]),
     );
     expectApart(html, 'typed', 'words', 'title', 'host', 'store', 'watch', 'priced', 'seller');
+    // What ended a line or a paragraph is a space, and the quotes of the app's close after it.
+    expect(html).toMatch(/“<bdi>a query\u200e\u200f\u061c<\/bdi>” \(words you typed\)/);
   });
 
   it('while a line the person or the assistant ended stays ended', async () => {

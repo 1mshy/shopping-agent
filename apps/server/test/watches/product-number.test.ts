@@ -12,6 +12,12 @@ import type {
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { storedReads } from '../../src/chat/stored.ts';
+import {
+  alertEventKey,
+  createChannelService,
+  recordEvent,
+  runOutboxPass,
+} from '../../src/notify/index.ts';
 import { saveRead } from '../../src/search/store.ts';
 import { checkListing } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
@@ -26,6 +32,7 @@ import {
 } from '../../src/sweep/rows.ts';
 import { listingState } from '../../src/sweep/state.ts';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
+import { testSecrets } from '../notify/harness.ts';
 import {
   CA,
   Clock,
@@ -942,6 +949,70 @@ describe('the page after the word is taken back', () => {
       { listingId: at.id, role: 'tracked' },
     ]);
   });
+});
+
+describe('an alert of the first product that still waits to be sent (S§5.11, P2-S24)', () => {
+  /** The alert is recorded for a read at 100.00; then 700 is taken and read at 60.00. */
+  async function waiting() {
+    const at = await refused();
+    const secrets = testSecrets();
+    createChannelService({ db: tmp.db, secrets, now: clock.now }).create(1, {
+      ...{ type: 'webhook', name: 'W', config: { url: 'https://hook.example/' } },
+    });
+    await read(at.id, { js: OWN }, 5 * MIN);
+    const observationId = observationsOf(tmp.db, at.id).at(-1)?.id as number;
+    const { watchId, id: listingId } = at;
+    const key = alertEventKey({ kind: 'price_drop', watchId, observationId });
+    const event = { kind: 'price_drop' as const, key, watchId, listingId, observationId };
+    recordEvent(tmp.db, { profileId: 1, now: clock.now, event });
+    expect((await read(at.id, { js: OTHER }, 5 * MIN)).kind).toBe('failed');
+    await pressed(at, '900', '700');
+    expect((await read(at.id, {}, 5 * MIN)).kind).toBe('read');
+    expect(prices(at.id).slice(-2)).toEqual([10_000, 6_000]);
+    /** What the webhook is sent now. */
+    const sent = async () => {
+      const bodies: { text: string; alert: { laterRead?: unknown } }[] = [];
+      const hook = (async (_url: unknown, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response('{}');
+      }) as typeof fetch;
+      await runOutboxPass({ db: tmp.db, secrets, now: clock.now, fetch: hook });
+      expect(bodies).toHaveLength(1);
+      return bodies[0] as (typeof bodies)[number];
+    };
+    return { at, sent };
+  }
+  const was = /\. This alert was for CA\$100\.00, read at /;
+
+  it('leads with the other product’s price while the word holds: it is the listing’s', async () => {
+    const { sent } = await waiting();
+    const { text, alert } = await sent();
+    expect(text).toMatch(/^CA\$60\.00 at shop\.example\.ca when read at /);
+    expect(text).toMatch(was);
+    expect(alert.laterRead).toMatchObject({ price: { amountMinor: 6_000 }, availability: 'in' });
+  });
+
+  it('says nothing of that price once the word is taken back', async () => {
+    const { at, sent } = await waiting();
+    await pressed(at, '700', '900');
+    const { text, alert } = await sent();
+    expect(text).toMatch(/^Now CA\$100\.00 at shop\.example\.ca\n/);
+    expect(text).not.toContain('60.00');
+    expect(alert).not.toHaveProperty('laterRead');
+  });
+
+  it.each(Object.entries(ENDS))(
+    'leads with the first product’s own next price once the word is %s',
+    async (_, end) => {
+      const { at, sent } = await waiting();
+      await end(at);
+      expect((await read(at.id, { js: js(900, 'Widget', 9_900) }, 5 * MIN)).kind).toBe('read');
+      const { text } = await sent();
+      expect(text).toMatch(/^CA\$99\.00 at shop\.example\.ca when read at /);
+      expect(text).toMatch(was);
+      expect(text).not.toContain('60.00');
+    },
+  );
 });
 
 describe('a read under way at the press', () => {

@@ -1,7 +1,8 @@
 // How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): who
-// started each search is left out, then what every search made of the named listings, then what was
-// given in the carried calls' room of its own, then what older answers carry, then older messages, the
-// oldest first, until the harness would send the first call with its tools.
+// started each search is left out first (starters.ts), then the facts that the carried calls were given
+// last (carried-more.ts), then what every search made of the named listings, then what was given in the
+// carried calls' room of its own, then what older answers carry, then older messages, the oldest first,
+// until the harness would send the first call with its tools.
 //
 // The harness is asked, not copied: a rehearsal runs its own loop on the same options, up to where
 // it either sends that call or finds that the money does not cover it. What it reserves for a call,
@@ -59,6 +60,13 @@ function lighter(sent: readonly Message[], messages: readonly StoredMessage[], c
 }
 
 /**
+ * The list of ids beside all the calls. What these were given last of all took what the list had left, so
+ * it is made as it was then.
+ */
+const listBeside = (messages: readonly StoredMessage[], carried: Carried, untold: Untold) =>
+  untold.withSearches(newestOf(messages), carried.withoutFacts ?? carried);
+
+/**
  * The output limit of the run: the call's own where half of the run's money covers the first call with
  * all that there is to send, else `least`. Half, for the later calls need the same room again: where it
  * is gone the harness forces a final answer, which is not sent back for repair, so a reply with a figure
@@ -80,7 +88,7 @@ export async function outputLimit(
   const { maxSpend } = call.budget;
   const amountNanos = Math.floor(maxSpend.amountNanos / 2);
   const half = { ...call, budget: { ...call.budget, maxSpend: { ...maxSpend, amountNanos } } };
-  const notes = [note, untold.withSearches(newestOf(messages), carried)];
+  const notes = [note, listBeside(messages, carried, untold)];
   const whole = transcriptOf(
     messages,
     head,
@@ -92,11 +100,12 @@ export async function outputLimit(
 
 /**
  * The transcript to send, and the list of ids in it: `transcriptOf`'s while the first call fits, with who
- * started each search (`marked`). While it does not, less that, then less what the list of `untold` says
- * of the searches of a named listing, then less what has a room of its own, then less what the oldest
- * answers carry, then less what `untold` says of the ids that leaves, then less the oldest messages,
- * beginning at one the person wrote: no word of the conversation goes for a carried call. The message
- * the run answers is always there, so when that alone does not fit, the run itself finds it.
+ * started each search (`marked`). While it does not, less that, then less the facts that were given last
+ * (`withoutFacts`), then less what the list of `untold` says of the searches of a named listing, then less
+ * what has a room of its own, then less what the oldest answers carry, then less what `untold` says of the
+ * ids that leaves, then less the oldest messages, beginning at one the person wrote: no word of the
+ * conversation goes for a carried call. The message the run answers is always there, so when that alone
+ * does not fit, the run itself finds it.
  */
 export async function affordableTranscript(
   call: ChatCall,
@@ -109,7 +118,7 @@ export async function affordableTranscript(
 ): Promise<{ readonly messages: Message[]; readonly list: string | null }> {
   let kept = messages;
   let calls: Carried = carried;
-  let list = untold.withSearches(newestOf(kept), calls);
+  let list = listBeside(kept, carried, untold);
   let plain = untold(newestOf(kept), calls);
   const transcript = (along: Along = { calls, list }) =>
     transcriptOf(
@@ -126,7 +135,8 @@ export async function affordableTranscript(
   }
   while (sent.length > 1 && !(await firstCallFits(call, sent))) {
     const less = calls.withoutMore ?? lighter(sent, kept, calls);
-    if (list !== plain) list = plain;
+    if (calls.withoutFacts) calls = calls.withoutFacts;
+    else if (list !== plain) list = plain;
     else if (less !== null) {
       calls = less;
       plain = untold(newestOf(kept), calls);

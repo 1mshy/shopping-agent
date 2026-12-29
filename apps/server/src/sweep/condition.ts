@@ -13,8 +13,10 @@ import { pageUrlOf } from './gone.ts';
 import { askedOf, type ListingIdentityVerdict, readTitleOf } from './identity.ts';
 import {
   type ListingRow,
+  newestReadWith,
   newestStatedCondition,
   newestStatedTitle,
+  type ObservationRow,
   pinOf,
   type ReadPoint,
   type WatchListingRow,
@@ -53,7 +55,11 @@ export function statedConditionAsOf(
 export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | null): NotNew | null {
   const page = PAGE_SAYS[statedConditionAsOf(db, listing, upTo)];
   if (page !== null) return page;
-  const titles = [readTitleOf(listing), newestStatedTitle(db, listing.id, upTo)];
+  return wordsOf(listing, [readTitleOf(listing), newestStatedTitle(db, listing.id, upTo)]);
+}
+
+/** What the words of these titles and of the listing's variant say, when that is not new. */
+function wordsOf(listing: ListingRow, titles: readonly (string | null)[]): NotNew | null {
   const pin = pinOf(listing);
   // A pin whose options did not fit its schema still has the store's name for the variant.
   const options =
@@ -62,6 +68,40 @@ export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | nu
     titles.filter((title) => title !== null),
     options,
   );
+}
+
+/**
+ * What one read said of the condition itself: its page's when that is not new, else the words of the
+ * title it gave and of the variant, else `new` where its page states that. Null where it said nothing:
+ * an older read's condition is never put on it.
+ */
+export function conditionSaidBy(
+  db: Database,
+  listing: ListingRow,
+  read: ObservationRow,
+): NotNew | 'new' | null {
+  const stated = read.statedCondition ?? 'unknown';
+  const title = read.statedTitleId === null ? null : newestStatedTitle(db, listing.id, read);
+  return PAGE_SAYS[stated] ?? wordsOf(listing, [title]) ?? (stated === 'new' ? 'new' : null);
+}
+
+/**
+ * What the listing said last of its condition: by the newest read that said anything of it
+ * (`conditionSaidBy`). Null where none did, though its stored title can. Not what holds it
+ * (`notNewOf`): an older title that says refurbished counts there beside a later page that states new.
+ */
+export function conditionSaidLast(db: Database, listing: ListingRow): NotNew | 'new' | null {
+  const stated = newestReadWith(db, listing.id, 'condition');
+  const titled = newestReadWith(db, listing.id, 'title');
+  const isLater = (a: ReadPoint, b: ReadPoint) =>
+    a.observedAt === b.observedAt ? a.id > b.id : a.observedAt > b.observedAt;
+  const reads = [stated, titled].filter((read) => read !== undefined);
+  reads.sort((a, b) => (isLater(a, b) ? -1 : 1));
+  for (const read of reads) {
+    const said = conditionSaidBy(db, listing, read);
+    if (said !== null) return said;
+  }
+  return null;
 }
 
 /**
