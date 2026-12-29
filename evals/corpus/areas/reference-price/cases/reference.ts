@@ -24,6 +24,10 @@ const RULING_USER_WINS = OWNER(
 const RULING_UNKNOWN = OWNER(
   '`unknown` condition is shown with a flag, left out of the reference price, and never triggers a new-item alert.',
 );
+const RULING_USED = {
+  how: 'ruling',
+  ref: 'Owner\'s ruling of 2026-12-28 (docs/spec.md S§5.8 Reference price, P2-C4): a price of a page that says only "used" never counts in the reference',
+} as const;
 const SETTLED_MEDIAN = {
   how: 'ruling',
   ref: 'Settled by the orchestrator 2026-11-23, the owner may overrule (docs/progress.md): "an even-count median is the mean of the two middle values rounded half-up to the minor unit"',
@@ -172,6 +176,29 @@ export const referenceCases: readonly ReferenceCase[] = [
       'The predecessor treated a listing with no condition flag as new and would have baselined on it (13999). The owner ruled on 2026-11-23 that an `unknown` condition is left out of the reference price.',
     notes:
       'Added. The listing is still watched and shown with its flag; it is only kept out of the reference. A user-confirmed price would still be the reference.',
+  },
+  {
+    id: 'used-condition-is-left-out-beside-a-refurbished-one',
+    what: 'A cheaper used listing is left out of the median, though no new one exists',
+    input: forWatch([
+      listing(1, 8000, { condition: 'used' }),
+      listing(2, 11499, { condition: 'refurbished' }),
+    ]),
+    expected: median(11499, [2]),
+    from: [RULING_USED, SPEC_REF],
+    specDerived: true,
+    notes:
+      'Added for P2-C4. Both verified exact, first-party, CAD. With the used one the median would be (8000 + 11499) / 2 = 9750. Beside a new first-party listing the used one would be passed over anyway, so that would show nothing.',
+  },
+  {
+    id: 'only-used-condition-sets-no-reference',
+    what: 'A watch whose only verified listing is used has no observed reference',
+    input: forWatch([listing(1, 13999, { condition: 'used' })]),
+    expected: { action: 'none', why: 'no_eligible_listing' },
+    from: [RULING_USED],
+    specDerived: true,
+    notes:
+      'Added for P2-C4. A refurbished one alone does set it (refurb-only-is-still-the-baseline).',
   },
   {
     id: 'odd-count-median-not-the-first-match',
