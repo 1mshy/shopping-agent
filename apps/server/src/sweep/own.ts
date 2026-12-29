@@ -26,7 +26,7 @@
 // migration until such an answer. While it is null nothing is judged: the read is taken as it was
 // before the rule.
 import { parseShopifyProductUrl, type StatedProduct } from '@agentic-dasher/sources';
-import { pageUrlOf, sameSite, withoutSession } from './gone.ts';
+import { pageUrlOf, sameSite } from './gone.ts';
 import { type ListingRow, selectorOf, variantsSeenOf } from './rows.ts';
 
 /**
@@ -95,24 +95,16 @@ function variantIdsOf(listing: Known): Set<string> {
   return new Set(ids.map((id) => id?.trim() ?? '').filter((id) => id !== ''));
 }
 
-function samePage(x: URL, y: URL): boolean {
-  const p = parseShopifyProductUrl(x.href);
-  const q = parseShopifyProductUrl(y.href);
-  if (p !== null && q !== null) return p.handle.toLowerCase() === q.handle.toLowerCase();
-  const path = (url: URL) => url.pathname.toLowerCase().replace(/\/+$/, '');
-  return path(x) === path(y);
-}
-
-/**
- * Two addresses of one product page: the same Shopify handle on the site, else the same path; as they
- * are written, or without the sessions in either path (gone.ts). As written first: the endpoint of a
- * listing saved with a session is asked with that in the handle.
- */
+/** Two addresses of one product page: the same Shopify handle on the site, else the same path. */
 export function sameProductPage(a: string, b: string): boolean {
   const x = URL.parse(pageUrlOf(a));
   const y = URL.parse(pageUrlOf(b));
   if (x === null || y === null || !sameSite(x.hostname, y.hostname)) return false;
-  return samePage(x, y) || samePage(withoutSession(x), withoutSession(y));
+  const p = parseShopifyProductUrl(a);
+  const q = parseShopifyProductUrl(b);
+  if (p !== null && q !== null) return p.handle.toLowerCase() === q.handle.toLowerCase();
+  const path = (url: URL) => url.pathname.toLowerCase().replace(/\/+$/, '');
+  return path(x) === path(y);
 }
 
 /** What the listing's SKU and the answer's say of each other; `missing`: one side states none. */

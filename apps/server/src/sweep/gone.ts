@@ -230,7 +230,7 @@ function pageKind(url: URL, prefixes: ReadonlySet<string>): PageKind {
 const PATH_SESSION = /;(?:\w*sess(?:ion)?_?id|sid)=[^/;]*/gi;
 
 /** An address without the sessions in its path: to compare it or tell its kind of page, never kept. */
-export function withoutSession(url: URL): URL {
+function withoutSession(url: URL): URL {
   const bare = new URL(url);
   bare.pathname = url.pathname.replace(PATH_SESSION, '');
   return bare;
