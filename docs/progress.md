@@ -36,6 +36,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - P2-8d-f28 tried a count of searches that code can prove (taken out again: it saved 3 of the 23) and leaving one refused sentence out of the last writing. Without a safeguard that misled; with one, 15 of 220 were still lost where 8 were allowed. It ended there, before any trial.
 - What this does not do: a reply that is asked "what did you search for?" still answers in its own words, and the list stands under the earlier answers, not under that one.
 
+### 2026-12-29 · An earlier look no longer shows another product's stock once "This is still my product" has ended (P2-8d-f30)
+
+- The fault: a person takes another product for a listing's, and later takes that back, or the shop shows the first product again. What the chat carried of an earlier `get_listing` then had the listing's own condition ("new") beside the other product's stock and time ("out").
+- Now a carried look leaves out what was read in the time of the ended word: the stock, its time, the stock under the search and the watches, and the condition the title stated. It asks the same rule that the condition uses (`itsOwn`), not a second one. The newest read of the listing's own product that the look holds stands instead; where it holds none, no stock stands. It is taken out after everything is cut to fit, so no other record moves: taken out before, 3 of 3,750 generated requests lost a row.
+- **The line "no record holds another product's stock, time or condition after the word" was missed: 13 of 38 looks in 23 histories written down first still do** (main 36). All 13 were read outside the time the word is recorded for, and 0 inside it: a search before the word or after its end, a search after the last scheduled check under a word taken back, and the clock set back. In 11 of them the condition is the other product's as well.
+- 200 generated conversations, the review's 100 seeds and 100 new: 4,359 of 4,362 requests are main's to the byte, and the 3 others are looks with such a read. In 200 more built around the word, 338 of 3,750 differ, in looks alone; no row and no record is lost, and the most sent was 20,468 bytes of 20,480.
+- While a word holds and none had ended before it, all 1,580 looks are as on main. **Where a word was said again after one that ended, 244 of 744 differ**: the reads of the first word are left out there too, as they are for the condition.
+- The missing test is there: a chat test fails when a carried condition counts reads of an ended word, and when one listing's ended word leaves out another's reads. 20 single breaks, 19 caught; the one left (the listing's id in the look-up) changes no result, since the rule goes by time alone.
+- Found, not mended: the rows of a carried search and of a carried watch list still say the other product's stock as of then; `get_listing`'s own answer has the same mix under `last_search`; and **with the clock set back after the word and before the next check, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product**, which touches watches and alerts.
+- Not verified: anything with a real model.
+
 ### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
 
 - Four lows of PR 168's review, all in `evals/gates`. No product code changed, and nothing was sent to a live model.

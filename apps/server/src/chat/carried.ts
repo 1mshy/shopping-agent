@@ -20,7 +20,8 @@
 import { type Database, schema } from '@agentic-dasher/db';
 import { type Message, type ToolCallPart, toolCall } from '@agentic-dasher/llm';
 import type { WatchView } from '@agentic-dasher/shared';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { itsOwn } from '../sweep/rows.ts';
 import {
   CARRIED_MAX_BYTES,
   type Carried,
@@ -31,7 +32,7 @@ import {
   type Short,
   STUB,
 } from './carried-fit.ts';
-import { withFacts, withMore } from './carried-more.ts';
+import { withFacts, withMore, withoutOthers } from './carried-more.ts';
 import { knownIds } from './reply.ts';
 import type { StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
@@ -427,6 +428,50 @@ export function asOfNow(
   };
 }
 
+/**
+ * What can go along of a look, without what a read of another product gave once the person's word for
+ * that product has ended (S§5.8): by the rule that leaves the read's condition out (`itsOwn`), or the
+ * stock of the one stands beside the condition of the other. Nothing takes its place: the stock that goes
+ * along is of the newest read that is left, and there is none where none is.
+ */
+function onlyItsOwn(db: Database, look: Fields, short: Short): Short {
+  const { listing_id: id, last_search: found, watches } = look;
+  const own = typeof id === 'number' ? itsOwn(db, id) : undefined;
+  if (own === undefined) return short;
+  const o = schema.priceObservation;
+  const isOthers = ({ availability_read_at: at }: Fields): boolean => {
+    if (typeof at !== 'string') return false;
+    const those = and(eq(o.listingId, Number(id)), eq(o.observedAt, at), sql`not (${own})`);
+    return db.orm.select({ id: o.id }).from(o).where(those).limit(1).get() !== undefined;
+  };
+  const searched = isFields(found) && isOthers(found);
+  const watched = new Set(listOf(watches).flatMap((w) => (isOthers(w) ? [w.watch_id] : [])));
+  if (!searched && watched.size === 0) return short;
+  const left = {
+    ...look,
+    last_search: searched ? null : found,
+    watches: listOf(watches).filter((w) => !watched.has(w.watch_id)),
+  };
+  const stock = SHORT.get_listing?.(left, () => ({})).stock;
+  return {
+    ...short,
+    ...(stock && { stock }),
+    own: (sent) => ({
+      ...sent,
+      ...(searched && isFields(sent.last_search)
+        ? { last_search: without(sent.last_search, ['title_condition', 'availability_then']) }
+        : {}),
+      ...(Array.isArray(sent.watches)
+        ? {
+            watches: listOf(sent.watches).map((w) =>
+              watched.has(w.watch_id) ? without(w, ['availability_then']) : w,
+            ),
+          }
+        : {}),
+    }),
+  };
+}
+
 /** The results among these messages. */
 export const resultsOf = (messages: readonly Message[]) =>
   messages.flatMap((m) => (m.role === 'tool_result' ? [m] : []));
@@ -521,7 +566,9 @@ export function carriedBy(
       const id = `${runId}_${index}`;
       const call = again(`kept_${id}`, name, step.arguments);
       const short = SHORT[name]?.(result, handles, named);
-      return call && short ? [{ id, call, short: asOfNow(short, last, gone) }] : [];
+      if (!call || !short) return [];
+      const now = asOfNow(short, last, gone);
+      return [{ id, call, short: name === 'get_listing' ? onlyItsOwn(db, result, now) : now }];
     }),
   );
   // The less goes along, the more is untold: a list that is bounded, so there is an end to it.
@@ -540,9 +587,7 @@ export function carriedBy(
     const byAnswer = answers.map(({ id }, i) => ({ id, made: made[i] ?? [] }));
     const more = withMore(byAnswer, calls, cut, (its) => untold(messages, its));
     const its = made.flat();
-    return {
-      ...more,
-      calls: withFacts(its, more.calls, untold.withSearches(messages, more.calls)),
-    };
+    const beside = untold.withSearches(messages, more.calls);
+    return { ...more, calls: withFacts(its, withoutOthers(its, more.calls), beside) };
   }
 }

@@ -49,6 +49,8 @@ export interface Short {
   readonly offers?: { readonly named: readonly Fields[]; readonly next: readonly Fields[] };
   /** This record of a look with the stock of the listing at its own level; null where that is not known. */
   readonly stock?: (sent: Fields) => Fields | null;
+  /** This record or stub of a look without what reads of another product gave; absent where none did. */
+  readonly own?: (sent: Fields) => Fields;
   /** What the stub of a search says of its first offer where there is room: condition and stock, its match. */
   readonly first?: readonly Fields[];
 }

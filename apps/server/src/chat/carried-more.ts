@@ -179,6 +179,26 @@ export function withMore(
 }
 
 /**
+ * These calls without what looks hold of another product (`Short.own`), also as they are without what
+ * more was given. Taken out once all is cut to fit: the bytes it frees would else move other records, and
+ * a search's stub that grew into a record without rows lost an offer by it (generated, P2-8d-f30).
+ */
+export function withoutOthers(made: readonly Made[], calls: Carried): Carried {
+  const looks = new Map(made.flatMap(({ call, short: { own } }) => (own ? [[call.id, own]] : [])));
+  if (looks.size === 0) return calls;
+  const cleared = (all: Carried) =>
+    [...looks].reduce((those, [callId, own]) => {
+      const sent = resultsIn(those).find((r) => r.callId === callId);
+      return sent === undefined ? those : rewritten(those, callId, own(read(sent)));
+    }, all);
+  const { withoutMore } = calls;
+  return Object.assign(
+    new Map(cleared(calls)),
+    withoutMore && { withoutMore: cleared(withoutMore) },
+  );
+}
+
+/**
  * These calls with the facts of listings that `list`, which is sent beside them, leaves room for. They
  * name no id and no shop, so the list is as true of these calls as of those.
  */
