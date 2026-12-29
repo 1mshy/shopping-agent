@@ -1,12 +1,12 @@
 {
   "formatVersion": 1,
-  "commit": "2dbcf2e359a28d2d315cb2e8776bedf3b15cbbe1",
-  "ruling": "The title signal after the review of PR 123: of the words it found missing only newopenbox is added, by the orchestrator's ruling of 2026-12-23; cases/placed.ts is new, written by the builder: that word, Certified Pre-Owned, 23 new products that must give no signal and 7 known misses",
-  "fingerprint": "8d564a1694c015afb19769098e217fe3643069fa1a343c1b94e3fa98f27f31aa",
-  "harness": "46376de491ee54a1681ca327b15fa60a3b9e5f5bd235e47b380b55f43c8df6c8",
+  "commit": "a2f084e04b7dde870453f32cf7114de8f16c8a90",
+  "ruling": "No older case edited, removed or skipped since 2dbcf2e3; two changes. (1) harness.ts, a limit of 120 s a case (P2-T1, PR 141): \"a raised limit on honest work was allowed from the unit's first brief\" (the orchestrator, 2026-12-24), and \"no case asserted speed\" (its review). (2) notify-retry and alert-delivery-gating, 12 cases added (P2-S21b, PR 193): \"30 s for an answer, longer waits after a try that may have arrived, an end after 12 such tries (22.6 h) in words that do not claim it never came; refused and never connected go on without end as today\" (the orchestrator, 2026-12-25). Five older cases mean less, with the same input and result. By that ruling: timeout-is-retried-as-a-transport-error stands for a connection not made in time or a request this app itself ended, and second-transport-error-retries-after-5-s and accepted-after-two-transport-errors no longer stand for a connection cut after it was made. By the owner's yes to P2-C4 (2026-12-28, PR 195): unknown-condition-is-left-out-of-the-reference and only-unknown-condition-sets-no-reference no longer stand for a page that states used goods",
+  "fingerprint": "6addbd5ded473348d605b3dc0eca9ecab001b6dab4745443a0cb663691562acb",
+  "harness": "289f7f8701553690eb5683099ca418f59fa1b1e5d685b2ad2077d30a5f15b6d4",
   "areas": {
     "alert-delivery-gating": {
-      "files": "08f9cdbcb78946a4a6a1686c7ffc80b40f5d615b4519b63d672ae3b3bd2fcce2",
+      "files": "bd6719ee7bbe622a68a6883989c93f236be48be9810c58f5a96026ab8681dc03",
       "cases": {
         "accepted-delivery-stamps-the-cooldown": "other:badbe1d2264045b1c499e0728500997acc9317da3c4d6f50813da943ae584220",
         "pending-retry-does-not-stamp": "other:332717cdf5df1c366e07342a8ba9166015ca52f4daf1cefd5a3064d8e40d1796",
@@ -18,7 +18,10 @@
         "in-app-only-install-stamps-at-in-app-acceptance": "other:c045f70b1c5ae5dbb99495e560fb9887c0718193df379b293aa75e7323969b63",
         "no-delivery-does-not-stamp": "other:955afc5ee0485f6ec769a853cd4a9450b94bc3e4bcb35a662dd55a60fa5ffb1f",
         "accepted-restock-moves-the-watermark": "other:023789bd662da130634e4d595629c22529ba229fc5a69df29f7390afa766595c",
-        "undelivered-restock-sets-no-watermark": "other:7bc289390e04a866b98a76257c11610849fb7a72a60008223818da6f26922b6e"
+        "undelivered-restock-sets-no-watermark": "other:7bc289390e04a866b98a76257c11610849fb7a72a60008223818da6f26922b6e",
+        "a-push-that-ended-unanswered-is-not-called-undelivered": "other:e6b66a7631997d59423595c2704f310c15c86251aa606dbe21c5e283344d5fbe",
+        "one-refused-and-one-unanswered-may-have-arrived": "other:0b2728509277da64605d0c488239d9b4a667bb1af03607dcebee751028febab8",
+        "unanswered-on-one-channel-waits-for-the-other": "other:f66b850aa5d346496361526739b429f2c910a2b8599d223964918fa45ce9b9ac"
       }
     },
     "alert-price-rules": {
@@ -542,7 +545,7 @@
       }
     },
     "notify-retry": {
-      "files": "ca5f5154f23f45940a202d1f27fbb71a24fe6c30b521e1b84603dc37792f7dad",
+      "files": "4362771ac1f463f76e99bba36d224d152e40d2b7c9d016394f22229dbf44c0be",
       "cases": {
         "accepted-on-the-first-attempt": "other:bf86c6f281d3b1b4be4522ec5d3bddc5dbf08bf55fe4444a7a7653ec8d556de0",
         "first-transport-error-retries-after-2-s": "other:a7230abaf41aeb09bc613d733b03d7148e44347bb5b676a55b5631fa09d96119",
@@ -576,7 +579,16 @@
         "retry-after-as-an-http-date": "other:716cf0ce420651ee1b390de7fd5b7fad21854a4e39e8d076cf04ce96703d3e16",
         "invalid-retry-after-uses-the-base-delay": "other:c95dd0c741717bca6adc1c3cf14ecc3cb27d290157d5fc2483e83db1448a252d",
         "retry-after-on-an-auth-error-is-ignored": "other:9a84bb2e850a0c86f93c8527e49f6f50ecd4233d848ac5448c56ca6cf214d5dc",
-        "ntfy-503-then-200-is-accepted": "other:17df7d5d8e5db106078ee4e02ff524681383ea1bf4da6ab901f6fec3876983fa"
+        "ntfy-503-then-200-is-accepted": "other:17df7d5d8e5db106078ee4e02ff524681383ea1bf4da6ab901f6fec3876983fa",
+        "unanswered-1-waits-1-min": "other:8ea95be7e60b72cfd58e9bdce2efdcefc3d5ec5264c9acc799ac2ae470b04244",
+        "unanswered-2-waits-5-min": "other:5812c45a206bb102169d56fc154545e66103f1f577d93502dde89750c58af034",
+        "unanswered-3-waits-15-min": "other:439640c6e1838d214ba9c663b396f4c1361892c9c480ab5d348ef236d8077015",
+        "unanswered-4-waits-60-min": "other:3decb2b5eaf74439bad2bcbe6ce422e72fb8b024ca3881a75c24d10bd66b6cf0",
+        "unanswered-5-waits-180-min": "other:6258bc98b4a8a592d84776cfce3bc94bb130d9c3da185f52214e470593ff3d0f",
+        "unanswered-11-waits-180-min": "other:2f054d5ec729f4ff8d718803f96882edb4bbe88208e111ebde6f092a4aa1af69",
+        "unanswered-12-ends-the-delivery": "other:cb9c93b6ca498a70b6aff935143b196527e33baeccecc2bd5afc11a4c4dda765",
+        "unanswered-after-a-503-is-counted-by-its-own-number": "other:90aaed9baf237384587f705b5ba992a8089de2a9bc0cc813e29979b08f390cce",
+        "a-refusal-after-unanswered-tries-is-retried-in-the-pass": "other:1410127cff4952a148bf03a655e32c1233e170def0b7b844b1b951b7face3c58"
       }
     },
     "price-text-parsing": {
