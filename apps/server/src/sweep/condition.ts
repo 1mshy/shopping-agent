@@ -13,6 +13,7 @@ import { pageUrlOf } from './gone.ts';
 import { askedOf, type ListingIdentityVerdict, readTitleOf } from './identity.ts';
 import {
   type ListingRow,
+  newestReadWith,
   newestStatedCondition,
   newestStatedTitle,
   type ObservationRow,
@@ -23,14 +24,15 @@ import {
 } from './rows.ts';
 
 const PAGE_SAYS: Readonly<Record<Condition, NotNew | null>> = {
-  ...{ new: null, unknown: null, open_box: 'open_box', refurbished: 'refurbished' },
-  ...{ used: 'used', used_like_new: 'used', used_good: 'used', used_fair: 'used', for_parts: 'for_parts' },
+  ...{ new: null, unknown: null, used: 'used' },
+  ...{ open_box: 'open_box', refurbished: 'refurbished' },
+  ...{ used_like_new: 'used', used_good: 'used', used_fair: 'used', for_parts: 'for_parts' },
 };
 
 /**
  * The condition a listing's page stated last, a read that stated none passed over. The listing's own
- * column, which keeps the first one stated (`used` until another is), stands in only where no read's statement is kept (those
- * from before migration 0016). As of the read `upTo` when one is given.
+ * column, which keeps the first one stated (`used` only until another is), stands in only where no
+ * read's statement is kept (those from before migration 0016). As of the read `upTo` when one is given.
  */
 export function statedConditionAsOf(
   db: Database,
@@ -52,36 +54,30 @@ export function statedConditionAsOf(
  * is given.
  */
 export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | null): NotNew | null {
-  return (
-    pageSays(db, listing, statedConditionAsOf(db, listing, upTo), upTo) ??
-    knownWords(db, listing, upTo)
-  );
+  const titles = [readTitleOf(listing), newestStatedTitle(db, listing.id, upTo)];
+  const stated = statedConditionAsOf(db, listing, upTo);
+  return pageSays(listing, stated, titles) ?? wordsOf(listing, titles);
 }
 
 /**
  * What a page's statement says when that is not new. Where a page says only "used", the app says the
  * word that the title and the variant's options give, by the order it has for a title with several
- * (`statedConditionOf`), and "used" only where they give none (owner, 2026-12-28): shops state used of
- * goods that their titles call open box.
+ * (`statedConditionOf`), and "used" only where they give none (owner, 2026-12-28): shops state "used"
+ * of goods that their titles call open box.
  */
 function pageSays(
-  db: Database,
   listing: ListingRow,
   stated: Condition,
-  upTo: ReadPoint | null,
+  titles: readonly (string | null)[],
 ): NotNew | null {
-  const words = stated === 'used' ? knownWords(db, listing, upTo) : null;
-  return words ?? PAGE_SAYS[stated];
+  return (stated === 'used' ? wordsOf(listing, titles) : null) ?? PAGE_SAYS[stated];
 }
 
-/** The condition a listing's page stated last, in the word the app shows for it (`pageSays`). */
+/** The condition a listing's page stated last, "used" in the word the app says for it (`pageSays`). */
 export function shownConditionOf(db: Database, listing: ListingRow): Condition {
   const stated = statedConditionAsOf(db, listing, null);
-  return stated === 'used' ? (pageSays(db, listing, stated, null) ?? stated) : stated;
+  return stated === 'used' ? (notNewOf(db, listing, null) ?? stated) : stated;
 }
-
-const knownWords = (db: Database, listing: ListingRow, upTo: ReadPoint | null): NotNew | null =>
-  wordsOf(listing, [readTitleOf(listing), newestStatedTitle(db, listing.id, upTo)]);
 
 /** What the words of these titles and of the listing's variant say, when that is not new. */
 function wordsOf(listing: ListingRow, titles: readonly (string | null)[]): NotNew | null {
@@ -96,9 +92,9 @@ function wordsOf(listing: ListingRow, titles: readonly (string | null)[]): NotNe
 }
 
 /**
- * What one read said of the condition itself: its page's, else the words of the title it gave and of
- * the variant. Null where it said nothing: an older read's condition is never put on it. A page that
- * states new says so only where nothing else says that the listing is not (`notNewOf`).
+ * What one read said of the condition itself: its page's when that is not new, else the words of the
+ * title it gave and of the variant, else `new` where its page states that. Null where it said nothing:
+ * an older read's condition is never put on it.
  */
 export function conditionSaidBy(
   db: Database,
@@ -107,9 +103,32 @@ export function conditionSaidBy(
 ): NotNew | 'new' | null {
   const stated = read.statedCondition ?? 'unknown';
   const title = read.statedTitleId === null ? null : newestStatedTitle(db, listing.id, read);
-  const says = pageSays(db, listing, stated, read) ?? wordsOf(listing, [title]);
-  if (says !== null || stated !== 'new') return says;
-  return notNewOf(db, listing, read) === null ? 'new' : null;
+  // Beside "used" the title stands that the listing had at that read, also where the read gave none.
+  const beside = title ?? newestStatedTitle(db, listing.id, read) ?? readTitleOf(listing);
+  return (
+    pageSays(listing, stated, [beside]) ??
+    wordsOf(listing, [title]) ??
+    (stated === 'new' ? 'new' : null)
+  );
+}
+
+/**
+ * What the listing said last of its condition: by the newest read that said anything of it
+ * (`conditionSaidBy`). Null where none did, though its stored title can. Not what holds it
+ * (`notNewOf`): an older title that says refurbished counts there beside a later page that states new.
+ */
+export function conditionSaidLast(db: Database, listing: ListingRow): NotNew | 'new' | null {
+  const stated = newestReadWith(db, listing.id, 'condition');
+  const titled = newestReadWith(db, listing.id, 'title');
+  const isLater = (a: ReadPoint, b: ReadPoint) =>
+    a.observedAt === b.observedAt ? a.id > b.id : a.observedAt > b.observedAt;
+  const reads = [stated, titled].filter((read) => read !== undefined);
+  reads.sort((a, b) => (isLater(a, b) ? -1 : 1));
+  for (const read of reads) {
+    const said = conditionSaidBy(db, listing, read);
+    if (said !== null) return said;
+  }
+  return null;
 }
 
 /**
