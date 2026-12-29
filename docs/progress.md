@@ -76,6 +76,27 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Merged 2026-12-25 after two looks by one independent reviewer, the last on the head that merged. With the cases written before the diff was opened: 180 of 180 trials of the unbroken product counted, and 54 of 54 beside a looping typecheck; after it, 144 of 144 over TLS (HTTP/1.1 and HTTP/2) and with compressed replies. All on loopback. But for the leap of the clock above, no case was found in which a product that did not cancel is counted. Of 21 more single breaks 15 were caught, and two lines have a test since. Of the four left one can change a verdict, on a made record only: with our own cut 0.5 ms before the cancel, rounding that time the other way would count the trial.
 - Not verified: anything live.
 
+### 2026-12-29 · A failed check between two low reads no longer keeps a drop from being told (P2-S5, PR 135)
+
+- **The fault:** a drop needs two low reads one after the other, and a failed check between them broke the pair. A shop that refused every second check never had a drop told.
+- **Now** failed checks between the two are passed over when the later price is within 1% of the earlier; else the later read waits for the next. The second read that an outlier needs is found the same way. The restock rule is not changed. Spec 5.8. No migration. The rulings are the orchestrator's (2026-12-23 and 2026-12-29), open to the owner.
+- **What came to main since it was built:** a drop of goods that never cost more in their condition stays untold across a failure too (P2-C4-f1); used goods that fell are told and set no reference; a page that was gone and an answer of another product are passed over like any failure, whatever the cause.
+- Three sets of made-up histories, main beside this, the same reads in both. The third was written and hashed before any run: 18 kinds of shop that change what they sell and refuse checks.
+
+| | Drops told, of those two good reads could confirm | Alerts on a wrong price |
+|---|---|---|
+| 1,200 generated | 985 → 1,075 of 1,237 | 54 → 56 |
+| 342 held out | 228 → 257 of 367 | 5 → 12 |
+| 360 of the third set | 653 → 766 of 1,060 | 65 → 77 |
+
+- No kind of shop in the three sets has fewer drops told than on main. Ten single drops are lost (2, 6 and 2), nine of them to the cooldown of an alert sent before: a true one eight times, a false one once. Restock alerts are the same in every history.
+- **Two of the lines fixed before the run are missed by the letter.**
+  - "No alert on a wrong price but the same wrong low price on both sides of a failure": 33 of the 34 new ones are that, 1 is not. The price had truly fallen to 140.70, and after a failure the shop showed 139.75.
+  - "Target alerts as on main, but for what follows from a drop told earlier": 11 of 36 target histories differ. Each begins with a target price far under the other shops', true, told across a failure: 0.5 to 3.5 h sooner in eight, and never told by main in three.
+- **What it costs:** a shop that serves the same wrong low price on both sides of a failure alerts, and the cooldown of that alert can hide a real sale at a higher price for 12 h. An earlier review found two of its 42 kinds of shop, short sales that each open in trouble, where that loses more drops than the rule gains. A page redirected to another product, read while the shop's endpoint is silent, is such a wrong price (38 → 42 in that kind), also where the endpoint named the other product between.
+- 30 single breaks of the merged lines, each caught; one of them only after a test was added for it.
+- Not in this: two read paths still never confirm each other (P2-S8). Not verified: any real shop.
+
 ### 2026-12-29 · The corpus baseline taken once more, after PR 202 (P2-G1-f6)
 
 - After P2-C4-f1 (PR 202, the entry below) the corpus drill failed on main `229aebdb` on one check, as that entry says: a file of `reference-price` had been edited. All 1,003 cases of the baseline were there, unchanged and passing, and 19 cases were not counted, all passing.
