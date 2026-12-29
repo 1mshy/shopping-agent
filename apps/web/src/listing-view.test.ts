@@ -14,6 +14,7 @@ import {
   chartGutter,
   checkNowText,
   checkUnderWay,
+  endedText,
   goneRunText,
   heldText,
   historyLine,
@@ -167,7 +168,7 @@ describe('a read that something else than the product answered (P2-S14)', () => 
 
 describe('"This is still my product" (P2-S18)', () => {
   const active = { status: 'active' } as const;
-  const refused = { now: '900', refused: '700', taken: null };
+  const refused = { now: '900', refused: '700', taken: null, ended: null };
   const offered = (over: Partial<WatchListingView> = {}, watch: { status: string } = active) =>
     productOffer(
       { ...base, lastError: 'other_id_here', product: refused, ...over },
@@ -207,6 +208,7 @@ describe('"This is still my product" (P2-S18)', () => {
     now: '700',
     refused: null,
     taken: { at: '2026-12-01T10:00:00.000Z', before: '900' },
+    ended: null,
   };
   const kept = (over: Partial<WatchListingView> = {}, watch: { status: string } = active) =>
     takenText({ ...base, product: taken, ...over }, watch as typeof active, time);
@@ -232,6 +234,31 @@ describe('"This is still my product" (P2-S18)', () => {
     }
   });
 
+  it('says when and why it ended by itself, and beside the offer how the next one would', () => {
+    const ended = '2026-12-01T10:00:00.000Z';
+    const said = (over: Partial<WatchListingView> = {}, watch: { status: string } = active) =>
+      endedText(
+        { ...base, product: { ...refused, refused: null, ended }, ...over },
+        watch as typeof active,
+        time,
+      );
+    const alone =
+      'You said that what the store has here under another product number is still your product. On [2026-12-01] the store answered at this link with the product number this listing had before you said so, and that ended it: the app went back to that product, for every watch that follows this listing.';
+    expect(said()).toBe(alone);
+    const again = { product: { ...refused, ended } };
+    for (const lastError of ['other_id_here', 'other_id_elsewhere'] as const) {
+      expect(said({ ...again, lastError })).toBe(
+        `${alone} You can say it again. It ends in the same way once the app reads the product at this link with the number this listing has now.`,
+      );
+    }
+    // Where there is no button to say it with, nothing says that one can.
+    expect(said({ ...again, lastError: 'wall' })).toBe(alone);
+    expect(said({ ...again, lastError: 'other_id_here' }, { status: 'paused' })).toBe(alone);
+    expect(said({ ...again, lastError: 'other_id_here', role: 'excluded' })).toBe(alone);
+    expect(said({ product: refused })).toBeNull();
+    expect(said({ product: null })).toBeNull();
+  });
+
   it('says what helps where the version followed shows no price: its own link', () => {
     const variant = { label: 'S', chosenBy: 'default', choices: [], seenAt: null } as const;
     const said = (over: Partial<WatchListingView>) => kept(over)?.text ?? '';
@@ -242,9 +269,9 @@ describe('"This is still my product" (P2-S18)', () => {
   });
 
   it('never says in the app’s own name whether it is the same product, and promises no alert', () => {
-    const { offer, taken: said, ...rest } = t.product;
-    const words = [...Object.values(offer), said('today'), ...Object.values(rest)];
-    expect(words).toHaveLength(10);
+    const { offer, taken: said, ended, ...rest } = t.product;
+    const words = [...Object.values(offer), said('today'), ended('today'), ...Object.values(rest)];
+    expect(words).toHaveLength(12);
     for (const text of words) {
       expect(text).not.toMatch(/\b(is|it is) (the same|another) product/i);
       expect(text).not.toMatch(/you will (get|be alerted)|alerts? (will|start)/i);

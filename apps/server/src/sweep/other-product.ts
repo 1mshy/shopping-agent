@@ -99,5 +99,6 @@ export function wordEnded(listing: ListingRow, id: string | null, atMs: number):
   const taken = takenNumber(listing);
   if (taken === null || taken.before.id !== id) return null;
   // Every read of a listing is later than the one before it (check.ts), so this one stays outside.
+  // That `apart` ends right before it is also how the card knows of this end (rows.ts `wordEndedAt`).
   return takeNumberBack(listing, taken, new Date(atMs - 1).toISOString());
 }
