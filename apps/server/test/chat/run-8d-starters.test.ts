@@ -289,6 +289,14 @@ describe('what a refused reply is told to call a search of the person’s', () =
     expect(noteFor(many.slice(1), [[1, PERSON]])).not.toContain('my search');
   });
 
+  it('is told of the person’s first, then of those with no name to show', () => {
+    for (const asked of [[], [kettle]]) {
+      expect(noteFor(asked, [[1, PERSON]], [3])).toContain(
+        `${THEIRS('{asked:1}')} Do not use {asked:3}: what such a search was for holds a number`,
+      );
+    }
+  });
+
   it('names several by their ids in order, the newest twenty', () => {
     expect(
       noteFor(
@@ -320,8 +328,12 @@ describe('in a conversation', () => {
   const page = (query: string, title = 'Acme ZX100') =>
     t.script(query, { [url]: { read: { title } } });
   /** A search made outside the chat, by `profileId`: on the search page, narrowing `refines` or not. */
-  async function onPage(input: string, more: { refines?: number; profileId?: number } = {}) {
-    // As the search page's routes start it: one that is narrowed keeps whose words it has.
+  async function onPage(
+    input: string,
+    more: { refines?: number; profileId?: number; origin?: 'user' } = {},
+  ) {
+    // As the search page's routes start it: one that is narrowed keeps whose words it has, which are
+    // the chat's here unless `origin` says otherwise.
     const origin = more.refines === undefined ? 'user' : 'chat';
     const started = t.search.start({ input, profileId: A, origin, ...more });
     if (!started.ok) throw new Error(started.code);
@@ -395,6 +407,30 @@ describe('in a conversation', () => {
       .where(eq(run.id, 1))
       .run();
     expect([...starters(A, [1])]).toEqual([]);
+  });
+
+  it('one of the person’s own that they narrowed is theirs too', async () => {
+    page('Acme ZX100');
+    await onPage('Acme ZX100');
+    page('Acme ZX100');
+    await onPage('Acme ZX100', { refines: 1, origin: 'user' });
+    const rows = t.searchRows();
+    expect(rows.map((r) => [r.origin, (r.budget as Fields).refines ?? null])).toEqual([
+      ['user', null],
+      ['user', 1],
+    ]);
+    const both = [
+      [1, PERSON],
+      [2, PERSON],
+    ];
+    expect([...storedReads(t.db).starters(A, [1, 2])]).toEqual(both);
+  });
+
+  it('a look asks it of the profile that looks', async () => {
+    page('Acme ZX100');
+    await onPage('Acme ZX100', { profileId: B });
+    const looked = await t.call('get_listing', { listing_id: 1 }, { profileId: B });
+    expect(starts(looked.json)).toEqual([[1, PERSON]]);
   });
 
   it('a refused reply hears of one that the list alone speaks of, or a record alone', async () => {
