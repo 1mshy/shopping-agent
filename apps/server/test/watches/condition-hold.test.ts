@@ -665,6 +665,11 @@ describe('which version of its page speaks for a link watch', () => {
       ],
       ['a second "Stop following" on its old card', 'R', 'switch R N, gone N, stop N, stop R'],
       [
+        'the refurbished one left as the last while its page was there, the new one followed after it',
+        'N',
+        'switch N R, stop R, follow N, gone N, stop N',
+      ],
+      [
         'the same once its page has gone too',
         'N',
         'switch N R, follow N, stop R, gone N R, stop R, stop N',
@@ -677,6 +682,20 @@ describe('which version of its page speaks for a link watch', () => {
     ])('holds: %s', async (_case, first, acts) => {
       expect(await answer(first, acts)).toBe(HOLD);
     });
+  });
+
+  it('not a version followed on another watch of the same page, archived since', async () => {
+    const { watch: old } = await after('N', 'switch N R');
+    service.archive(PROFILE, old);
+    const w = await watching(PAGE, TARGET);
+    expect(w.watch).not.toBe(old);
+    await read(w.id, says('N'));
+    gone(w.watch, w.id);
+    found = [candidate(USED.title, 'other.example.ca')];
+    await relookup(w.watch);
+    await act(w, 'exclude');
+    const next = (await detail(w.watch)).listings.find((l) => l.addedBy === 'discovery');
+    expect((await read(next?.listingId as number, USED))?.price).toMatchObject(HELD);
   });
 
   describe('those they follow, while they follow any', () => {
