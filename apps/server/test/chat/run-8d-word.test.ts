@@ -1,9 +1,12 @@
 // P2-8d-f30: a person took another product for a listing's ("This is still my product", S§5.8), and that
 // word has ended. What the chat carries of a look then holds the listing's own condition, stock and time,
 // or none. Through the real sweep over a scripted shop, the real search and watch services, and the run.
+
+import { schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
 import type { Condition } from '@agentic-dasher/shared';
 import type { ListingRead } from '@agentic-dasher/sources';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { carriedBy, resultsOf } from '../../src/chat/carried.ts';
 import type { Carried } from '../../src/chat/carried-fit.ts';
@@ -138,6 +141,10 @@ beforeEach(async () => {
 });
 afterEach(() => t.dispose());
 
+/** The records among these, as sent. */
+const sentIn = (calls: Carried | undefined): Sent[] =>
+  resultsOf([...(calls?.values() ?? [])].flat()).map((r) => JSON.parse(r.content));
+
 const timeOfOwn = () => {
   const { listings } = t.watches.get(A, t.watchId);
   return listings.find((l) => l.listingId === t.listingId)?.availabilityAt;
@@ -231,6 +238,64 @@ it('holds the other product’s stock while the word holds: it is the listing’
   });
 });
 
+it('holds it also while a word said again holds, after one that ended', async () => {
+  await t.takes('other');
+  await t.reads('other');
+  const at = timeOfOwn();
+  await t.looks();
+  const under = await t.lastLook();
+  expect(under).toMatchObject({ availability_then: 'out', availability_read_at: at });
+  await t.reads('own');
+  // Ended by itself: what is left of the look is what its search had read before the word.
+  expect((await t.lastLook()).availability_then).toBe('in');
+  await t.takes('other');
+  await t.reads('other');
+  expect(await t.lastLook()).toEqual(under);
+  await t.takesBack();
+  expect((await t.lastLook()).availability_then).toBe('in');
+});
+
+it('clears a look that is cut to a stub of the condition the other’s title stated', async () => {
+  await t.takes('other');
+  await t.finds('other');
+  await t.reads('other');
+  await t.looks();
+  for (let i = 0; i < 7; i++) {
+    t.others[urlOf(`s${i}`)] = { read: { title: `Widget Pro ${'long '.repeat(12)}` } };
+  }
+  for (let i = 0; i < 6; i++) await t.finds('other');
+  const stub = () => sentIn(t.direct()).find((r) => r.listing_id === t.listingId);
+  expect(stub()).toMatchObject({
+    cut_to_fit: expect.any(String),
+    last_search: { title_condition: 'refurbished' },
+  });
+  await t.takesBack();
+  expect(stub()).toHaveProperty('cut_to_fit');
+  expect(JSON.stringify(stub())).not.toContain('title_condition');
+});
+
+it('leaves a stock whose time is not known as it is: nothing says that it was the other’s', async () => {
+  await t.takes('other');
+  await t.reads('other');
+  await t.looks();
+  // As a build before P2-8d-f5 stored it.
+  const step = schema.runStep;
+  const row = t.db.orm.select().from(step).where(eq(step.toolName, 'get_listing')).get();
+  const payload = row?.payload as { content: string };
+  const result = JSON.parse(payload.content);
+  delete result.last_search.availability_read_at;
+  const content = JSON.stringify(result);
+  t.db.orm
+    .update(step)
+    .set({ payload: { ...payload, content } })
+    .where(eq(step.id, row?.id ?? 0))
+    .run();
+  await t.takesBack();
+  const look = await t.lastLook();
+  expect(look.last_search).toMatchObject({ availability_then: 'in', title_condition: null });
+  expect(look.watches).toEqual([{ watch_id: t.watchId, role: 'tracked' }]);
+});
+
 it('names conditions by the listing’s own reads, and another listing’s by all of its own', async () => {
   const plain = (condition: Condition) => {
     t.others = { [URL_PLAIN]: { read: { title: 'Widget Pro', condition } } };
@@ -260,10 +325,6 @@ it('names conditions by the listing’s own reads, and another listing’s by al
   expect(records.at(-1)?.sent.cond_then).toBe('new');
 });
 
-/** The records among these, as sent. */
-const sentIn = (calls: Carried | undefined): Sent[] =>
-  resultsOf([...(calls?.values() ?? [])].flat()).map((r) => JSON.parse(r.content));
-
 it('leaves the other product out also of what is sent where the money is short', async () => {
   await t.takes('other');
   await t.finds('other');
@@ -272,6 +333,10 @@ it('leaves the other product out also of what is sent where the money is short',
   await t.takesBack();
   await t.looks();
   const all = t.direct();
+  const more = [all, all.withoutFacts, all.withoutMore].map((calls) =>
+    sentIn(calls).some((r) => 'searches' in r),
+  );
+  expect(more).toEqual([true, true, false]);
   // With all that was given, without the facts given last, and without what more was given.
   for (const calls of [all, all.withoutFacts, all.withoutMore]) {
     const [under, after] = sentIn(calls).filter((r) => r.search_id === undefined);

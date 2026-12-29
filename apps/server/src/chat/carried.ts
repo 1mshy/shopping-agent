@@ -21,7 +21,8 @@ import { type Database, schema } from '@agentic-dasher/db';
 import { type Message, type ToolCallPart, toolCall } from '@agentic-dasher/llm';
 import type { WatchView } from '@agentic-dasher/shared';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { itsOwn } from '../sweep/rows.ts';
+import { takenNumber } from '../sweep/other-product.ts';
+import { itsOwn, listingById } from '../sweep/rows.ts';
 import {
   CARRIED_MAX_BYTES,
   type Carried,
@@ -433,15 +434,21 @@ export function asOfNow(
  * that product has ended (S§5.8): by the rule that leaves the read's condition out (`itsOwn`), or the
  * stock of the one stands beside the condition of the other. Nothing takes its place: the stock that goes
  * along is of the newest read that is left, and there is none where none is.
+ *
+ * While a word is in force nothing is left out, though `itsOwn` leaves the time of an earlier one out of
+ * the condition then too: the listing is the other product again, whose stock was read in that time, and
+ * the first product's older stock took its place (PR 199's review).
  */
 function onlyItsOwn(db: Database, look: Fields, short: Short): Short {
   const { listing_id: id, last_search: found, watches } = look;
-  const own = typeof id === 'number' ? itsOwn(db, id) : undefined;
+  const listing = typeof id === 'number' ? listingById(db, id) : undefined;
+  if (listing === undefined || takenNumber(listing) !== null) return short;
+  const own = itsOwn(db, listing.id);
   if (own === undefined) return short;
   const o = schema.priceObservation;
   const isOthers = ({ availability_read_at: at }: Fields): boolean => {
     if (typeof at !== 'string') return false;
-    const those = and(eq(o.listingId, Number(id)), eq(o.observedAt, at), sql`not (${own})`);
+    const those = and(eq(o.listingId, listing.id), eq(o.observedAt, at), sql`not (${own})`);
     return db.orm.select({ id: o.id }).from(o).where(those).limit(1).get() !== undefined;
   };
   const searched = isFields(found) && isOthers(found);
