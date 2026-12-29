@@ -151,7 +151,11 @@ describe('what a stub says', () => {
       search_id: 1,
       // No judge is there in these tests, and it is said here as in the whole record.
       identity_checked_by_rules_only: true,
-      headline: { listing_id: 1, store: expect.stringContaining('"shop-0-aaa.') },
+      headline: {
+        ...{ listing_id: 1, store: expect.stringContaining('"shop-0-aaa.') },
+        // Without these a model said that the search had stated no condition (live, P2-8d-f16).
+        ...{ cond_then: 'new', availability_then: 'in', match: 'exact' },
+      },
       // The next offer, at another shop: with one alone a model said there was no other (live, P2-8d-f2).
       other_offers: [{ listing_id: 2, store: expect.stringContaining('"shop-1-aaa.') }],
       // The words of its query are typed by nobody here, and hold no number.
@@ -197,7 +201,7 @@ describe('what a stub says', () => {
       cut_to_fit: STUB,
       listing_id: 1,
       store,
-      condition: 'refurbished',
+      cond_then: 'refurbished',
       // The search placed it among the used ones, which a look at it says too.
       searches: [
         {
@@ -207,7 +211,7 @@ describe('what a stub says', () => {
       ],
     });
     expect(records[0]?.headline ?? {}).toMatchObject(
-      records[0]?.headline?.listing_id ? { condition: 'refurbished' } : { listing_id: null },
+      records[0]?.headline?.listing_id ? { cond_then: 'refurbished' } : { listing_id: null },
     );
   });
 

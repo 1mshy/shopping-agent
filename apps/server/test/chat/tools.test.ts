@@ -131,7 +131,7 @@ describe('get_listing', () => {
     const { json } = await get(id);
     expect(Object.keys(json)[0]).toBe('no_page_was_read');
     expect(json.no_page_was_read).toBe(
-      'This call read no page. A price, stock or condition here is as of the time beside it, the rest as it was stored before. Of the tools only search_products reads a page.',
+      'This call read no page, so it cannot show whether anything is still so: asked that, begin with when it was read, as in "When that was last read, it was …". A price, stock or condition here is as of the time beside it, the rest as it was stored before. Of the tools only search_products reads a page.',
     );
     const keys: string[] = [];
     JSON.stringify(json, (key, value) => {

@@ -3,15 +3,17 @@
 // words of an answer and no sign that a tool ran for them, and the model takes true things back.
 //
 // The fields are listed here and no other goes along, so none a tool gains later does by itself. No
-// price field and no time is among them: a price is named by its id, and code fills it. What a store
+// price field is among them, a price is named by its id, and code fills it; and no time but the one at
+// which the stock of a listing looked at was read. What a store
 // or the person wrote is the text the first turn was shown, quoted as it was then, a figure a store
 // put in a title included.
 //
 // What can change without the chat (a watch's status and what it holds, a listing's stock) is never
 // given as what is so now: its field is named as of then, `status_then`, and each record says that such
 // a field may have changed since. It is not left out: a model that could not see it took back what it
-// had truly said of it (live, P2-8d). A condition is said of now only while it is the one a read of the
-// listing stated last, and else as of then too.
+// had truly said of it (live, P2-8d). A condition is as of then too: named bare, it was taken for what is
+// so now, and "is that still so?" was answered with yes (live, P2-8d-f16). One that a read of the listing
+// has stated otherwise since is named as one that was.
 //
 // Nothing is carried of a call that was refused or failed, nor of a run whose payloads are gone: they
 // are trimmed 14 days after it (runs/trim.ts). What does not fit is cut in carried-fit.ts.
@@ -23,12 +25,13 @@ import {
   CARRIED_MAX_BYTES,
   type Carried,
   type CarriedCut,
+  CONDITION,
   fitCarried,
   type Made,
   type Short,
   STUB,
 } from './carried-fit.ts';
-import { withMore } from './carried-more.ts';
+import { withFacts, withMore } from './carried-more.ts';
 import { knownIds } from './reply.ts';
 import type { StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
@@ -151,6 +154,25 @@ function furtherOffers(rows: readonly Fields[], top: Fields | null, named: Reado
   };
 }
 
+/** What the stub of a search says of its first offer where there is room (carried-more.ts). */
+function firstOffer(top: Fields | null, rows: readonly Fields[]): readonly Fields[] {
+  if (top?.listing_id == null) return [];
+  const its = pick(top, ['listing_id']);
+  const { match } = rows.find((r) => r.listing_id === top.listing_id) ?? {};
+  return [
+    { ...its, ...pickThen(top, ['condition', 'availability']) },
+    { ...its, ...(match === undefined ? {} : { match }) },
+  ].filter((facts) => Object.keys(facts).length > 1);
+}
+
+/** The newest read of a listing's stock among what a search and the watches read of it. */
+function newestStock(reads: readonly Fields[]): Fields | null {
+  const dated = reads.map(plain).filter((r) => typeof r.availability_read_at === 'string');
+  const [first, ...rest] = dated.map((r) => pick(r, ['availability', 'availability_read_at']));
+  const at = (r: Fields) => String(r.availability_read_at);
+  return first === undefined ? null : rest.reduce((a, b) => (at(b) > at(a) ? b : a), first);
+}
+
 /**
  * What goes along of each read tool's result. `handles`: the placeholders of a search as of now;
  * `named`: the listings that the replies in view name.
@@ -204,6 +226,7 @@ export const SHORT: Readonly<
         ...(asked === '' ? {} : { asked_for: /^\{asked:\d+\}/.exec(asked)?.[0] ?? asked }),
       },
       offers: furtherOffers(rows, top, byReplies),
+      first: firstOffer(top, rows),
     };
   },
   list_watches(result) {
@@ -293,6 +316,27 @@ export const SHORT: Readonly<
           };
         });
       },
+      // Under the id of the search that read it, a model took it for a read of what that search had looked
+      // for (live, P2-8d-f16). A result from before P2-8d-f5 goes along as it always did.
+      stock(sent) {
+        const stock = Array.isArray(result.searches)
+          ? newestStock([read ?? {}, ...listOf(result.watches)])
+          : null;
+        if (stock === null || 'cut_to_fit' in sent) return null;
+        const { availability, availability_read_at } = stock;
+        const is = { availability_then: availability, availability_read_at };
+        const unlessSame = (its: unknown) =>
+          isFields(its) && its.availability_then === availability
+            ? without(its, ['availability_then'])
+            : its;
+        return Object.fromEntries(
+          Object.entries(sent).flatMap(([name, v]) => [
+            [name, name === 'last_search' ? unlessSame(v) : v],
+            // Beside what else can change of the page.
+            ...(name === 'page_gone_then' ? Object.entries(is) : []),
+          ]),
+        );
+      },
     };
   },
 };
@@ -321,12 +365,6 @@ const answersOf = (messages: readonly StoredMessage[]) =>
     m.author === 'assistant' && m.runId !== null ? [{ id: m.id, runId: m.runId }] : [],
   );
 
-/**
- * A condition as of then. As long as `condition`, so that what is carried is cut as it would be without
- * the renaming: five bytes more on each cost rows and records that were sent before (PR 154's review).
- */
-const CONDITION_THEN = 'cond_then';
-
 /** The listings that stand in this value. */
 function listingsIn(value: unknown): number[] {
   if (Array.isArray(value)) return value.flatMap(listingsIn);
@@ -336,9 +374,10 @@ function listingsIn(value: unknown): number[] {
 }
 
 /**
- * This value, with a condition that is no longer the one a read of its listing stated last (`last`)
- * named as of then: beside a look or a list that gives the newer one, the older read as said of now.
- * One that is not there (null) states nothing.
+ * This value with each condition named as of then, and one that is no longer the one a read of its
+ * listing stated last (`last`) as one that was: beside a look or a list that gives the newer one, the
+ * older read as said of now, and "it is new, yes, still" as well (live, P2-8d-f16). One that is not
+ * there (null) states nothing.
  */
 function conditionsThen<T>(value: T, last: ReadonlyMap<unknown, unknown>, of?: unknown): T {
   if (Array.isArray(value)) return value.map((v) => conditionsThen(v, last, of)) as T;
@@ -346,21 +385,34 @@ function conditionsThen<T>(value: T, last: ReadonlyMap<unknown, unknown>, of?: u
   const id = value.listing_id ?? of;
   return Object.fromEntries(
     Object.entries(value).map(([name, v]) =>
-      name === 'condition' && v !== null && last.has(id) && last.get(id) !== v
-        ? [CONDITION_THEN, v]
+      name === 'condition' && v !== null
+        ? [last.has(id) && last.get(id) !== v ? CONDITION.was : CONDITION.asOfThen, v]
         : [name, conditionsThen(v, last, id)],
     ),
   ) as T;
 }
 
+/**
+ * In a stub a condition that no page stated is said to be that: `unknown` beside "less than this tool gave
+ * you" could be read as one that was not kept, and silence as new.
+ */
+const notStated = ({ condition, ...facts }: Fields): Fields => {
+  const its = condition === null ? { ...facts, [CONDITION.asOfThen]: condition } : facts;
+  const said = (name: string, v: unknown) =>
+    Object.values<string>(CONDITION).includes(name) && (v === null || v === 'unknown')
+      ? 'not stated'
+      : v;
+  return Object.fromEntries(Object.entries(its).map(([name, v]) => [name, said(name, v)]));
+};
+
 /** The same of all that can go along of a result, without a next offer whose page is `gone` by now. */
-function asOfNow(
+export function asOfNow(
   short: Short,
   last: ReadonlyMap<unknown, unknown>,
   gone: ReadonlySet<unknown>,
 ): Short {
   const of = <T>(value: T) => conditionsThen(value, last);
-  const { rows, with: build, stub, searches, offers } = short;
+  const { rows, with: build, stub, searches, offers, stock, first } = short;
   return {
     rows,
     with: (kept) => of(build(kept)),
@@ -369,6 +421,9 @@ function asOfNow(
     ...(offers && {
       offers: of({ ...offers, next: offers.next.filter((o) => !gone.has(o.listing_id)) }),
     }),
+    // The record it is given has its names already.
+    ...(stock && { stock }),
+    ...(first && { first: of(first).map(notStated) }),
   };
 }
 
@@ -437,7 +492,8 @@ export function watchesNote(
 /**
  * What goes along before each answer among these messages, by its id: the calls its run made and what
  * they gave, in the order they were made, cut to fit in 16 KiB with what `untold` then says beside the
- * new message, and then given what fits in a room of its own (carried-more.ts). An answer whose run
+ * new message, and then given what fits in a room of its own (carried-more.ts), the list in all its words
+ * counted before the last of it. An answer whose run
  * left nothing is absent.
  */
 export function carriedBy(
@@ -482,6 +538,11 @@ export function carriedBy(
       continue;
     }
     const byAnswer = answers.map(({ id }, i) => ({ id, made: made[i] ?? [] }));
-    return withMore(byAnswer, calls, cut, (more) => untold(messages, more));
+    const more = withMore(byAnswer, calls, cut, (its) => untold(messages, its));
+    const its = made.flat();
+    return {
+      ...more,
+      calls: withFacts(its, more.calls, untold.withSearches(messages, more.calls)),
+    };
   }
 }

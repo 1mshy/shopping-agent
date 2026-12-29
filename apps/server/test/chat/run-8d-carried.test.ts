@@ -1,5 +1,6 @@
 // P2-8d: what a later turn is given of the tools an earlier answer called: each read tool's call and
-// result again, short, built by code from the run's record, with no price and no time in it.
+// result again, short, built by code from the run's record, with no price in it, and no time but the one
+// at which a listing's stock was read.
 import { schema } from '@agentic-dasher/db';
 import type { Message, UserMessage } from '@agentic-dasher/llm';
 import { eq } from 'drizzle-orm';
@@ -24,7 +25,7 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
 const NOTE =
-  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: call list_watches; only a search reads a page.';
+  'what a tool gave you before the reply below. Prices are left out: name one by id. A headline or _then field may have changed, _was has: call list_watches; only a search reads a page.';
 const CUT = 'there are more: do not call these all';
 /** A figure a watch had: that there was one, and not which. */
 const LEFT = 'set, left out here';
@@ -63,7 +64,7 @@ const carried = (request: number) => {
 const undated = (request: number) =>
   carried(request).flatMap(({ result: { status: _, ...rest } }) =>
     keysOf(rest).filter((k) =>
-      /^(?:status|availability|page_gone|restock_alert|tracked_listings|price|target_price|drop_basis_points)$/.test(
+      /^(?:status|condition|availability|page_gone|restock_alert|tracked_listings|price|target_price|drop_basis_points)$/.test(
         k,
       ),
     ),
@@ -104,7 +105,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
           headline: { listing_id: first.headline.listing_id, qualified_stores: 2 },
           listings: first.exact.rows.map((r: Record<string, unknown>) => ({
             ...{ listing_id: r.listing_id, store: r.store, title: r.title },
-            ...{ condition: r.condition, availability_then: 'in' },
+            ...{ cond_then: r.condition, availability_then: 'in' },
             ...{ trust: r.trust, match: 'exact', match_decided_by: r.match_decided_by },
             ...{ section: r.section },
           })),
@@ -148,7 +149,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
     t.db.orm.update(step).set({ payload }).where(where).run();
     await t.ask(id, 'and?', says('Ok.'));
     const { listings } = carried(2)[0]?.result ?? {};
-    expect(listings).toMatchObject([{ condition: null }, why]);
+    expect(listings).toMatchObject([{ condition: null }, { ...why, cond_then: 'new' }]);
     expect(listings[0]).not.toHaveProperty('title_condition');
   });
 
@@ -179,11 +180,13 @@ describe('a later turn is given the calls of the earlier ones', () => {
         args: { listing_id: listing },
         result: {
           ...{ listing_id: listing, store: own.store, title: own.title },
-          ...{ condition: own.condition_when_read, trust: own.trust, page_gone_then: false },
-          // What that search read; what each search made of it stands by that search's own words.
-          last_search: {
-            ...{ search_id: 1, title_condition: null, availability_then: 'in', trust: found.trust },
-          },
+          ...{ cond_then: own.condition_when_read, trust: own.trust, page_gone_then: false },
+          // Its stock by the newest read of it, and when that was: here the sweep's, for the watch.
+          availability_then: 'in',
+          availability_read_at: own.watches[0].availability_read_at,
+          // What that search read; what each search made of it stands by that search's own words. Its
+          // stock was the same, and is said once.
+          last_search: { search_id: 1, title_condition: null, trust: found.trust },
           searches: [
             {
               ...{ by_search: 1, looked_for: '<data name="query">"Widget Pro"</data>' },
@@ -208,7 +211,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
               },
               first_tracked_listing: {
                 ...{ listing_id: listing, store: first.store, title: first.title },
-                ...{ condition: first.condition, availability_then: 'in' },
+                ...{ cond_then: first.condition, availability_then: 'in' },
                 ...{ trust: first.trust, page_gone_then: false, price_then: AMOUNT },
               },
             },
@@ -246,7 +249,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
     });
   });
 
-  it('with no price, no time and no page text beyond what the first turn was shown', async () => {
+  it('with no price, no time but that of a stock, and no page text beyond what was shown', async () => {
     const listing = await t.found({ sticker: 98_765 });
     await priced(listing);
     shelf('Acme ZX100', ['mart', 'depot']);
@@ -267,16 +270,26 @@ describe('a later turn is given the calls of the earlier ones', () => {
       (k) => !said.includes(k) && /price|target|minor|currency|_at$|as_of|reference|drop/.test(k),
     );
     expect(new Set(figures)).toEqual(
-      new Set(['target_price_then', 'drop_basis_points_then', 'price_then']),
+      new Set([
+        'target_price_then',
+        'drop_basis_points_then',
+        'price_then',
+        'availability_read_at',
+      ]),
     );
+    // The one time: when the stock beside it was read, as the first turn was told.
+    const [look] = t.results(1).filter((r) => 'last_search' in r);
+    const read = look.watches[0].availability_read_at;
+    expect(read).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(figures.filter((k) => k === 'availability_read_at')).toHaveLength(1);
     // Of those only whether there was one.
     const told = JSON.stringify(results).match(
       /"(?:target_price|drop_basis_points|price)_then":(?:"[^"]*"|[^,}]+)/g,
     );
-    expect(told).toHaveLength(figures.length);
+    expect(told).toHaveLength(figures.length - 1);
     for (const one of told ?? [])
       expect(one).toMatch(/:(?:null|"set, left out here"|"in CAD, amount left out here")$/);
-    const text = JSON.stringify(results);
+    const text = JSON.stringify(results).replace(`"availability_read_at":"${read}"`, '');
     expect(text).not.toMatch(/12345|98765|43210|87654|"?500\b|\d{4}-\d\d-\d\d|Renamed since/);
     const shown = JSON.stringify(t.results(1));
     // Each was there to leave out.
@@ -376,14 +389,14 @@ describe('a later turn is given the calls of the earlier ones', () => {
     }
   });
 
-  it('a listing as older builds stored it, as they gave it, to the byte', async () => {
+  it('a listing as older builds stored it, as they gave it, but for the name of its condition', async () => {
     const listing = await t.found({ sticker: 98_765 });
     await priced(listing);
     await t.ask(id, 'that one?', asks([['get_listing', { listing_id: listing }]]), says('That.'));
     await t.ask(id, 'and?', says('Ok.'));
     const now = carried(2)[0]?.result;
     expect(now).toMatchObject({
-      ...{ page_gone_then: false, last_search: { availability_then: 'in' } },
+      ...{ page_gone_then: false, availability_then: 'in', last_search: { search_id: 1 } },
       watches: [{ availability_then: 'in' }],
     });
     // What the builds before this one stored of the same call, which is kept for 14 days.
@@ -411,13 +424,14 @@ describe('a later turn is given the calls of the earlier ones', () => {
       const values = { payload: { ...payload, content } as never };
       t.db.orm.update(step).set(values).where(where).run();
       await t.ask(id, 'and?', says('Ok.'));
-      // Byte for byte what those builds gave of it: the newest search's verdict, where it always stood.
+      // What those builds gave of it, but for the name of a condition: the newest search's verdict, and
+      // the stock, where they always stood.
       const sent = messagesOf(3 + i).flatMap((m) => (m.role === 'tool_result' ? [m.content] : []));
       expect(sent).toEqual([
         JSON.stringify({
-          ...{ what_this_is: NOTE, ...its, condition: 'new', trust, page_gone_then: false },
+          ...{ what_this_is: NOTE, ...its, cond_then: 'new', trust, page_gone_then: false },
           last_search: {
-            ...{ search_id: 1, group: 'exact', condition: 'new', title_condition: null },
+            ...{ search_id: 1, group: 'exact', cond_then: 'new', title_condition: null },
             ...{ availability_then: 'in', trust, match: 'exact', match_decided_by: 'rules' },
             ...{ section: 'ranked', set_apart_because: null },
           },
