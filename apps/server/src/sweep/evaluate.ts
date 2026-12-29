@@ -66,7 +66,8 @@
 //   condition, their latest priced observations, market = the user's country): an outlier needs the
 //   read before it to be an observation that confirmOutlierRead confirms (within 1%, same path and
 //   rung). And an alert already on its way holds a repeat: while the watch's newest price event is
-//   awaiting delivery, a new one is recorded only for a price below it.
+//   awaiting delivery, a new one is recorded only for a price below it. One that ended without an
+//   answer on a push channel is not on its way, also while another channel still waits (recordAlert).
 //
 // evaluateRestock (restock.ts), when watch.restock_enabled_at is set:
 //   watch.currency, targetPrice   as above; restockRuleOnSince = watch.restock_enabled_at;

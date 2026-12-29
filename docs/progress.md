@@ -505,6 +505,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - A restart keeps the count. A server of the build before refuses the upgraded database, as after every migration; its queries, run on the new tables, leave the count as it is, and the new build goes on from there. A row from before counts as none, so an alert that was already sent thousands of times gets up to 12 more.
 - The Test button says that it waits, up to 30 s, and "no answer came. The message may have arrived all the same."
 - Unchanged: the 208 cases of P2-S20, none lost (88 of 416 pushes twice, before 90); outages with no connection of up to 60 h; a dead channel with 1 to 600 waiting beside a well one (30 s at most); a time given by the channel, but one of 3 h or less given after a try without an answer can be cut short once when the channel accepts another message.
+- **Two push channels or more** (the review found it). An alert that had ended on one channel while another still refused it, or answered 500, stayed held for good: neither it nor a later deal was told, though the first channel was well again. Now the hold does not wait for the other channel once one has ended without an answer. A new alert takes the place of an older one of the same watch and price that still waits, so a channel that comes back gets one message of a price and not all of them. Measured with the product's outbox and sweep:
+
+  | | before the mend | now |
+  |---|---|---|
+  | the first channel silent for 30 h, the other refused or at 500 for ever: the alert, and a new deal at 100 h | never, never | 31.5 h, 100.5 h, as with one channel |
+  | 240 random histories with two channels, 292 deals that stand at the end: told on no channel | 8 | 0 |
+  | 240 more, 302 deals | 9 | 0 |
+  | 100 with three channels, 127 deals | 6 | 0 |
+  | the most messages of one price waiting on a channel in these | 2 | 1 |
+  | 160 with one channel, 436,133 requests | | the same, each at the same time |
+
+  An alert is tried at most 12 times. One unchanged price that is never answered while others are: 96 tries in six days on a channel when the others come every 10 min, 1 h or 2 h, but 108 at the unluckiest timing tried (others every 2 h, the channel silent to all for the first hour). **So the 96 is not a limit**; it was not one before the mend either, where one channel alone gives the same 108. A small model of the rules finds up to 126. 15 more tests and 15 more single breaks, each caught (two only after a test was added).
 - 39 tests, 25 of them failing on the old code, and 11 corpus cases, 10 of them failing on it; 42 single breaks, each caught (five only after an assertion was added). Six older tests have new expectations: a silent receiver now costs a run one try of 30 s, and two such tries in a row are followed by a wait of 5 min.
 - `evals/gates/baseline.json` was already older than the corpus before this change, and 11 cases are new. Left alone here: a unit of its own.
 - **Not tried:** a real ntfy server, a real proxy, Linux. How often receivers answer after 10 to 30 s, or fall silent for a day, is not known.
