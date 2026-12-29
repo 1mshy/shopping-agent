@@ -264,11 +264,12 @@ export function priceColumns(p: EndpointPrices | null) {
   };
 }
 
-/** The breaker columns of an endpoint pointed somewhere new: closed, no failure. */
+/** The breaker columns of an endpoint pointed somewhere new: closed, no failure, no call yet. */
 export const BREAKER_RESET = {
   consecutiveFailures: 0,
   lastFailureAt: null,
   breakerOpenUntil: null,
+  workedAt: null,
 };
 
 /** What the record cannot say in its columns (migration 0013); null when nothing is known. */

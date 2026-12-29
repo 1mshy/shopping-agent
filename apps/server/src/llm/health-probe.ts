@@ -38,7 +38,7 @@ import {
   sameConnection,
 } from './store.ts';
 
-/** How long a probe may take. A model slower than this is back only once a person's call works. */
+/** How long a probe may take. It cannot show that a slower model works: a person's call can. */
 export const LLM_HEALTH_PROBE_MS = 30_000;
 /** The most probes of one endpoint in any 24 hours: one for each slot of the job's schedule. */
 export const LLM_HEALTH_PROBES_PER_DAY = 96;

@@ -41,7 +41,7 @@ import {
   signal,
   unreachable,
 } from './harness.ts';
-import { context } from './health-sequences.ts';
+import { context, saidBy } from './health-sequences.ts';
 
 let r: Rig;
 afterEach(() => {
@@ -59,7 +59,7 @@ const words = () =>
     .where(eq(E.kind, 'system'))
     .orderBy(asc(E.id))
     .all()
-    .map((n) => n.key.split(':').at(-1));
+    .map((n) => saidBy(n.key).split(' ')[0]);
 const probeRuns = () =>
   r.db.orm
     .select()
@@ -520,15 +520,19 @@ describe('at most 96 probes of an endpoint in any 24 hours', () => {
 const deaf = new Promise<Response>(() => {});
 
 describe('an endpoint that answers its model list and hangs on the call', () => {
-  /** Every role served and notified as down. */
+  /** Every role served, each by a server of its own, and notified as down in one notice. */
   async function allDown(): Promise<void> {
     r = rig();
-    for (const role of LLM_ENDPOINT_ROLES) {
-      await r.service.create(localEndpoint({ role, name: role, model: role }), signal());
+    for (const [i, role] of LLM_ENDPOINT_ROLES.entries()) {
+      const baseUrl = `http://127.0.0.1:${8080 + i}/v1`;
+      await r.service.create(localEndpoint({ role, name: role, model: role, baseUrl }), signal());
     }
     r.route = error(401);
     await job().handler(context());
-    expect(words()).toEqual(LLM_ENDPOINT_ROLES.map(() => 'down'));
+    expect(words()).toEqual(['down']);
+    expect(r.db.orm.select().from(E).get()?.key).toMatch(
+      new RegExp(`:down=${LLM_ENDPOINT_ROLES.map((_, i) => i + 1).join()}:up=$`),
+    );
     r.route = endpoints();
   }
 
@@ -537,10 +541,15 @@ describe('an endpoint that answers its model list and hangs on the call', () => 
       await allDown();
       r.route = calls((q) => (q.body.model === hangs ? { hang: true } : endpoints()(q)));
       const detail = await job({ probeMs: 100 }).handler(context());
-      expect(detail).toMatchObject({ notices: LLM_ENDPOINT_ROLES.length - 1 });
-      const texts = r.db.orm.select().from(E).orderBy(asc(E.id)).all();
-      expect(texts.slice(LLM_ENDPOINT_ROLES.length).map((n) => n.text)).toEqual(
-        LLM_ENDPOINT_ROLES.filter((x) => x !== hangs).map((x) => `The ${x} model "${x}" is back.`),
+      expect(detail).toMatchObject({ notices: 1 });
+      const [, back, ...more] = r.db.orm.select().from(E).orderBy(asc(E.id)).all();
+      expect(more).toEqual([]);
+      const [first, ...rest] = LLM_ENDPOINT_ROLES.filter((x) => x !== hangs).map(
+        (x) => `the ${x} model "${x}"`,
+      );
+      const last = rest.pop();
+      expect(back?.text).toBe(
+        `${[first, ...rest].join(', ').replace(/^t/, 'T')} and ${last} are back. Still down: the ${hangs} model "${hangs}" (it refused the stored key).`,
       );
       r.dispose();
     }
@@ -555,7 +564,11 @@ describe('an endpoint that answers its model list and hangs on the call', () => 
     r.db.orm.update(T).set({ authEnc }).where(eq(T.id, first.id)).run();
     r.route = (q) => (q.headers.authorization === 'Bearer short' ? json({}) : endpoints()(q));
     const detail = await job().handler(context());
-    expect(detail).toMatchObject({ notices: LLM_ENDPOINT_ROLES.length - 1, down: [first.id] });
+    expect(detail).toMatchObject({ notices: 1, down: [first.id] });
+    const others = LLM_ENDPOINT_ROLES.map((_, i) => i + 1).slice(1);
+    expect(r.db.orm.select().from(E).orderBy(asc(E.id)).all().at(-1)?.key).toMatch(
+      new RegExp(`:down=:up=${others.join()}$`),
+    );
     expect(logs).toContain(`llm: health_probe_error endpoint=${first.id} error=RangeError`);
     expect(logs.join()).not.toContain('short');
   });
@@ -611,7 +624,7 @@ describe('an endpoint that answers its model list and hangs on the call', () => 
         // One after another they would not fit.
         expect(together + 3 * LLM_HEALTH_PROBE_MS).toBeGreaterThan(health.deadlineMs);
         expect(sent.toSorted()).toEqual([...LLM_ENDPOINT_ROLES].toSorted());
-        expect(words().slice(LLM_ENDPOINT_ROLES.length)).toEqual(['up']);
+        expect(words()).toEqual(['down', 'up']);
       } finally {
         const stopping = scheduler.stop();
         await vi.advanceTimersByTimeAsync(10_000);
@@ -714,7 +727,8 @@ describe('an endpoint that answers its model list and hangs on the call', () => 
     expect(hangs.healthRuns).toBe(fails.healthRuns);
     expect(hangs.watchPath.reads.length).toBeGreaterThan(50);
     expect(hangs.watchPath.alerts.length).toBeGreaterThan(0);
-    expect(hangs.watchPath.deliveries.length).toBeGreaterThan(LLM_ENDPOINT_ROLES.length);
+    // One is of the notice that all are down.
+    expect(hangs.watchPath.deliveries.length).toBeGreaterThan(1);
     // Six hours of the whole server take about 2 s here, and over the usual 5 s on a slow machine.
   }, 30_000);
 });

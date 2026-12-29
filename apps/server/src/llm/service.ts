@@ -411,7 +411,7 @@ export function createLlmService(deps: LlmServiceDeps) {
               disabledAt: on ? null : t,
               ...BREAKER_RESET,
               ...(r.ok
-                ? record(r, t, key)
+                ? { ...record(r, t, key), workedAt: t }
                 : {
                     recordMeta: { ...NO_META, lastProbe: { ok: false, reason: r.reason, at: t } },
                   }),
@@ -525,6 +525,8 @@ export function createLlmService(deps: LlmServiceDeps) {
                   }
                 : {}),
               ...(newKey || connection ? BREAKER_RESET : {}),
+              // A probe that passed is model calls that worked (S§5.7 "The health check").
+              ...(r === null ? {} : { workedAt: t }),
             })
             .where(eq(T.id, id))
             .run();
@@ -597,7 +599,7 @@ export function createLlmService(deps: LlmServiceDeps) {
           const columns = r.ok && apply ? record(r, t, key) : { recordMeta: probed(row, r, t) };
           db.orm
             .update(T)
-            .set({ ...columns, updatedAt: t })
+            .set({ ...columns, updatedAt: t, ...(r.ok ? { workedAt: t } : {}) })
             .where(eq(T.id, id))
             .run();
         });

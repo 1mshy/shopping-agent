@@ -36,6 +36,7 @@ import {
   SHORTER,
   type Slot,
   SlotPlayer,
+  saidBy,
   sequences,
   show,
   slots,
@@ -155,7 +156,7 @@ describe('an endpoint that never works', () => {
         const name = role === 'planner' ? 'Local model' : 'Claude Haiku';
         const quiet = Array.from({ length: 7 }, () => null);
         expect(words).toEqual([
-          `The ${role} model "${name}" is down: its last calls failed. Model-assisted steps use rules only until it is back.`,
+          `The ${role} model "${name}" is down: its last calls failed. Model-assisted steps use rules only while it does not answer.`,
           ...quiet,
           `The ${role} model "${name}" is back.`,
           null,
@@ -221,16 +222,33 @@ describe('sequences of slots through the job and the breaker', () => {
     ['the breaker open while it works', 'Ru Wu W- W-', 'down . back .', '3'],
     ['429 for an hour after a refused outage', 'R- R- L- L- L- L- W-', '. down . . . . back', '7'],
     ['calls failed at a run that could not reach it', 'K- Rh Es', 'down . back', ''],
-    // Several outages, and what a run saw before one was found.
+    // Several outages: the second "back" of a day is said once it has stood for an hour.
     [
       'internet off, a real outage later',
-      'X- Wu W- W- W- R- R- W- W-',
-      '. down back . . . down back .',
+      'X- Wu W- W- W- R- R- W- W- W- W- W-',
+      '. down back . . . down . . . . back',
       '3 8',
     ],
     ['a server that restarts between two slots', 'W- Wu W- W- W-', '. down back . .', '3'],
     ['a server that starts in stages', 'Ru R- S- S- W- W-', 'down . . . back .', '3 4 5'],
-    ['a second outage after a recovery', 'So Ws Wu W- W-', 'down back down back .', '4'],
+    [
+      'a second outage after a recovery',
+      'So Ws Wu W- W- W- W- W- W-',
+      'down back down . . . . back .',
+      '4',
+    ],
+    [
+      'an outage while a "back" waits',
+      'So Ws Wu W- Wu W- W- W-',
+      'down back down . . . . .',
+      '4 6',
+    ],
+    [
+      'a slot that cannot reach it when a "back" is due',
+      'So Ws Wu W- W- W- W- R- W-',
+      'down back down . . . . . back',
+      '4',
+    ],
     [
       'no connection, a call worked, then calls answered',
       'Wu Ws Mo M- M- M-',
@@ -246,11 +264,18 @@ describe('sequences of slots through the job and the breaker', () => {
     ['a call worked, then one run cannot reach it', 'So Rq S-', 'down . .', '3'],
     ['a call worked, then no run can', 'So Rq R- R- S-', 'down . . . .', '5'],
     ['a call worked, calls failed behind a 401, one works', 'So Kq Kh Es', 'down . . back', ''],
-    // A restart in the middle: "down" is read from the outbox.
+    // A restart in the middle: what it was held to be, what was told and the call that worked are kept.
     ['refused, a restart', 'R- R- R- W- W-', '. down . back .', '4', 3],
     ['refused, a restart at the first good slot', 'R- R- W- W-', '. down back .', '3', 3],
     ['503, a restart', 'So S- S- W- Ws', 'down . . back .', '2 3 4', 3],
-    ['503, a restart, a person’s call works', 'So S- Es', 'down . back', '2 3', 3],
+    ['503, a restart, a person’s call works', 'So S- Es', 'down . back', '2', 3],
+    [
+      'a restart while a "back" waits',
+      'So Ws Wu W- W- W- W- W-',
+      'down back down . . . . back',
+      '4',
+      6,
+    ],
     ['resets every call, a restart', 'Mu M- M- Mu M- M-', 'down . . . . .', '2 3 5 6', 3],
     ['a slow model, a restart', 'Mt M- M- Mt M- M-', 'down . . . . .', '2 3 5 6', 3],
     ['401, then only the model list, a restart', 'K- M- M-', 'down . .', '2 3', 2],
@@ -269,7 +294,12 @@ describe('sequences of slots through the job and the breaker', () => {
     ['limit: the same, the run between skipped', 'So Xq S-', 'down . back', ''],
     ['limit: a false "back", the probe answered alone', 'K- P- P- Po', 'down back . down', '2'],
     ['limit: too slow for the probe, a person’s call works', 'So Z- Zs Z-', 'down . back .', '2'],
-    ['limit: too slow, and no run saw calls fail', 'K- Z- Zs Zs', 'down . . .', '2 3 4'],
+    [
+      'too slow, and no run saw calls fail: a person’s call works',
+      'K- Z- Zs Zs',
+      'down . back .',
+      '2',
+    ],
     ['limit: calls that failed long before the slot', 'Sh S- Sh S-', '. . . .', ''],
     [
       'limit: down while it works, calls failed just before the slot',
@@ -324,7 +354,7 @@ describe('outages through the scheduler and its network gate', () => {
   const between = (from: string, to: string) => Date.now() >= at(from) && Date.now() < at(to);
   const until = (hhmm: string) => vi.advanceTimersByTimeAsync(at(hhmm) - Date.now());
   const told = () =>
-    notices().map((n) => `${n.createdAt.slice(11, 16)} ${n.key.split(':').at(-1)}`);
+    notices().map((n) => `${n.createdAt.slice(11, 16)} ${saidBy(n.key).split(' ')[0]}`);
 
   async function live(input: object, dns: () => boolean, run: () => Promise<void>) {
     r = rig();
@@ -349,7 +379,7 @@ describe('outages through the scheduler and its network gate', () => {
     expect(await modelCall(role)).toBe('failed');
   };
 
-  it('ten minutes without internet, then a real outage: each is told, and each end', async () => {
+  it('ten minutes without internet, then a real outage: each is told, and each end, the second after an hour', async () => {
     const offline = () => between('12:10', '12:20');
     await live(
       claude(),
@@ -357,10 +387,10 @@ describe('outages through the scheduler and its network gate', () => {
       async () => {
         r.route = (q) => (offline() || between('13:40', '14:20') ? unreachable() : endpoints()(q));
         for (const t of ['12:17', '12:18', '12:19']) await failingCall(t, 'judge');
-        await until('14:50');
+        await until('15:50');
       },
     );
-    expect(told()).toEqual(['12:20 down', '12:30 up', '14:00 down', '14:30 up']);
+    expect(told()).toEqual(['12:20 down', '12:30 up', '14:00 down', '15:30 up']);
   });
 
   it('a local server that restarts in two minutes', async () => {
@@ -435,6 +465,8 @@ describe('what the free request is answered at a slot after "down"', () => {
       const health = job();
       for (const [what, answer, asks] of ANSWERS) {
         for (const works of [false, true]) {
+          // A day later: the "back" of the outage before holds no other.
+          r.clock.advance(25 * 60 * MINUTE);
           r.route = unreachable;
           await health.handler(context());
           await health.handler(context());
@@ -472,7 +504,7 @@ it('a model list cut short is an answer: the endpoint is not taken as unreachabl
 });
 
 describe('endpoints on one server', () => {
-  it('have an outage each: what one has shown is no sign for another', async () => {
+  it('share the notices of an outage, and what one has shown is no sign for another', async () => {
     r = rig();
     const breakers = [];
     for (const role of ['judge', 'planner', 'chat'] as const) {
@@ -493,19 +525,24 @@ describe('endpoints on one server', () => {
       r.clock.advance(15 * MINUTE);
       const said = notices()
         .slice(before)
-        .map((n) =>
-          /^The (\w+) model .*? is (\w+)/
-            .exec(n.text ?? '')
-            ?.slice(1)
-            .join(' '),
-        );
+        .map((n) => n.text);
       return [...said, `probes ${posts() - sent}`];
     };
-    expect(await slot()).toEqual(['judge down', 'planner down', 'chat down', 'probes 0']);
-    expect(await slot()).toEqual(['judge back', 'planner back', 'probes 3']);
-    expect(await slot()).toEqual(['probes 1']);
+    expect(await slot()).toEqual([
+      'The judge model "judge", the planner model "planner" and the chat model "chat" are down: their last calls failed. Model-assisted steps use rules only while they do not answer.',
+      'probes 0',
+    ]);
+    // Two are back beside one that is not: told once that has stood for an hour.
+    expect(await slot()).toEqual(['probes 3']);
+    for (let i = 0; i < 3; i += 1) expect(await slot()).toEqual(['probes 1']);
+    expect(await slot()).toEqual([
+      'The judge model "judge" and the planner model "planner" are back. Still down: the chat model "chat" (its last calls failed).',
+      'probes 1',
+    ]);
     await breakers[2]?.recordSuccess();
-    expect(await slot()).toEqual(['chat back', 'probes 0']);
+    // The day's second "back": it waits an hour too.
+    for (let i = 0; i < 4; i += 1) expect(await slot()).toEqual(['probes 0']);
+    expect(await slot()).toEqual(['The chat model "chat" is back.', 'probes 0']);
     expect(await slot()).toEqual(['probes 0']);
   });
 });
@@ -538,7 +575,7 @@ describe('a key', () => {
     expect(notices()[1]?.text).toMatch(/is back\.$/);
   });
 
-  it('entered anew after calls had failed is back at the next slot, with one probe', async () => {
+  it('entered anew after calls had failed is back at the next slot: the call on its save worked', async () => {
     r = rig();
     const { endpoint } = await r.service.create(localEndpoint(), signal());
     const health = job();
@@ -552,7 +589,7 @@ describe('a key', () => {
     expect((await r.service.update(endpoint.id, { key: OTHER_KEY }, signal())).applied).toBe(true);
     const sent = posts();
     await health.handler(context());
-    expect(posts() - sent).toBe(1);
+    expect(posts() - sent).toBe(0);
     expect(notices()).toHaveLength(2);
     expect(notices()[1]?.text).toMatch(/is back\.$/);
   });
@@ -568,7 +605,7 @@ describe('a run with several endpoints', () => {
     r.route = () => ({ hang: true });
   }
 
-  it('asks them all at once, and gives the notices in a fixed order', async () => {
+  it('asks them all at once, and names them in one notice in a fixed order', async () => {
     await everyRoleHangs();
     const health = job(200);
     await health.handler(context());
@@ -579,13 +616,15 @@ describe('a run with several endpoints', () => {
       expect(r.fetch.seen.slice(before)).toHaveLength(LLM_ENDPOINT_ROLES.length),
     );
     expect(notices()).toHaveLength(0);
-    expect(await running).toMatchObject({ notices: LLM_ENDPOINT_ROLES.length });
+    expect(await running).toMatchObject({ notices: 1 });
     expect(r.fetch.seen.slice(before).map((s) => `${s.method} ${s.path}`)).toEqual(
       LLM_ENDPOINT_ROLES.map(() => 'GET /v1/models'),
     );
-    expect(notices().map((n) => /^The (\w+) model/.exec(n.text ?? '')?.[1])).toEqual([
-      ...LLM_ENDPOINT_ROLES,
-    ]);
+    const [notice, ...others] = notices();
+    expect(others).toEqual([]);
+    const named = [...(notice?.text ?? '').matchAll(/the (\w+) model/gi)].map((m) => m[1]);
+    expect(named).toEqual([...LLM_ENDPOINT_ROLES]);
+    expect(notice?.text).toMatch(/ are down: they cannot be reached\. /);
   });
 
   for (const dns of ['at once', 'at its last probe'] as const) {
@@ -632,7 +671,9 @@ describe('a run with several endpoints', () => {
           ['completed', took],
         ]);
         expect(took).toBeLessThan(health.deadlineMs);
-        expect(notices()).toHaveLength(LLM_ENDPOINT_ROLES.length);
+        expect(notices().map((n) => saidBy(n.key))).toEqual([
+          `down ${LLM_ENDPOINT_ROLES.map((_, i) => i + 1).join()}`,
+        ]);
       } finally {
         const stopping = scheduler.stop();
         await vi.advanceTimersByTimeAsync(10_000);
@@ -698,10 +739,10 @@ describe('a run with several endpoints', () => {
     const stop = new AbortController();
     const running = health.handler(context({ signal: stop.signal }));
     setTimeout(() => stop.abort(), 30);
-    expect(await running).toMatchObject({ checked: told.length, notices: told.length });
-    expect(
-      notices().map((n) => /^The (\w+) model .* is down: (.*?)\./.exec(n.text ?? '')?.slice(1)),
-    ).toEqual(told.map((role) => [role, 'it refused the stored key']));
+    expect(await running).toMatchObject({ checked: told.length, notices: 1 });
+    const text = notices()[0]?.text ?? '';
+    expect([...text.matchAll(/the (\w+) model/gi)].map((m) => m[1])).toEqual(told);
+    expect(text).toMatch(/ are down: they refused the stored key\. /);
   });
 
   /** Never answers and ignores its signal: no headers, or a body that never comes. */
@@ -756,8 +797,8 @@ describe('a run with several endpoints', () => {
           expect(
             notices()
               .slice(before)
-              .map((n) => n.key.split(':')[1]),
-          ).toEqual(['2']);
+              .map((n) => saidBy(n.key)),
+          ).toEqual(['down 2']);
           const probes = db.orm.select().from(schema.run).all();
           expect(probes.map((x) => x.status)).toEqual(request === 'POST' ? ['cancelled'] : []);
         });
@@ -847,5 +888,5 @@ it('an endpoint switched off during its outage and on again: a call that worked 
   const sent = posts();
   await slot();
   expect(posts() - sent).toBe(1);
-  expect(notices().map((n) => n.key.split(':').at(-1))).toEqual(['down']);
+  expect(notices().map((n) => saidBy(n.key))).toEqual([`down ${endpoint.id}`]);
 });
