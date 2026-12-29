@@ -22,6 +22,7 @@
 //   cooldown applies to it and after it any price counts as moved.
 import type {
   Availability,
+  Condition,
   Id,
   ListingCurrency,
   MinorUnitCurrency,
@@ -56,6 +57,11 @@ export interface AlertObservedRead {
   readonly availability: Availability;
   readonly readPath: ReadMethod;
   readonly rung: Rung;
+  /**
+   * What the page stated of the goods' condition at this read; absent, null or `unknown` when it
+   * stated none. No rule here looks at it: own-condition.ts does.
+   */
+  readonly statedCondition?: Condition | null;
 }
 
 /** A read that failed: it wrote no observation (S§4.1, S§2.10). */

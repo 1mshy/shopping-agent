@@ -556,6 +556,7 @@ describe('the view’s five checks of a listing are the sweep’s own', () => {
     // These judge one read or the alert before it, and end by themselves: the view tells none.
     ...{ outlier_unconfirmed: [], outlier_not_judged: [], no_read_in_window: [] },
     ...{ awaiting_delivery: [], undelivered_recently: [], unanswered: [] },
+    never_dearer_in_condition: [],
   };
   const tier = (trustTier: 'caution' | 'blocked') => () => {
     tmp.db.orm.update(schema.store).set({ trustTier }).run();
@@ -567,7 +568,8 @@ describe('the view’s five checks of a listing are the sweep’s own', () => {
 
   /**
    * A listing a lookup found, read at 100.00 three times and then out of stock. Something becomes so
-   * of it, and two reads at 10.00 in stock are judged by the sweep's rules as they are.
+   * of it, and two reads at 10.00 in stock are judged by the sweep's rules as they are. The goods
+   * are in one condition throughout: a drop is told only of those (P2-C4-f1).
    */
   async function judgedAfter(
     becomes: (watch: number, id: number) => unknown,
@@ -577,7 +579,7 @@ describe('the view’s five checks of a listing are the sweep’s own', () => {
     const { watch, id } = await make(NAME);
     await save(watch, { restock: true, dropBasisPoints: 500 });
     for (const availability of ['in', 'in', 'in', 'out'] as const) {
-      await read(here(), id, { availability });
+      await read(here(), id, { availability, condition: seen.statedCondition ?? 'new' });
     }
     await becomes(watch, id);
     const { id: _id, ...last } = observationsOf(tmp.db, id).at(-1) as { id: number };

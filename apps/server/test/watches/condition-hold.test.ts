@@ -331,6 +331,21 @@ describe('a page that states used, and no grade', () => {
     });
   });
 
+  it('so it is from the read on that says so, where the page had said new', async () => {
+    const w = await watching(NAME, { ...RESTOCK, targetPrice: cad(9_000) }, NAME);
+    await read(w.id, { condition: 'new' });
+    expect((await w.view()).alerts).toEqual({ can: true });
+    await read(w.id, { condition: 'new', availability: 'out' });
+    const back = await read(w.id, DROP);
+    expect(back?.price).toMatchObject(HELD);
+    expect(back?.restock).toMatchObject({ fired: false });
+    expect(kinds()).toEqual([]);
+    expect(await w.view()).toMatchObject({
+      condition: 'used',
+      alerts: { can: false, reason: 'condition', says: 'used' },
+    });
+  });
+
   it.each([
     ['a pasted address', PAGE],
     ['a name that asks for used', `used ${NAME}`],

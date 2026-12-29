@@ -55,14 +55,18 @@
 //   reads                    the listing's observations over HISTORY_WINDOW_MS (at most
 //                            HISTORY_MAX_READS), oldest first, ending at the evaluated one:
 //                            observationId = id, price = effective, sticker when it differs,
-//                            actionCouponOff = coupon, availability, readPath = read_path, rung.
+//                            actionCouponOff = coupon, availability, readPath = read_path, rung,
+//                            statedCondition = stated_condition.
 //                            Plus one failed read right before the evaluated observation when the
 //                            attempt before this read failed: listing_check.last_error was set, at
 //                            listing_check.last_read_at, in the state before this read was applied
 //                            (check.ts writes listing_check only after evaluation, so the marker is
 //                            still there when a crashed evaluation is resumed).
 //   lastAcceptedPriceAlert   notify `lastAcceptedAlert(kind price_drop)`: price and acceptedAt.
-//   Then: the outlier rule (assessOutlier over the confirmed listings of the same currency and
+//   Then: a drop alone (no target reached), from no price the owner confirmed, is told only where the
+//   listing was dearer at an earlier of these reads in the condition it has now
+//   (wasDearerInItsCondition; what was stated before them comes from the look-up of the reference).
+//   And the outlier rule (assessOutlier over the confirmed listings of the same currency and
 //   condition, their latest priced observations, market = the user's country): an outlier needs the
 //   read before it to be an observation that confirmOutlierRead confirms (within 1%, same path and
 //   rung). And an alert already on its way holds a repeat: while the watch's newest price event is
@@ -93,9 +97,11 @@ import {
   type ReferenceLatestRead,
   type ReferenceListing,
   type RestockListing,
+  wasDearerInItsCondition,
 } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
+  type Condition,
   type MinorUnitCurrency,
   MinorUnitCurrency as MinorUnitCurrencySchema,
   type Money,
@@ -126,6 +132,7 @@ import {
   newestStatedCondition,
   type ObservationRow,
   observationById,
+  type ReadPoint,
   stockTransitionBefore,
   trackedMembers,
   type WatchRow,
@@ -161,6 +168,7 @@ export type HeldReason =
   | 'store_blocked'
   | 'condition_not_asked'
   | 'no_read_in_window'
+  | 'never_dearer_in_condition'
   | 'outlier_unconfirmed'
   | 'outlier_not_judged'
   | 'awaiting_delivery'
@@ -202,6 +210,24 @@ export function evaluateObservation(
     results.push(immediate(ctx.db, () => evaluateWatch(ctx, watchId, target)));
   }
   return results;
+}
+
+/**
+ * What a listing's page stated last, up to and including one of its reads. Asked once for each read
+ * within one evaluation: the reference and the drop rule look at the same window, and where nothing
+ * in it states a condition the answer can be 20,000 reads away.
+ */
+type StatedAsOf = (listingId: number, read: ReadPoint) => Condition | null;
+
+function statedAsOf(db: Database): StatedAsOf {
+  const known = new Map<number, Condition | null>();
+  return (listingId, read) => {
+    const held = known.get(read.id);
+    if (held !== undefined) return held;
+    const stated = newestStatedCondition(db, listingId, read);
+    known.set(read.id, stated);
+    return stated;
+  };
 }
 
 const isMinorUnit = (c: string): c is MinorUnitCurrency =>
@@ -260,7 +286,16 @@ function evaluateWatch(
   if (self.identity.markedWrong) flags.push('marked_wrong');
 
   // 1. Currency and reference.
-  const { watch, reference } = recomputeReference(ctx, watch0, members, evaluated, self, sinceIso);
+  const stated = statedAsOf(db);
+  const { watch, reference } = recomputeReference(
+    ctx,
+    watch0,
+    members,
+    evaluated,
+    self,
+    sinceIso,
+    stated,
+  );
 
   // 2. The price rules, for the listing just read.
   const rules = readWatchRules(watch.rules);
@@ -274,6 +309,7 @@ function evaluateWatch(
     target,
     nowIso,
     sinceIso,
+    stated,
   );
 
   // 3. The restock rule, over the watch's listings.
@@ -336,7 +372,8 @@ export function refreshReference(
     }),
   );
   const members = judged(ctx, watch0, tracked);
-  return recomputeReference(ctx, watch0, members, null, null, iso(nowMs - HISTORY_WINDOW_MS))
+  const sinceIso = iso(nowMs - HISTORY_WINDOW_MS);
+  return recomputeReference(ctx, watch0, members, null, null, sinceIso, statedAsOf(ctx.db))
     .reference;
 }
 
@@ -347,6 +384,7 @@ function recomputeReference(
   evaluated: ObservationRow | null,
   self: Judged | null,
   sinceIso: string,
+  stated: StatedAsOf,
 ): { watch: WatchRow; reference: WatchEvaluation['reference'] } {
   const { db } = ctx;
   const currency = watch0.currency;
@@ -366,7 +404,7 @@ function recomputeReference(
       condition: m.listing.condition,
       relation: m.identity.relation,
       identityVerified: m.mayAlert,
-      latest: recentPrice(db, m, sinceIso),
+      latest: recentPrice(db, m, sinceIso, stated),
     }));
   const decision = chooseReferencePrice({
     watch: {
@@ -423,7 +461,12 @@ function recentMedian(prices: readonly number[]): number | null {
 }
 
 /** The listing's recent price for the reference (see the mapping in the header). */
-function recentPrice(db: Database, m: Member, sinceIso: string): ReferenceLatestRead | null {
+function recentPrice(
+  db: Database,
+  m: Member,
+  sinceIso: string,
+  stated: StatedAsOf,
+): ReferenceLatestRead | null {
   const currency = m.listing.currency;
   const latest = currency === 'unknown' ? undefined : latestPricedIn(db, m.listing.id, currency);
   if (latest === undefined) {
@@ -452,7 +495,7 @@ function recentPrice(db: Database, m: Member, sinceIso: string): ReferenceLatest
     upTo: null,
     limit: HISTORY_MAX_READS,
   });
-  const own = notReadAsUsed(db, m.listing.id, window);
+  const own = notReadAsUsed(m.listing.id, window, stated);
   const price = recentMedian(
     own.flatMap((o) =>
       o.currency === currency && o.effective !== null && o.effective > 0 && o.availability === 'in'
@@ -477,13 +520,13 @@ function recentPrice(db: Database, m: Member, sinceIso: string): ReferenceLatest
  * after it.
  */
 function notReadAsUsed(
-  db: Database,
   listingId: number,
   window: readonly ObservationRow[],
+  stated: StatedAsOf,
 ): readonly ObservationRow[] {
   const [first] = window;
   if (first === undefined) return window;
-  let said = newestStatedCondition(db, listingId, first);
+  let said = stated(listingId, first);
   return window.filter((o) => {
     if (o.statedCondition !== null && o.statedCondition !== 'unknown') said = o.statedCondition;
     return said !== 'used';
@@ -504,6 +547,7 @@ function observedRead(o: ObservationRow): AlertObservedRead {
     availability: o.availability,
     readPath: o.readPath,
     rung: o.rung,
+    statedCondition: o.statedCondition,
   };
 }
 
@@ -550,9 +594,9 @@ function readsOf(
 
 /**
  * The default baseline uses the recent history of the listing under evaluation (S§5.8). The
- * listing's condition plays no part: it is compared with its own past, so an unknown condition
+ * listing's condition plays no part here: it is compared with its own past, so an unknown condition
  * (kept out of the cross-store reference and new-item alerts) still drop-alerts (owner,
- * 2026-11-29).
+ * 2026-11-29). Whether the fall is one of the goods it has now is asked after (`fellInItsCondition`).
  */
 function dropBaseline(
   watch: WatchRow,
@@ -579,6 +623,24 @@ function dropBaseline(
   return amountMinor === null ? null : { amountMinor, currency };
 }
 
+/**
+ * Whether a drop the rule found is a fall of the goods the listing has now: used ones at 300 and then
+ * new ones at 200 are none (P2-C4-f1). A price the owner confirmed is the owner's own and was read
+ * of no goods, so a drop from it needs no dearer read.
+ */
+function fellInItsCondition(
+  watch: WatchRow,
+  listingId: number,
+  reads: readonly AlertListingRead[],
+  stated: StatedAsOf,
+): boolean {
+  if (watch.referenceKind === 'user_confirmed' && watch.referencePrice !== null) return true;
+  const oldest = reads.find((r) => r.kind === 'observation');
+  if (oldest === undefined) return false;
+  const point = { id: oldest.observationId, observedAt: oldest.observedAt };
+  return wasDearerInItsCondition({ reads, statedBefore: stated(listingId, point) });
+}
+
 function evaluatePrice(
   ctx: EvaluationContext,
   watch: WatchRow,
@@ -589,6 +651,7 @@ function evaluatePrice(
   target: ObservationToEvaluate,
   nowIso: string,
   sinceIso: string,
+  stated: StatedAsOf,
 ): RuleResult {
   const held = (silence: HeldReason | string): RuleResult => ({
     fired: false,
@@ -643,6 +706,10 @@ function evaluatePrice(
         : null,
   });
   if (!decision.fire) return held(decision.silence);
+  const dropAlone = !decision.rules.includes('target_reached');
+  if (dropAlone && !fellInItsCondition(watch, self.listing.id, reads, stated)) {
+    return held('never_dearer_in_condition');
+  }
 
   // The outlier rule (S§5.5): an outlier needs a second read within 1% before it can alert.
   const outlier = outlierCheck(db, members, self, evaluated, reads, ctx.market.country);
