@@ -135,6 +135,17 @@ describe('chooseReferencePrice', () => {
     });
   });
 
+  it('one that a page states used, with no grade, never counts, alone or beside others', () => {
+    const used = listing(1, 5000, 'CAD', { condition: 'used' });
+    const none = { action: 'none', why: 'no_eligible_listing' };
+    expect(chooseReferencePrice(forWatch([used]))).toEqual(none);
+    const refurb = listing(2, 9000, 'CAD', { condition: 'refurbished' });
+    expect(chooseReferencePrice(forWatch([used, refurb]))).toMatchObject({
+      price: money(9000),
+      fromListings: [2],
+    });
+  });
+
   it('a listing with no product, an unverified one and a failed one are left out', () => {
     const decided = chooseReferencePrice(
       forWatch([

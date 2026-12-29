@@ -178,6 +178,7 @@ export const t = {
     new: 'New',
     open_box: 'Open box',
     refurbished: 'Refurbished',
+    used: 'Used',
     used_like_new: 'Used, like new',
     used_good: 'Used, good',
     used_fair: 'Used, fair',

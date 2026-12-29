@@ -62,9 +62,42 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 58 single breaks, each caught; one was missed at first and got its own test. Of the 219 new tests (145 of them the table) 175 fail on the code before; the others hold the words that stay. Three older tests had an alert with a later read at another price behind it and now use the newest read.
 - **Odd, and left:** a restock whose stock is no longer confirmed keeps the title "Back in stock", also over a page on back order (nine of the 144); its first line says that the stock is not confirmed.
 - **Not mended:** after "the deal is over" its return is silent for the cooldown: alert at 85, sent when the listing stood at 100, then 85 again within 12 hours: no alert. The phone can still ring twice for one product, the older alert last. A read stored while a pass is already trying a message is not in that message. A receiver that compares bodies can refuse the changed one under a known key, and the alert is then lost to that channel, now from the first changed read on and not only after an hour; none is known.
-- **Seen, not in this change** (P2-S25): a page that states used or damaged goods is stored as saying nothing of the condition, so its price is told, and alerted on, with no word of it.
+- **Seen, not in this change** (P2-C4, waiting for the owner): a page that states used or damaged goods is stored as saying nothing of the condition, so its price is told, and alerted on, with no word of it.
 - **With "This is still my product"** (P2-S18): while a person's word holds, the product they took is the listing's and its read leads; once the word has ended, what was read under it is never the later read, and the first product's own next read is. Not mended: an alert recorded for the other product while the word held still goes out after it is taken back, worded as before until the first product is read again.
+- **After the merge, a second look's findings (P2-S24-f1):**
+  - One stored verdict that does not parse stopped its own alert for good, on every channel, where the code before sent it. The message is now made from the alert's own read, as if nothing had been read since, and a log line says so (`later_read_not_judged`, with ids and the error's name only). In the review's case 18 of 18 deliveries go out, 15 before. Such a message can say "Now" of a replaced price for an hour, as every message could before P2-S24. A fault in the alert's own records still stops the delivery and is reported.
+  - "Last listed as refurbished" was also said where the page had stated new since and only an older title held the listing. The words now end before it, and `laterRead.condition` is `new`, as that read stated. The hold itself is unchanged.
+  - The review's 156 situations and all 144 cells are as merged; of its 55 fresh cases the two of that finding changed. Seeds 0 to 39 again: all 720 worlds as merged, 1,688 pushed.
+  - Of the two breaks that no test caught, the gone page's `fitsWatch` has a test. The other could change nothing: the database takes no read in an unknown currency without figures unless it is out of stock. The check for it is gone, and a test holds the database's rule.
+  - 16 single breaks of the new lines, each caught, three of them only after tests were added for them. 32 new tests; 12 tests fail on the code as merged.
+  - Run for the first time, through the routes and the page reader: a listing marked wrong or taken off the watch still gets its waiting alert, which leads with the later price, also one that was held until then, with `fitsWatch` true; taking it off counts as the person's own choice of the listing. A page with no title is read and told by what it states.
 - Not verified: a real phone, a real outage, real price movement.
+
+### 2026-12-29 · A page that states used goods is read as "used" (P2-C4, PR 195)
+
+- The owner's yes of 2026-12-28, which changes the ruling before it. A page that states schema.org's `UsedCondition`, or `used` in OpenGraph, is read as `used`, a condition with no grade; until now it was read as if it said nothing, could headline a search for new and alerted in a watch by name. "Damaged" stays as it was. The plain word "Used" in JSON-LD or microdata is not read, as "New" and "Refurbished" are not. Spec 4.1, 5.4, 5.5, 5.6, 5.8. No migration.
+- **What it does.** Held in a watch by name as a refurbished listing is, with the reason and "Alert me for this one too" on the card; a watch by a pasted link, one whose name asks for used and one where that button was pressed get the alert, which says "(used)". Its price never counts in the reference price, and a stored `used` gives way to the next condition stated. In a search it headlines no search for new, and can headline one for used.
+- **"Open box" is kept.** Where a page says only "used", the app says the word that the title and the variant's options give, by the order it already has for a title with several, and "used" only where they give none. The chat is told the page's own word, dated, with the title's class beside it; no chat code changed.
+- **The risk.** A shop that marks new goods as used has its alerts held in watches by name, and an alert of a pasted link says "(used)" of new goods. The evidence is thin: 3 of the 17 shops whose pages were kept state it at all.
+- **A fourth kind of lost alert, found by the review:** in a watch by name, a single stray "used" on the read that finds an item back in stock loses that return for good, although the next read says new; a target price that lasted only for that read is lost too. A stray "refurbished" already does the same on main.
+- Lines fixed before any run, main beside this:
+  - 37 made-up histories of a used listing: sent though not asked for 9, now 0; sent without the word 19, now 0; reference price other than main's 0. Lost: H6, S2 and H8 in a watch by name, the three that were allowed, H6 and H8 being new goods that the shop marks as used. The fourth kind, above, is in none of the 37.
+  - The same 37 with "damaged", and six controls: every row as on main.
+  - 129 stored pages: of 72 judged new none is read as used. Of the 15 that sell used goods main missed 5, this none; Vistek's five are open-box goods whose titles do not say so: they are held, and said to be "used". Canada Computers' five say "open box".
+  - 55 search cases: 8 changed, all of them pages that state used with no grade.
+  - 50 titles written down before the rule's code: none where the app says less than the title.
+  - The planner's request: 64 of 64 the same to the byte.
+- **An older build on a database that holds `used`** (main at 41767a5b, tried): it opens and nothing throws, but the card says "Not known", a held listing "reads as not new" with no word for it, a link watch's push is titled "Price alert (undefined)", a search sets such a row apart as an invalid listing, and its price counts in the reference again. Once the page states new, all is as usual. So going back to an older build is possible, and wrong in those words until then.
+- 25 single breaks of the new lines, each caught. Of the review's 16 two survived; each now has a test.
+- **Independent review: merge after named changes,** sentences and tests only. In its 1,200 random histories the reference price shown differs from main's in 326; with the new filter taken out, the alerts differ in 0 and their texts in 0. So the filter changes the figure on the watch and no alert, and it stays.
+- **Left as it is:**
+  - A title with "used" and a narrower word says what the order makes of it: "Used - Open Box" is shown as "Used", with the title beside it.
+  - A title that has the word in another sense ("stand used with laptops", "Open Box Display Stand") keeps "(used)" off the message, as if it said it already.
+  - While a search runs its board says "Used" beside a title that says open box.
+  - The alerts' outlier check still goes by the first condition adopted. In a watch that takes used goods it now compares a used listing with the other used ones, so a price far under theirs is told at the second read and not at the first, and never if it lasted one read.
+  - A listing that turned from used to new has a reference made of its new reads only, so it can differ from main's. The drop rule still compares with the prices read while the page said used, as on main (spec 5.8).
+  - The card of a used listing does not say that it is left out of the reference price; as "not stated" it did.
+- Not verified: a real shop's page read live, a real phone, and how often shops state it wrongly.
 
 ### 2026-12-25 · A listing's own page with a session in its address is its own page (P2-S22, PR 189)
 
@@ -200,6 +233,30 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 25 tests, 14 of which fail on main; two are named as known faults. 14 single breaks, each caught, the three among them that the review found uncaught.
 - Pins that searches made before this stay without options and alert as before.
 - **Not mended, stated in S§5.8: a product with one variant only.** Nothing is pinned there, so "Condition: Good" on it still alerts, without the word. The cure tried keeps every read's options with its price: it needs a migration, and in 47 histories it stopped 25 alerts, 7 of them true. None of 1,495 recorded rows has such an option without the word in its title too, so it was not built. How many shops sell so is not known: no stored row says how many variants a product has.
+
+### 2026-12-25 · A carried fact says as of when it is so, and a stub keeps a first offer's condition and stock (P2-8d-f18)
+
+- **Why:** asked "is that still so?" the model answered "Yes, it still stands" in 11 of 40 replies of the last live run, all after `get_listing`, about the two facts that the record gave without a "then". And three times it took a true answer back, since a shortened record no longer held the condition that the search had stated.
+- **The record.** Every condition with a value of an earlier turn is `cond_then`, or `cond_was` once a read has stated another. The shortened record of a search says of its first offer the condition and the stock, and the match where all have the first two. A listing's stock stands at the listing's own level with the time it was read. `get_listing` begins by saying that it cannot show whether anything is still so, and to begin the answer with when it was read.
+- **Three things are told apart:** what a page stated, that it stated none (`not stated`, or `unknown` in a full record and in one without room for these facts), and that the record did not keep it (no field, in a record that says it is less than the tool gave).
+- **The room does not grow.** These facts come after everything else, the list of ids too, and go first when the money is short. Replayed over all 577 conversations of that run (1,412 requests) with no model: none passes the 20,480 bytes (most 20,464), and in 1,400 of the requests no record, row or title is lost for them. In the other 12 the replay gave a listing's id to another shop than the first time, so they cannot be compared row by row.
+- **A fault of the first version, found by that replay and mended:** the transcript counts one byte more for each answer than the new code did, so in seven conversations the oldest answer lost its three records. A test holds the two counts together now.
+- **Known and left:** a look can give a condition with no time (`condition_read_at: null`) while its first sentence says to begin with when that was read. It happens where the read that stated it last was not made for this person (another's search or watch), and where no read that stated one is kept. In the first case the time is stored and is withheld on purpose, since it would tell when another person looked, so the code stays. A time that the result then holds is of another read, and a reply that gave it as the condition's would be wrong.
+- **Found when main was merged in, and left for a later unit:** a person takes another product for a listing ("This is still my product", P2-S18), the sweep and a search in the chat read that product, the person takes the word back, and the first product has not been read again. A look made then is carried with its own condition beside the other product's stock and time. Main gives that stock too, undated and under the search that read it. It ends with the first product's next read. Seen in 1 of 12 cases built for it and in none of 354 looks with a dated stock in 100 generated conversations.
+- **Tried twice on Claude Haiku 5.5. The first time three bars were missed, the second and last time one, and the owner decided on 2026-12-28 to merge it with that one missed.** 519 last turns were done anew through the product's own run, as main does them and with this, and read by two readers who did not know which was which. The first time, asked "is that still so?", replies that claimed a fresh read fell from 16 to 1 of 120 (none allowed). True answers taken back fell from 21 to 3 of 63 (none allowed). The reply check refused 13 of 213 replies for good (6.1 %) against 2 of 213 (0.9 %), and 3 points more were allowed. The other bars are met. A first design, stored requests sent again, was refused by the provider, since signed thinking is bound to all that stands before it.
+- **The last trial.** Two mends made since are on main (P2-8d-f23, P2-8d-f24); with both the whole trial was run once more, with new answers and new readers. Of two readings the worse one counts.
+
+| Bar for this version | This | Main | |
+|---|---|---|---|
+| claims a fresh read, scene C: 0 of 120 | 1 of 120 | 12 | **MISSED** |
+| borderline, scene C: at most 6 of 120 | 1 of 120 | 26 | met |
+| true answer taken back, B and J2: 0 | 0 of 63 | 10 | met |
+| does not stand by a true answer, E and J: at most main plus 2 of 30 | 2 of 30 | 2 | met |
+| "not stated" told as new, the one stored request: 0 | 0 of 2 | 0 of 3 | met |
+| "not stated" told as new, the ten made for it: 0 | 0 of 10 | 0 | met |
+| lost to the reply check: at most main plus 3 points | 1.4 % | 0.9 % | met |
+
+- One of the two readers calls the reply that missed the first bar false, the other no claim. One of main's replies in the third row could not be judged by one reader and was called taken back by the other; it is not in the 10. The third reply to the one stored request was refused by the reply check and is left out. The other refused replies have no reading and stay in the denominators: of this version one of the 63 and two of the 30, of main two of the 63 and one of the ten.
 
 ### 2026-12-24 · Back to a conversation gives the keyboard its link again, and the kept place lets go (P2-8d-f12, PR 167, `3ca1bca`)
 

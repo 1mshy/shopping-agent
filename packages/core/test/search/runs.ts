@@ -15,6 +15,12 @@ import type {
 } from '../../src/index.ts';
 import { generator, INTENT, pick } from './fixtures.ts';
 
+/**
+ * Every condition but `used`, which the frozen copies of main do not know: the runs they are compared
+ * on stay the ones they were. rank.used.test.ts has the runs with it.
+ */
+const KNOWN_TO_MAIN = CONDITIONS.filter((c) => c !== 'used');
+
 export function randomRun(seed: number): {
   intent: RankIntent;
   listings: RankListing[];
@@ -40,7 +46,7 @@ export function randomRun(seed: number): {
       storeId: 1 + rand(6),
       host: pick(rand, ['a.example.ca', 'b.example.ca', 'c.example.com']),
       channel: rand(6) === 0 ? 'marketplace' : 'retail',
-      condition: pick(rand, ['new', 'new', 'new', ...CONDITIONS]),
+      condition: pick(rand, ['new', 'new', 'new', ...KNOWN_TO_MAIN]),
       trustTier: pick(rand, ['known', 'known', ...TRUST_TIERS]),
       verdict:
         rand(8) === 0
