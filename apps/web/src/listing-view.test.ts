@@ -1,6 +1,11 @@
 // The listing card's view model (S§5.12 Watches), on the states the UI check of 2026-12-01 rendered
 // (lab/out/ui-check-20261201/notes.md).
-import type { HistoryPoint, WatchListingView } from '@agentic-dasher/shared';
+import {
+  type HistoryPoint,
+  READ_FAILURE_CAUSES,
+  type ReadFailureCause,
+  type WatchListingView,
+} from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   ageText,
@@ -16,11 +21,15 @@ import {
   lowestShown,
   otherCurrencyText,
   priceShown,
+  productOffer,
+  refusedText,
   showsCondition,
   sortListings,
+  takenText,
   trustPoints,
   verdictRefusalText,
 } from './listing-view.ts';
+import { t } from './strings.ts';
 
 const time = (iso: string) => `[${iso.slice(0, 10)}]`;
 const NOW = Date.parse('2026-12-01T22:45:00.000Z');
@@ -57,6 +66,7 @@ const base: WatchListingView = {
   gone: null,
   goneRun: null,
   blocked: false,
+  product: null,
 };
 
 describe('a CAD listing whose newest read was in USD (H1)', () => {
@@ -97,6 +107,152 @@ describe('a CAD listing whose newest read was in USD (H1)', () => {
       kind: 'current',
       note: 'current, read [2026-11-30]',
     });
+  });
+});
+
+describe('a read that something else than the product answered (P2-S14)', () => {
+  const NEW = ['other_id_here', 'other_id_elsewhere', 'not_a_product_page'] as const;
+  const said = (lastError: string | null, over: Partial<WatchListingView> = {}) =>
+    refusedText(
+      { ...base, ...over, lastError: lastError as ReadFailureCause | null },
+      { status: 'active' },
+    );
+
+  it('says what was found, that no alert comes of it, and where the person can look', () => {
+    for (const cause of NEW) {
+      expect(said(cause), cause).toContain(
+        'No alert comes from this listing while this lasts. Open the link',
+      );
+    }
+    // The app cannot tell another product from the person's own made again, and says so.
+    for (const cause of ['other_id_here', 'other_id_elsewhere'] as const) {
+      expect(said(cause), cause).toMatch(
+        /Either .+ or .+ made this one again.*: this app cannot tell which\./,
+      );
+    }
+    expect(said('other_id_here')).toContain('or it answers with another version of it');
+    expect(said('not_a_product_page')).toContain('looks like the store’s home page or a list');
+  });
+
+  it('advises only what was tried and helps: the address of the page that opens, where there is one', () => {
+    expect(said('other_id_elsewhere')).toContain(
+      'press “Follow” on that address if it is suggested on this page, or paste it on the Watches page',
+    );
+    expect(said('not_a_product_page')).toContain(
+      'paste the address of that page on the Watches page',
+    );
+    expect(said('other_id_here')).not.toMatch(/paste/i);
+    expect(said('other_id_here')).not.toMatch(/button/i);
+    for (const cause of NEW)
+      expect(said(cause), cause).not.toMatch(/archive|same link|stop following|_pos/i);
+  });
+
+  it('says nothing for any other failure, a good read, or a code it does not know', () => {
+    const others = READ_FAILURE_CAUSES.filter((c) => !(NEW as readonly string[]).includes(c));
+    expect(others).toHaveLength(11);
+    for (const cause of [...others, null, 'brand_new_code', 'toString']) {
+      expect(said(cause), String(cause)).toBeNull();
+    }
+  });
+
+  it('says nothing of a listing not followed, or on a watch that is paused or archived', () => {
+    for (const role of ['candidate', 'excluded'] as const) {
+      expect(said('other_id_here', { role })).toBeNull();
+    }
+    for (const status of ['paused', 'archived'] as const) {
+      expect(refusedText({ ...base, lastError: 'other_id_here' }, { status })).toBeNull();
+    }
+  });
+});
+
+describe('"This is still my product" (P2-S18)', () => {
+  const active = { status: 'active' } as const;
+  const refused = { now: '900', refused: '700', taken: null };
+  const offered = (over: Partial<WatchListingView> = {}, watch: { status: string } = active) =>
+    productOffer(
+      { ...base, lastError: 'other_id_here', product: refused, ...over },
+      watch as typeof active,
+    );
+
+  it('is offered with the number the last read was refused for, in words for each of the two cases', () => {
+    const here = offered();
+    const elsewhere = offered({ lastError: 'other_id_elsewhere' });
+    expect([here?.to, elsewhere?.to]).toEqual(['700', '700']);
+    for (const hint of [here?.hint, elsewhere?.hint]) {
+      expect(hint).toMatch(/^If it is your product/);
+      expect(hint).toContain('for every watch that follows this listing');
+      expect(hint).toContain('you can take it back here');
+    }
+    // At another address, following that one comes first (`refusedText`).
+    expect(elsewhere?.hint).toContain('keep this listing with its price history');
+  });
+
+  it('is not offered for a page of no product, any other failure, a good read, or no number', () => {
+    for (const cause of READ_FAILURE_CAUSES) {
+      const its = cause === 'other_id_here' || cause === 'other_id_elsewhere';
+      expect(offered({ lastError: cause }) !== null, cause).toBe(its);
+    }
+    expect(offered({ lastError: null })).toBeNull();
+    expect(offered({ lastError: 'toString' as ReadFailureCause })).toBeNull();
+    expect(offered({ product: null })).toBeNull();
+    expect(offered({ product: { ...refused, refused: null } })).toBeNull();
+  });
+
+  it('is not offered on a watch that is paused or archived, nor for a listing not followed', () => {
+    for (const status of ['paused', 'archived']) expect(offered({}, { status })).toBeNull();
+    for (const role of ['candidate', 'excluded'] as const) expect(offered({ role })).toBeNull();
+  });
+
+  const taken = {
+    now: '700',
+    refused: null,
+    taken: { at: '2026-12-01T10:00:00.000Z', before: '900' },
+  };
+  const kept = (over: Partial<WatchListingView> = {}, watch: { status: string } = active) =>
+    takenText({ ...base, product: taken, ...over }, watch as typeof active, time);
+
+  it('stands on the card with its date once given, and how to take it back', () => {
+    expect(kept()).toEqual({
+      text: `Since [2026-12-01] the app takes another product number at this link as this product, because you said that it is still your product. This holds for every watch that follows this listing. ${t.product.takeBackHint}`,
+      back: '900',
+    });
+    expect(kept({ product: refused })).toBeNull();
+    expect(kept({ product: null })).toBeNull();
+  });
+
+  it('stands without a way back where nothing would be read', () => {
+    for (const given of [
+      kept({}, { status: 'paused' }),
+      kept({}, { status: 'archived' }),
+      kept({ role: 'excluded' }),
+    ]) {
+      expect(given?.back).toBeNull();
+      expect(given?.text).toContain('Since [2026-12-01] the app');
+      expect(given?.text).not.toContain('press');
+    }
+  });
+
+  it('says what helps where the version followed shows no price: its own link', () => {
+    const variant = { label: 'S', chosenBy: 'default', choices: [], seenAt: null } as const;
+    const said = (over: Partial<WatchListingView>) => kept(over)?.text ?? '';
+    expect(said({ variant, lastError: 'no_price' })).toContain(t.product.versions);
+    expect(said({ variant, lastError: null })).not.toContain(t.product.versions);
+    expect(said({ variant, lastError: 'wall' })).not.toContain(t.product.versions);
+    expect(said({ variant: null, lastError: 'no_price' })).not.toContain(t.product.versions);
+  });
+
+  it('never says in the app’s own name whether it is the same product, and promises no alert', () => {
+    const { offer, taken: said, ...rest } = t.product;
+    const words = [...Object.values(offer), said('today'), ...Object.values(rest)];
+    expect(words).toHaveLength(10);
+    for (const text of words) {
+      expect(text).not.toMatch(/\b(is|it is) (the same|another) product/i);
+      expect(text).not.toMatch(/you will (get|be alerted)|alerts? (will|start)/i);
+    }
+    expect(t.product.took).toContain('Whether an alert comes depends on the prices');
+    // A button's name says what it does without the words around it.
+    expect(t.product.take).toBe('This is still my product: use its prices');
+    expect(t.product.takeBack).toBe('This is not my product after all: stop using its prices');
   });
 });
 

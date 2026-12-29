@@ -15,6 +15,7 @@ import {
   type ListingRow,
   newestStatedCondition,
   newestStatedTitle,
+  type ObservationRow,
   pinOf,
   type ReadPoint,
   type WatchListingRow,
@@ -53,7 +54,11 @@ export function statedConditionAsOf(
 export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | null): NotNew | null {
   const page = PAGE_SAYS[statedConditionAsOf(db, listing, upTo)];
   if (page !== null) return page;
-  const titles = [readTitleOf(listing), newestStatedTitle(db, listing.id, upTo)];
+  return wordsOf(listing, [readTitleOf(listing), newestStatedTitle(db, listing.id, upTo)]);
+}
+
+/** What the words of these titles and of the listing's variant say, when that is not new. */
+function wordsOf(listing: ListingRow, titles: readonly (string | null)[]): NotNew | null {
   const pin = pinOf(listing);
   // A pin whose options did not fit its schema still has the store's name for the variant.
   const options =
@@ -62,6 +67,23 @@ export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | nu
     titles.filter((title) => title !== null),
     options,
   );
+}
+
+/**
+ * What one read said of the condition itself: its page's, else the words of the title it gave and of
+ * the variant. Null where it said nothing: an older read's condition is never put on it. A page that
+ * states new says so only where nothing else says that the listing is not (`notNewOf`).
+ */
+export function conditionSaidBy(
+  db: Database,
+  listing: ListingRow,
+  read: ObservationRow,
+): NotNew | 'new' | null {
+  const stated = read.statedCondition ?? 'unknown';
+  const title = read.statedTitleId === null ? null : newestStatedTitle(db, listing.id, read);
+  const says = PAGE_SAYS[stated] ?? wordsOf(listing, [title]);
+  if (says !== null || stated !== 'new') return says;
+  return notNewOf(db, listing, read) === null ? 'new' : null;
 }
 
 /**

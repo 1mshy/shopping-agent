@@ -488,4 +488,26 @@ describe('a crash between the observation insert and the evaluation', () => {
     expect(next?.resumed[0]?.price).toMatchObject({ fired: true, created: true });
     expect(logs.some((l) => l.event === 'resumed_evaluation')).toBe(true);
   });
+
+  it('passes over the observation it left when the app was off for longer than the 30 days', async () => {
+    const { listingId, watchId, url } = setup({ restock: true });
+    await reads(listingId, url, BASE, BASE, BASE, BASE, LOW);
+    clock.advance(30 * MIN);
+    script.push(url, LOW);
+    const afterObservationWritten = () => {
+      throw new Error('process died');
+    };
+    await expect(
+      checkListing({ ...deps(), hooks: { afterObservationWritten } }, listingId, { force: true }),
+    ).rejects.toThrow('process died');
+    clock.advance(31 * 24 * 60 * MIN);
+    const [next, after] = await reads(listingId, url, BASE, BASE);
+    expect(next?.resumed[0]?.price).toMatchObject({ fired: false, silence: 'no_read_in_window' });
+    expect([next?.outcome.kind, after?.outcome.kind]).toEqual(['read', 'read']);
+    expect(after?.resumed).toEqual([]);
+    expect(logs.filter((l) => l.event === 'no_read_in_window')).toMatchObject([
+      { listingId, watchId, level: 'warn' },
+    ]);
+    expect(eventsOf(tmp.db)).toEqual([]);
+  });
 });

@@ -168,6 +168,8 @@ export const rows = {
     identifiers: null,
     // Migration 0018: the platform's own id of the product, not the variant's above.
     platformProductId: '6712345',
+    // Migration 0019: the last read answered under another product id, and an earlier word taken back.
+    otherProduct: { refused: { id: '6712399', at: T1 }, apart: { from: T0, to: T0 } },
   } satisfies typeof schema.listing.$inferInsert,
   observation: {
     id: 1,

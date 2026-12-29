@@ -3,6 +3,7 @@
 // And a listing's history as it is shown, with the room its chart leaves for the prices.
 import type { WatchDetail, WatchListingView, WatchView } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { t } from '../strings.ts';
 import { HistoryPanel } from './History.tsx';
 import { draw } from './hands.ts';
 import PriceChart from './PriceChart.tsx';
@@ -1100,7 +1101,7 @@ describe('the card of a listing held because it is not new', () => {
       ...{ freshness: 'current', otherCurrencyRead: null, availability: 'in' },
       ...{ availabilityAt: NEXT, lastObservedAt: NEXT, lastReadAt: NEXT, consecutiveErrors: 0 },
       ...{ lastError: null, nextCheckAt: null, variant: null, gone: null, goneRun: null },
-      blocked: false,
+      ...{ blocked: false, product: null },
     }) as WatchListingView;
   const held = { can: false, reason: 'condition', says: 'refurbished' } as const;
 
@@ -1138,6 +1139,91 @@ describe('the card of a listing held because it is not new', () => {
     expect(page.text()).toContain('Widget');
     expect(page.text()).not.toContain('no alert comes from it');
     expect(page.text()).not.toContain('Alert me for this one too');
+  });
+});
+
+describe('"This is still my product" (P2-S18)', () => {
+  const TAKE = 'This is still my product: use its prices';
+  const BACK = 'This is not my product after all: stop using its prices';
+  const card = (product: WatchListingView['product'], lastError: string | null) =>
+    ({
+      ...{
+        listingId: 3,
+        role: 'tracked',
+        addedBy: 'user',
+        url: 'https://shop.example.ca/products/w',
+      },
+      ...{ title: 'Widget', storeHost: 'shop.example.ca', trustTier: 'known', trustReasons: [] },
+      ...{ condition: 'new', conditionUnknown: false, alerts: { can: true }, currency: 'CAD' },
+      price: { effective: cad(9_000), sticker: cad(9_000), observedAt: NEXT, observationId: 1 },
+      ...{ freshness: 'current', otherCurrencyRead: null, availability: 'in' },
+      ...{ availabilityAt: NEXT, lastObservedAt: NEXT, lastReadAt: NEXT, consecutiveErrors: 0 },
+      ...{ lastError, nextCheckAt: null, variant: null, gone: null, goneRun: null },
+      ...{ blocked: false, product },
+    }) as WatchListingView;
+  const REFUSED = card({ now: '900', refused: '700', taken: null }, 'other_id_here');
+  const TAKEN = card({ now: '700', refused: null, taken: { at: NEXT, before: '900' } }, null);
+  const posts = () => asked.filter((a) => a.method === 'POST');
+  const said = (page: Awaited<ReturnType<typeof open>>) =>
+    page
+      .all('div')
+      .filter((e) => e.props.role === 'status' && e.text !== '')
+      .map((e) => e.text);
+  const buttons = (page: Awaited<ReturnType<typeof open>>) => page.all('button').map((b) => b.text);
+  beforeEach(() => {
+    answers['/watches/7/listings/3/product'] = { changed: true, listing: TAKEN };
+  });
+
+  it('sends the two numbers the page shows, says what it did, and puts the focus on the listing', async () => {
+    listings = [REFUSED];
+    const page = await open();
+    expect(buttons(page)).toContain(TAKE);
+    expect(buttons(page)).not.toContain(BACK);
+    listings = [TAKEN];
+    await page.press(TAKE);
+    expect(posts()).toEqual([
+      { method: 'POST', path: '/watches/7/listings/3/product', body: { from: '900', to: '700' } },
+    ]);
+    expect(said(page)).toEqual([t.product.took]);
+    expect(page.focused()).toBe('h3');
+    expect(buttons(page)).not.toContain(TAKE);
+
+    listings = [REFUSED];
+    await page.press(BACK);
+    expect(posts()[1]?.body).toEqual({ from: '700', to: '900' });
+    expect(said(page)).toEqual([t.product.tookBack]);
+  });
+
+  it('says that nothing was changed where the page was old, and shows what is so now', async () => {
+    listings = [REFUSED];
+    const page = await open();
+    answers['/watches/7/listings/3/product'] = { changed: false, listing: REFUSED };
+    listings = [card({ now: '900', refused: null, taken: null }, null)];
+    await page.press(TAKE);
+    expect(said(page)).toEqual([t.product.unchanged]);
+    expect(buttons(page)).not.toContain(TAKE);
+  });
+
+  it('keeps the button, and the focus on it, while it works and when it fails', async () => {
+    listings = [REFUSED];
+    const page = await open();
+    const button = () => page.all('button').find((b) => b.text === TAKE)?.props;
+    expect(button()).toMatchObject({
+      'aria-disabled': false,
+      'aria-describedby': 'product-3-offer',
+    });
+    const letGo = slowly('POST');
+    await page.press(TAKE);
+    expect(button()).toMatchObject({ 'aria-disabled': true });
+    expect(button()?.disabled).toBeUndefined();
+    await page.press(TAKE);
+    expect(posts()).toHaveLength(1);
+    letGo();
+    await page.after(0);
+    vi.stubGlobal('fetch', async () => Response.json({}, { status: 503 }));
+    await page.press(TAKE);
+    expect(page.text()).toContain('HTTP 503');
+    expect(button()).toMatchObject({ 'aria-disabled': false });
   });
 });
 

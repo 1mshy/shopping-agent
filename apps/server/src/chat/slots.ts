@@ -23,6 +23,7 @@
 // under 900"), two of them side by side that read as a third ("Acme 1 299"), a word beside one that is
 // on none of those lists ("900 plus", "900 pounds"), a number in the words of a language other than
 // English, and typed words in another order.
+import type { ChatSegment } from '@agentic-dasher/shared';
 import type { SearchRunView } from '../search/types.ts';
 import {
   bearsNumber,
@@ -48,6 +49,24 @@ export const NO_NAME = '"my search", or what kind of product it was for, with no
  * reply is stored so: a stored `{asked:12}` would be filled with the query itself.
  */
 export const UNNAMED = "something whose name can't be shown here";
+
+/**
+ * A reply as the page shows it, where that page lists every search the conversation had started by then
+ * (`searchIds`), each with what it looked for: these words speak of one of them, and point there.
+ */
+export function pointed(
+  segments: readonly ChatSegment[],
+  searchIds: readonly number[],
+  isBelow: boolean,
+): ChatSegment[] {
+  const pointer =
+    searchIds.length === 1
+      ? `something named at search #${searchIds[0]}, listed ${isBelow ? 'below' : 'above'}`
+      : 'something named among the searches listed on this page';
+  return segments.map((s) =>
+    s.kind === 'text' ? { ...s, text: s.text.replaceAll(UNNAMED, pointer) } : s,
+  );
+}
 
 /** The searches a reply may speak of, and may not name: this conversation's, with no name to show. */
 export const unnamedOf = (known: KnownIds, isOurs: (searchId: number) => boolean) =>

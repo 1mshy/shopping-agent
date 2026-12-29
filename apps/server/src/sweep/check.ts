@@ -16,7 +16,8 @@
 //    read, and its variant is pinned in transaction A; on a listing with prices it is a failed read.
 //    An answer of the platform's own endpoint that states another product by the platform's ids, and
 //    a page read whose request ended at no product's page or at that other product's, is no read of
-//    this listing (own.ts, S§5.8 "Another product at the listing's address"): a failed read.
+//    this listing (own.ts, S§5.8 "Another product at the listing's address"): a failed read, whose
+//    cause says which of the two it was (`refusalCause`).
 // 4a. A read: transaction A writes the observation (append-only, one row per read, with the
 //    condition and title this read stated: rows.ts `statedBy`), the listing
 //    (last_seen_at, errors reset, fields adopted only while unknown, the default variant's pin
@@ -47,7 +48,9 @@
 //    own request the store answered 429 did reach it: it is a failed read (`rate_limited`, 4b),
 //    though the pause that 429 began then refused the read's next request. Put off instead, it
 //    asked a store that gives no Retry-After every minute, with no error counted (P2-S3).
-// 4d. Aborted: nothing is written and the listing is left due as it was.
+// 4d. Aborted: nothing is written and the listing is left due as it was. So ends a read during which a
+//    person gave the listing another product id (watches/service.ts `setProductNumber`): it was
+//    judged by the id before, and the listing is due at once.
 // A listing confirmed gone is read only when due (once every GONE_RECHECK_MS; a forced check does
 // not read it sooner). An observed read, or a failed one whose page answered, brings it back: its
 // gone_at and the blocks its confirmation caused are cleared, in the read's own transaction, so the
@@ -111,6 +114,7 @@ import {
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
+import { afterRead, wordEnded } from './other-product.ts';
 import { productIdToKeep, sameProductPage, skusOf, type Whose, whoseAnswer } from './own.ts';
 import {
   CHECK_DEADLINE_MS,
@@ -438,6 +442,28 @@ function judgedReaders(
   }));
 }
 
+/**
+ * The cause of a failed read whose request was answered by something else than the listing's own
+ * product (S§5.8 "Another product at the listing's address"), so that the watch page can say so; null
+ * for any other failure, a fetch that failed, and the listing's own page answering without a usable
+ * price, which keep their own (policy.ts `failureCause`). It only names the failure: nothing else is
+ * decided by it.
+ */
+function refusalCause(
+  result: ListingReadResult | { readonly kind: 'error' },
+  listing: ListingRow,
+  other: StatedProduct | null,
+  atListingPage: boolean,
+  endedAt: string | null,
+): ReadFailureCause | null {
+  if (result.kind !== 'failed' || result.reason === 'fetch_failed') return null;
+  if (atListingPage) return 'not_a_product_page';
+  if (other === null) return null;
+  // The listing's own page answered: what that page lacked is what failed the read.
+  if (endedAt !== null && sameProductPage(listing.urlCanonical, endedAt)) return null;
+  return sameProductPage(listing.urlCanonical, other.url) ? 'other_id_here' : 'other_id_elsewhere';
+}
+
 /** Checks one listing (see the header). Never throws for a store's failure; a database error throws. */
 export async function checkListing(
   deps: SweepDeps,
@@ -688,7 +714,7 @@ async function runCheck(
         learnt = p;
       }),
     listing,
-    () => titlesOf(db, listingId),
+    () => titlesOf(db, listing),
     endpointProduct,
   );
 
@@ -702,11 +728,13 @@ async function runCheck(
   // A page read is refused where its request ended at a page that is no product's, or at the address
   // the endpoint has just called another product's (own.ts).
   const endedAt = (page as PageFetchSeen | null)?.finalUrl ?? null;
+  const { other } = endpointProduct;
+  const strangers = other !== null && endedAt !== null && sameProductPage(other.url, endedAt);
+  const atListingPage =
+    endedAt !== null && endedAtListingPage(listing.urlCanonical, store.marketPrefix, endedAt);
   let pageRefused = false;
   if (result.kind === 'read' && result.read.rung === 'http' && endedAt !== null) {
-    const { other } = endpointProduct;
-    const strangers = other !== null && sameProductPage(other.url, endedAt);
-    if (strangers || endedAtListingPage(listing.urlCanonical, store.marketPrefix, endedAt)) {
+    if (strangers || atListingPage) {
       pageRefused = true;
       result = {
         kind: 'failed',
@@ -719,8 +747,13 @@ async function runCheck(
     }
   }
 
+  // Asked here, before a read taken by default is refused below: that page was read, and not refused
+  // as another product's.
+  const refusedAs = refusalCause(result, listing, other, atListingPage, endedAt);
+
   const aborted =
     signal.aborted ||
+    listingById(db, listingId)?.platformProductId !== listing.platformProductId ||
     (result.kind === 'failed' &&
       result.fetch?.kind === 'network_error' &&
       result.fetch.code === ABORT_CODE);
@@ -915,7 +948,13 @@ async function runCheck(
           })
           .returning({ id: schema.priceObservation.id })
           .get().id;
-        const fresh = listingById(db, listingId) as ListingRow;
+        /** The platform's id of the listing's product, from an answer known to be its own (own.ts). */
+        const idToKeep = (l: ListingRow, first: boolean) =>
+          read.rung === 'api' && stated !== null ? productIdToKeep(l, stated, judged, first) : null;
+        const found = listingById(db, listingId) as ListingRow;
+        // Its first product answers again: a person's word for another one ends with this read.
+        const ended = wordEnded(found, idToKeep(found, false), atMs);
+        const fresh: ListingRow = { ...found, ...ended };
         const adopt: Partial<ListingRow> = {};
         if (fresh.currency === 'unknown' && r.currency !== 'unknown') adopt.currency = r.currency;
         // A pasted link is saved with its URL as a placeholder title (the lookup contacts no
@@ -932,16 +971,10 @@ async function runCheck(
         if ((fresh.externalId ?? '') === '' && read.identifiers.externalId !== null) {
           adopt.externalId = read.identifiers.externalId;
         }
-        // The platform's id of the listing's product, from an answer known to be its own (own.ts).
-        const productId =
-          read.rung === 'api' && endpointProduct.stated !== null
-            ? productIdToKeep(
-                fresh,
-                endpointProduct.stated,
-                endpointProduct.judged,
-                pending === undefined && placeholder && (fresh.externalId ?? '') === '',
-              )
-            : null;
+        const productId = idToKeep(
+          fresh,
+          pending === undefined && placeholder && (fresh.externalId ?? '') === '',
+        );
         if (productId !== null) adopt.platformProductId = productId;
         // The default variant is pinned with this first observation; every later read sends it.
         // The listing is now that variant's: its title is the read's (the matcher judges it).
@@ -970,7 +1003,13 @@ async function runCheck(
         const l = schema.listing;
         db.orm
           .update(l)
-          .set({ lastSeenAt: at, consecutiveErrors: 0, ...adopt })
+          .set({
+            lastSeenAt: at,
+            consecutiveErrors: 0,
+            ...ended,
+            otherProduct: afterRead(fresh, null),
+            ...adopt,
+          })
           .where(eq(l.id, listingId))
           .run();
         recordReadIdentity(db, { ...fresh, ...adopt }, store, read, at);
@@ -1146,6 +1185,10 @@ async function runCheck(
     refusedSeen,
     gone,
     answers,
+    refusedAs,
+    refusedAs === 'other_id_here' || refusedAs === 'other_id_elsewhere'
+      ? (other?.id ?? null)
+      : null,
   );
 }
 
@@ -1168,11 +1211,15 @@ function failed(
   signal: GoneSignal = NO_GONE_SIGNAL,
   /** What the read's own requests were answered (policy.ts `failureCause`). */
   answers: readonly FetchOutcome[] = [],
+  /** The cause where something else than the listing's product answered (`refusalCause`). */
+  refusedAs: ReadFailureCause | null = null,
+  /** The other product's id, where that is the cause: a person can take it (other-product.ts). */
+  refusedId: string | null = null,
 ): CheckResult {
   const { db } = deps;
   const log = deps.logger ?? stderrLogger;
   const listingId = claim.listing.id;
-  const cause = failureCause(result, answers);
+  const cause = refusedAs ?? failureCause(result, answers);
   const outcome = immediate(db, () => {
     const fresh = listingById(db, listingId) as ListingRow;
     const current = checkOf(db, listingId);
@@ -1242,6 +1289,7 @@ function failed(
       .update(l)
       .set({
         consecutiveErrors: errors,
+        otherProduct: afterRead(fresh, refusedId === null ? null : { id: refusedId, at }),
         ...(seen !== null ? { variantsSeen: seen } : {}),
         ...(confirmed ? { goneAt: at } : {}),
         ...(back ? { goneAt: null } : {}),

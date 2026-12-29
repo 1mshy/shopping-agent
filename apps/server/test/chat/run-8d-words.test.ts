@@ -332,6 +332,9 @@ const GIFT = {
 };
 
 describe('the last writing, where it names a search whose name may not be shown', () => {
+  /** What the page says in the place of `UNNAMED`, where it lists that search and no other. */
+  const POINTER = 'something named at search #1, listed above';
+
   /** A conversation whose first search cannot be named, and a second that can. */
   async function begun({ typed, query }: typeof GIFT, second = false) {
     await t.ask(id, typed, look(query), says('Found.'));
@@ -416,7 +419,8 @@ describe('the last writing, where it names a search whose name may not be shown'
     };
     const view = await t.ask(id, 'What was it?', says('It was {asked:1}.', { usage }));
     expect(t.requests).toHaveLength(1);
-    expect(wordsOf(view)).toBe(`It was ${UNNAMED}.`);
+    expect(t.texts(id).at(-1)).toBe(`It was ${UNNAMED}.`);
+    expect(wordsOf(view)).toBe(`It was ${POINTER}.`);
   });
 
   // Then the first writing is the last one: shown if only the name was wrong with it, else left out.
@@ -437,7 +441,8 @@ describe('the last writing, where it names a search whose name may not be shown'
     await begun(CONSOLE);
     const only = await t.ask(id, 'What was it?', says('It was {asked:1}.'), second(t));
     expect(t.requests).toHaveLength(2);
-    expect(wordsOf(only)).toBe(`It was ${UNNAMED}.`);
+    expect(t.texts(id).at(-1)).toBe(`It was ${UNNAMED}.`);
+    expect(wordsOf(only)).toBe(`It was ${POINTER}.`);
     const more = await t.ask(id, 'And?', says('It was nine{asked:1}.'), second(t));
     expect(wordsOf(more)).toBe(SENTENCES.figures);
     expect(detail()).toMatchObject({ reply_left_out: 'number_word' });
@@ -446,7 +451,8 @@ describe('the last writing, where it names a search whose name may not be shown'
   it('is found also where only storing makes a placeholder of it', async () => {
     await begun(CONSOLE);
     const said = says('It was {asked:\u00001}.');
-    expect(wordsOf(await t.ask(id, 'What was it?', said, said))).toBe(`It was ${UNNAMED}.`);
+    expect(wordsOf(await t.ask(id, 'What was it?', said, said))).toBe(`It was ${POINTER}.`);
+    expect(t.texts(id).at(-1)).toBe(`It was ${UNNAMED}.`);
   });
 
   it.each<[string, ReplyFault]>([

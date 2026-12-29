@@ -13,11 +13,12 @@
 //
 // An assistant's text reaches a client only as segments: the model's words, which code checked for
 // figures, and references code filled from stored rows when it answered. A title and a host are text
-// a store wrote. Everything here is shown as plain text.
+// a store wrote, and what a search looked for (`ConversationSearch`) is the model's, checked for no
+// figure. Everything here is shown as plain text.
 import { z } from 'zod';
 import { Id, type Timestamp } from './common.ts';
 import type { Money } from './money.ts';
-import type { Availability, Condition, MatchRelation } from './vocab.ts';
+import type { Availability, Condition, MatchRelation, SearchRunStatus } from './vocab.ts';
 import type { WatchStatus } from './watch-api.ts';
 
 /** The longest message a person can post, in characters (code points). */
@@ -195,6 +196,21 @@ export type ChatSegment =
   /** It is no longer among the person's own (a deleted watch's listing). */
   | { readonly kind: 'missing'; readonly of: ChatReferenceKind; readonly id: number };
 
+/** A search that an answer's run started, as its stored row has it now. */
+export interface ConversationSearch {
+  readonly id: number;
+  /** What it searched for, as the model wrote it: any words. Null where the row has none. */
+  readonly query: string | null;
+  /**
+   * Whose wording that is: the person's, where it stands so in one message typed before the search;
+   * the assistant's, where a word of it was not typed. Null where neither is certain.
+   */
+  readonly wording: 'person' | 'assistant' | null;
+  readonly status: SearchRunStatus;
+  /** It ended with a result in which no listing stands. */
+  readonly foundNone: boolean;
+}
+
 export interface ConversationProposal {
   readonly id: number;
   readonly state:
@@ -272,6 +288,8 @@ export type ConversationMessage =
         readonly searchRunIds: readonly number[];
         readonly proposalIds: readonly number[];
       };
+      /** Those of `refs.searchRunIds` that are still the profile's, in that order. */
+      readonly searches: readonly ConversationSearch[];
     });
 
 /** The run in progress in a conversation: the id of the person's message it answers. */

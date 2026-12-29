@@ -77,6 +77,7 @@ export const hooks = {
 export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<unknown>) {
   let places = new Map<string, Place>();
   let page: Drawn[] = [];
+  let focused: string | null = null;
 
   function render() {
     changed = false;
@@ -105,7 +106,10 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
       if (typeof type === 'string') {
         const at = page.length;
         const ref = props.ref as { current: unknown } | undefined;
-        if (ref !== undefined) ref.current = { clientWidth: 600, focus() {} };
+        const focus = () => {
+          focused = type;
+        };
+        if (ref !== undefined) ref.current = { clientWidth: 600, focus };
         const { key } = node;
         page.push({ tag: type, key, props, text: '' });
         const text = walk(props.children, `${here}/${type}`);
@@ -162,6 +166,8 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
   return {
     all,
     text: () => page[0]?.text ?? '',
+    /** The tag of the last element that a view gave the focus to. */
+    focused: () => focused,
     field: (id: string) => one('input', (e) => e.props.id === id).props.value,
     /** Types or pastes `value` over all that stood in the field. */
     type: (id: string, value: string, inputType = 'insertText') =>

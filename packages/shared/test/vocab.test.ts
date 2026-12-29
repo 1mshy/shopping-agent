@@ -265,7 +265,7 @@ const SPEC: [list: string, schema: string, where: string, values: string[]][] = 
   [
     'READ_FAILURE_CAUSES',
     'ReadFailureCause',
-    'S§5.1 typed outcome, S§5.2 multiple_prices, S§4.1 listing_check.last_error',
+    'S§5.1 typed outcome, S§5.2 multiple_prices, S§5.8 another product, S§4.1 listing_check.last_error',
     [
       'not_found',
       'wall',
@@ -278,6 +278,9 @@ const SPEC: [list: string, schema: string, where: string, values: string[]][] = 
       'refused_by_policy',
       'no_price',
       'multiple_prices',
+      'other_id_here',
+      'other_id_elsewhere',
+      'not_a_product_page',
     ],
   ],
 ];
@@ -300,11 +303,14 @@ describe('shared vocabularies', () => {
     }
   });
 
-  it('makes every fetch outcome but ok a read failure cause, plus the two reader outcomes (S§5.1, S§5.2)', () => {
+  it('makes every fetch outcome but ok a read failure cause, plus the two reader outcomes and the three of what is not the listing (S§5.1, S§5.2, S§5.8)', () => {
     expect(shared.READ_FAILURE_CAUSES).toEqual([
       ...shared.FETCH_OUTCOME_KINDS.filter((kind) => kind !== 'ok'),
       'no_price',
       'multiple_prices',
+      'other_id_here',
+      'other_id_elsewhere',
+      'not_a_product_page',
     ]);
   });
 });

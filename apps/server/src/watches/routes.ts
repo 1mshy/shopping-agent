@@ -11,6 +11,8 @@
 //   POST   /watches/:id/listings/:listingId/{exclude,track,wrong-match}
 //   POST   /watches/:id/listings/:listingId/variant   follow another variant the last read saw
 //   POST   /watches/:id/listings/:listingId/unblock   read a gone page again; this watch may add it
+//   POST   /watches/:id/listings/:listingId/product   take the other product number the shop answers
+//                                 with for the listing's, or take that back
 //   GET    /listings/:id          one listing with its deal verdict (judgeDeal at now)
 //   GET    /listings/:id/history  observations oldest first, for the chart
 //   POST   /refresh               idempotent: the injected refresh (the scheduler's trigger);
@@ -30,6 +32,7 @@ import {
   type NotificationItem,
   type NotificationsPage,
   NotificationsQuery,
+  ProductNumberBody,
   type Rung,
   SwitchVariantBody,
   UpdateWatchBody,
@@ -41,7 +44,7 @@ import { buildMessage, loadAlertRecords } from '../notify/message.ts';
 import { eventFromRow } from '../notify/store.ts';
 import type { JobHealth } from '../scheduler/index.ts';
 import { CLAIM_LEASE_MS } from '../sweep/policy.ts';
-import { sweepObservation } from '../sweep/rows.ts';
+import { itsOwn, sweepObservation } from '../sweep/rows.ts';
 import { WatchError, type WatchErrorCode, type WatchService } from './service.ts';
 
 /** What `refresh()` answers: the scheduler's trigger result, without its promise. */
@@ -209,7 +212,8 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
    * is no price in it, so it goes to the verdict as a read with no price: never compared, never in
    * the median, the levels or the lowest, and the time it held counts for nothing (it ends the
    * price read before it, as a read whose currency is unknown does). judgeDeal refuses a mixed
-   * history rather than filter it, so the choice is made here.
+   * history rather than filter it, so the choice is made here. The time of another product that a
+   * person took for the listing's is no part of it (sweep/rows.ts `itsOwn`); the chart shows it.
    */
   function listingDetail(listingId: number) {
     const { listing, store, priceObservation: p } = schema;
@@ -238,7 +242,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         availability: p.availability,
       })
       .from(p)
-      .where(and(eq(p.listingId, listingId), sweepObservation()))
+      .where(and(eq(p.listingId, listingId), sweepObservation(), itsOwn(db, listingId)))
       .orderBy(asc(p.observedAt), asc(p.id))
       .all();
     // Until the sweep records the listing's currency, the latest priced read's currency stands.
@@ -444,6 +448,19 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         if (!listingId.success) throw new WatchError('not_found', 'no such listing');
         return c.json({
           ...watches.unblockListing(profileOf(c), id, listingId.data),
+        });
+      } catch (error) {
+        return refusal(c, error);
+      }
+    })
+    .post('/watches/:id/listings/:listingId/product', async (c) => {
+      try {
+        const id = idOf(c, 'watch');
+        const listingId = IdParam.safeParse(c.req.param('listingId'));
+        if (!listingId.success) throw new WatchError('not_found', 'no such listing');
+        const input = await body(c, ProductNumberBody);
+        return c.json({
+          ...watches.setProductNumber(profileOf(c), id, listingId.data, input),
         });
       } catch (error) {
         return refusal(c, error);

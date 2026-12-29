@@ -154,6 +154,7 @@ export type HeldReason =
   | 'listing_gone'
   | 'store_blocked'
   | 'condition_not_asked'
+  | 'no_read_in_window'
   | 'outlier_unconfirmed'
   | 'outlier_not_judged'
   | 'awaiting_delivery'
@@ -581,6 +582,19 @@ function evaluatePrice(
     failedAt: target.failedBeforeAt,
     nowIso,
   });
+  // The app was off for longer than the window after this read was stored: too old to judge. The
+  // rule refuses an empty list, and a throw here would come again at every later check.
+  if (reads.length === 0) {
+    ctx.log({
+      level: 'warn',
+      event: 'no_read_in_window',
+      at: nowIso,
+      listingId: self.listing.id,
+      watchId: watch.id,
+      observationId: evaluated.id,
+    });
+    return held('no_read_in_window');
+  }
   const last = lastAcceptedAlert(db, {
     profileId: watch.profileId,
     watchId: watch.id,

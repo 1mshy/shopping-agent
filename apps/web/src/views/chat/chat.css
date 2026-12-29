@@ -74,6 +74,24 @@
   font-weight: 400;
 }
 
+/* The searches an answer started. Of a query too, what is stacked on it stays in its own line. */
+.chat .started p {
+  margin-bottom: 0;
+}
+
+/* Its entries begin where the sentence above them does, whatever room they have around them. */
+.chat .started ul {
+  margin: 0 -3px;
+}
+
+.chat .started li {
+  margin: 0;
+  /* Room for the outline of a link in focus, which is cut off otherwise. */
+  padding: 3px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
 /* A sentence of the app's in place of something it cannot show. */
 .chat .figure.note {
   border-width: 1px;

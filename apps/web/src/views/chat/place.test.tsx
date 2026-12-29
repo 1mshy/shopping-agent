@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Where the window stands, and what has the focus, when a conversation is come back to (P2-8d-f11,
-// P2-8d-f12, P2-8d-f14). jsdom has a history and a focus but no layout: how far the window is moved is told here
-// by a stand-in, and seen in a browser alone.
+// P2-8d-f12, P2-8d-f14, P2-8d-f15). jsdom has a history and a focus but no layout: how far the window is moved is
+// told here by a stand-in, and seen in a browser alone.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -22,11 +22,41 @@ let moved: number[];
 /** How high the page is, and what is told of it when that changes. */
 let height: number;
 const watching = new Set<() => void>();
-async function grow(to: number) {
+/** How much of the page's growth came above the first of its parts. */
+let above: number;
+/** How high a part of the page is where it is not `PART`, by its id. */
+const high = new Map<string, number>();
+const PART = 400;
+/** What a page is drawn of, from its top down: a box that holds others is only as high as they are. */
+const drawn = (el: Element): Element[] =>
+  el.matches('.chat, .chat > ul, .chat > section, .message')
+    ? [...el.children].flatMap(drawn)
+    : [el];
+/** Where an element is in the window; a box that holds others is where they are. What stands inside a part is nowhere, as for jsdom everything is. */
+function boxOf(el: Element): DOMRect {
+  if (el === document.body) return new DOMRect(0, -window.scrollY, 600, height);
+  let top = above - window.scrollY;
+  const held = drawn(el);
+  if (held[0] !== undefined && held[0] !== el) {
+    const from = boxOf(held[0]).top;
+    return new DOMRect(0, from, 600, boxOf(held.at(-1) as Element).bottom - from);
+  }
+  for (const part of [...document.querySelectorAll('.chat')].flatMap(drawn)) {
+    const its = high.get(part.id) ?? PART;
+    if (part === el) return new DOMRect(0, top, 600, its);
+    top += its;
+  }
+  return new DOMRect();
+}
+/** The page grows to this height; while the window is held, this much of it above what is in sight. */
+async function grow(to: number, up = 0) {
   const more = to - height;
   height = to;
   // The browser keeps in sight what is in sight, unless it is told not to: all that is new is above.
-  if (page.style.getPropertyValue('overflow-anchor') !== 'none') stand(window.scrollY + more);
+  if (page.style.getPropertyValue('overflow-anchor') !== 'none') {
+    above += more;
+    stand(window.scrollY + more);
+  } else above += up;
   await act(async () => {
     for (const tell of [...watching]) tell();
   });
@@ -42,6 +72,11 @@ beforeEach(() => {
     queueMicrotask(tellOfScroll);
   });
   height = 5000;
+  above = 0;
+  high.clear();
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return boxOf(this);
+  });
   vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => height);
   watching.clear();
   vi.stubGlobal(
@@ -411,16 +446,18 @@ async function answering(row: number) {
   await leftAt(2730);
   await travel(-1);
   height = 3000;
-  const running = conversation([asked(1, { reply: 'running' })], { run: { answers: 1 } });
+  const running = conversation([...SEARCHES.messages, asked(5, { reply: 'running' })], {
+    run: { answers: 5 },
+  });
   const view = await open(1, running);
   await view.read();
   const held = document.querySelector('.chat > .actions') as HTMLElement;
   expect(held.textContent).toContain('Stop');
-  vi.spyOn(held, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, row, 600, 0));
+  held.getBoundingClientRect = () => new DOMRect(0, row, 600, 0);
   const focus = vi.spyOn(HTMLElement.prototype, 'focus');
   return {
     focus,
-    end: () => act(async () => view.server.stream().send('end', { messageId: 2 })),
+    end: () => act(async () => view.server.stream().send('end', { messageId: 6 })),
   };
 }
 
@@ -484,6 +521,91 @@ it('knows how high the page was at the end, not at the last move', async () => {
   await back(5000);
   await grow(5600);
   expect(moved).toEqual([1500, 1500]);
+});
+
+it.each([1500, 0])(
+  'is what was in sight at the end, where cards read above moved it and the window stayed at %i',
+  async (y) => {
+    visit('#/chat/1');
+    height = 3000;
+    await (await open()).read();
+    if (y > 0) stand(y);
+    // A browser that does not keep in sight what is in sight: nothing is told of it.
+    above = 1200;
+    height = 4200;
+    visit('#/search/2');
+    await leave();
+    await back(4200);
+    expect(moved).toEqual([y]);
+  },
+);
+
+it('is what was in sight, though the cards above were unread then and are read before the window is put there again', async () => {
+  visit('#/chat/1');
+  height = 3000;
+  await (await open()).read();
+  stand(1500);
+  visit('#/search/2');
+  await leave();
+  // A card says that it is being read only once it is on the page.
+  above = -100;
+  await back(2900);
+  expect(moved).toEqual([1400]);
+  await grow(4200, 1300);
+  expect(moved).toEqual([1400, 2700]);
+});
+
+it('is what was in sight at once, before the cards above that were read then are read again', async () => {
+  await leftAt(2730);
+  above = -1200;
+  await back(3800);
+  expect(moved).toEqual([1530]);
+  await grow(4400, 600);
+  await grow(5000, 600);
+  expect(moved).toEqual([1530, 2130, 2730]);
+});
+
+it('is a whole number of pixels, which a browser would cut short otherwise', async () => {
+  await leftAt(1500);
+  above = -0.3;
+  await back();
+  expect(moved).toEqual([1500]);
+});
+
+it('is as far into the last part where there are no longer so many', async () => {
+  // Three hundred into the last but one of twelve.
+  await leftAt(4300);
+  await travel(-1);
+  await (await open(1, conversation([answered(2, refs(5, 6))]))).read();
+  expect(document.querySelector('form')?.getBoundingClientRect().top).toBe(3200 - window.scrollY);
+  expect(moved).toEqual([3500]);
+});
+
+/** Two cards that stand at this message, or at none. */
+const cards = (...messages: Parameters<typeof conversation>[0] & object) =>
+  conversation(messages, { proposals: [8, 9].map((id) => ({ id, state: 'pending' })) });
+const AT_ONE = cards(answered(2, { refs: { searchRunIds: [], proposalIds: [8, 9] } }));
+const APART = cards(answered(2));
+it.each([
+  ['in the second card', AT_ONE, 50],
+  ['at the first card’s very end', AT_ONE, 0],
+  ['in the second card of those that stand at no message', APART, 50],
+])('is told by the card and not by what holds it: %s', async (_where, stored, into) => {
+  visit('#/chat/1');
+  high.set('chat-suggestion-8', 100);
+  await (await open(1, stored)).read();
+  const second = document.getElementById('chat-suggestion-9') as HTMLElement;
+  const y = boxOf(second).top + into;
+  stand(y);
+  visit('#/search/2');
+  await leave();
+  stand(0);
+  await travel(-1);
+  high.set('chat-suggestion-8', 700);
+  // What grows below it says nothing.
+  high.set('chat-suggestion-9', 900);
+  await (await open(1, stored)).read();
+  expect(moved).toEqual([y + 600]);
 });
 
 it('is each visit’s own where one leads to another of the same conversation', async () => {
