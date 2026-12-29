@@ -213,9 +213,11 @@ describe('what a refused reply is told to call a search of the person’s', () =
   };
   const kettle = { id: 2, query: 'Acme kettle' };
   const pot = { id: 5, query: 'Acme pot' };
+  const ONE = ['that search', 'it'] as const;
+  const MANY = ['those searches', 'each'] as const;
   const listedAs = (s: Nameable) => `{asked:${s.id}} for <data name="query">"${s.query}"</data>`;
-  const THEIRS = (which: string, each: string) =>
-    ` The person started ${which} on the search page, you did not: of ${each} say "your search on the search page", or what kind of product it was for, with no number.`;
+  const THEIRS = (which: string, [those, each]: readonly [string, string] = ONE) =>
+    ` Do not use ${which}: the person started ${those} on the search page, you did not. Of ${each} say "your search on the search page", or what kind of product it was for, with no number.`;
 
   it('is as it was, to the byte, where none of the person’s is in view', () => {
     for (const asked of [[], [kettle], [kettle, pot]]) {
@@ -247,12 +249,10 @@ describe('what a refused reply is told to call a search of the person’s', () =
       ],
     );
     expect(listed).toContain(
-      `in a closing too: ${listedAs(kettle)}. A placeholder shows the person what stands beside it here: write the placeholder alone.${THEIRS('search 1', 'it')}`,
+      `in a closing too: ${listedAs(kettle)}. A placeholder shows the person what stands beside it here: write the placeholder alone.${THEIRS('{asked:1}')}`,
     );
     const alone = noteFor([], [[1, PERSON]]);
-    expect(alone).toContain(
-      `No search here can be named as {asked:ID}.${THEIRS('search 1', 'it')}`,
-    );
+    expect(alone).toContain(`No search here can be named as {asked:ID}.${THEIRS('{asked:1}')}`);
     for (const words of [listed, alone]) expect(words).not.toContain('my search');
   });
 
@@ -277,7 +277,7 @@ describe('what a refused reply is told to call a search of the person’s', () =
         ],
       ),
     ).toContain(
-      `No search here can be named as {asked:ID}: of one that you started say ${NO_NAME}.${THEIRS('search 1', 'it')}`,
+      `No search here can be named as {asked:ID}: of one that you started say ${NO_NAME}.${THEIRS('{asked:1}')}`,
     );
     // More than the twenty that are listed.
     const many = Array.from({ length: 21 }, (_, i) => ({
@@ -298,10 +298,11 @@ describe('what a refused reply is told to call a search of the person’s', () =
           [4, 'you'],
         ],
       ),
-    ).toContain(THEIRS('searches 9, 10', 'each'));
+    ).toContain(THEIRS('{asked:9}, {asked:10}', MANY));
     const all = Array.from({ length: 25 }, (_, i) => [i + 1, PERSON] as const);
     const newest = all.slice(5).map(([id]) => id);
-    expect(noteFor([], all)).toContain(THEIRS(`searches ${newest.join(', ')}`, 'each'));
+    const each = newest.map((id) => `{asked:${id}}`).join(', ');
+    expect(noteFor([], all)).toContain(THEIRS(each, MANY));
   });
 });
 
@@ -400,7 +401,7 @@ describe('in a conversation', () => {
     await onPage('Acme ZX200');
     page('Acme ZX100');
     await t.ask(id, 'find it', asks([search('Acme ZX100')]), says('It is {listing:1}.'));
-    const theirs = ' The person started search 1 on the search page, you did not:';
+    const theirs = ' Do not use {asked:1}: the person started that search on the search page,';
     const hears = async () => {
       await t.ask(id, 'and?', says('The 7.'), says('That one.'));
       const last = JSON.parse(JSON.stringify(sent().messages.at(-1)));
@@ -489,7 +490,7 @@ describe('in a conversation', () => {
     page('Acme ZX100');
     await onPage('Acme ZX100');
     const theirs =
-      ' The person started search 1 on the search page, you did not: of it say "your search on the search page",';
+      ' Do not use {asked:1}: the person started that search on the search page, you did not. Of it say "your search on the search page",';
     const last = () => JSON.stringify(sent().messages.at(-1));
     await t.ask(id, 'look at it', asks([look(1)]), says('The ZX100.'), says('That one.'));
     expect(JSON.parse(last()).content[0].text).toContain(theirs);
@@ -499,6 +500,18 @@ describe('in a conversation', () => {
     await t.ask(id, 'and?', says('The ZX100.'), says('That one.'));
     expect(JSON.parse(last()).content[0].text).toContain(theirs);
     expect(last()).not.toContain('my search');
+    // A rewrite that says it as told is shown. One that names the search is not, by number or placeholder.
+    const written = async (rewrite: string) => {
+      const view = await t.ask(id, 'and?', says('The ZX100.'), says(rewrite));
+      return view.messages.at(-1);
+    };
+    const said = 'Your search on the search page found it.';
+    expect(await written(said)).toMatchObject({ ending: null, segments: [{ text: said }] });
+    t.logs.length = 0;
+    await written('Your search 1 found it.');
+    await written('Your search {asked:1} found it.');
+    const why = t.logs.flatMap((l) => (l.event === 'reply_left_out' ? [l.rule] : []));
+    expect(why).toEqual(['number', 'unknown_id']);
     // Where no search of the person's is in view, nothing of it is said.
     const other = await t.open();
     await inChat('Acme earpads', other);

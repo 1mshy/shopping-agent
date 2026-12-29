@@ -156,14 +156,15 @@ function names(broken: Broken): string {
  * What to call the searches in view that the person started, the newest of them. Offered "my search" for
  * these too, rewrites called them the model's own (live, P2-8d-f25: 37 of 76, and 1 of 89 writings
  * before one). "On the search page" is said each time: of "your search" alone a model may think that it
- * is any search made for the person.
+ * is any search made for the person. Each is named by the placeholder it may not be named by, and not as
+ * "search 4": a rewrite that copies either is left out, and of this one it is told not to.
  */
 function persons({ inView = new Map() }: Broken): string {
   const all = [...inView].flatMap(([id, by]) => (by === 'the person' ? [id] : []));
   const ids = all.toSorted((a, b) => a - b).slice(-ASKED_SHOWN);
   if (ids.length === 0) return '';
-  const [which, each] = ids.length === 1 ? ['search', 'it'] : ['searches', 'each'];
-  return ` The person started ${which} ${ids.join(', ')} on the search page, you did not: of ${each} say "your search on the search page", or what kind of product it was for, with no number.`;
+  const [which, each] = ids.length === 1 ? ['that search', 'it'] : ['those searches', 'each'];
+  return ` Do not use ${ids.map((id) => `{asked:${id}}`).join(', ')}: the person started ${which} on the search page, you did not. Of ${each} say "your search on the search page", or what kind of product it was for, with no number.`;
 }
 
 export function sendBackWords(given: Broken): string {
