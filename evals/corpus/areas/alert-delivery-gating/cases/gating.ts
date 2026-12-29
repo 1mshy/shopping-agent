@@ -37,6 +37,17 @@ const ntfy = (state: GatingDelivery['state']): GatingDelivery => ({
   acceptedAt: state === 'accepted' ? ACCEPTED_AT : null,
 });
 
+/** A push that was sent to its end without an answer (S§5.11 Retry policy, P2-S21b). */
+const ended = (channelId: number): GatingDelivery => ({
+  ...ntfy('failed'),
+  channelId,
+  unanswered: true,
+});
+const SPEC_UNANSWERED = {
+  how: 'spec',
+  ref: 'S§5.11 Retry policy: an alert that was sent 12 times without an answer ends, and what is said of it is that it may have arrived (P2-S21b, ruled 2026-12-25)',
+} as const;
+
 export const gatingCases: readonly DeliveryGatingCase[] = [
   {
     id: 'accepted-delivery-stamps-the-cooldown',
@@ -205,5 +216,32 @@ export const gatingCases: readonly DeliveryGatingCase[] = [
       SPEC_GATE,
     ],
     notes: 'Predecessor listing west3d CAD 119 → 11900 CAD.',
+  },
+  {
+    id: 'a-push-that-ended-unanswered-is-not-called-undelivered',
+    what: 'Sent to its end without an answer: nothing is stamped, and the alert may have arrived',
+    input: { alert: price, deliveries: [inApp, ended(1)] },
+    expected: { stamp: null, status: 'unanswered' },
+    from: [SPEC_UNANSWERED, SPEC_GATE],
+    specDerived: true,
+    notes: PRED,
+  },
+  {
+    id: 'one-refused-and-one-unanswered-may-have-arrived',
+    what: 'One channel refused the alert and another never answered: it may have arrived by that one',
+    input: { alert: price, deliveries: [{ ...ntfy('failed'), channelId: 2 }, ended(1)] },
+    expected: { stamp: null, status: 'unanswered' },
+    from: [SPEC_UNANSWERED],
+    specDerived: true,
+    notes: PRED,
+  },
+  {
+    id: 'unanswered-on-one-channel-waits-for-the-other',
+    what: 'One channel ended without an answer and another is still tried: the alert awaits delivery',
+    input: { alert: price, deliveries: [ended(1), { ...ntfy('pending'), channelId: 2 }] },
+    expected: { stamp: null, status: 'awaiting_delivery' },
+    from: [SPEC_UNANSWERED, SPEC_GATE],
+    specDerived: true,
+    notes: PRED,
   },
 ];

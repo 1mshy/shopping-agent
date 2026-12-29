@@ -5,9 +5,16 @@
 // event or a second push.
 import { type Database, schema } from '@agentic-dasher/db';
 import { NotificationEvent } from '@agentic-dasher/shared';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import { ADAPTERS } from './adapters/index.ts';
-import { type EventRow, ensureInAppChannel, eventFromRow, immediate, iso } from './store.ts';
+import {
+  type EventRow,
+  ensureInAppChannel,
+  eventFromRow,
+  immediate,
+  iso,
+  REPLACED_AT,
+} from './store.ts';
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -161,4 +168,37 @@ export function recordEventInTransaction(db: Database, options: RecordEventOptio
     )
     .run();
   return { event: eventFromRow(row), created: true, channelIds };
+}
+
+/**
+ * The price alert `eventId` has just been recorded: on each push channel it goes to, an earlier alert
+ * of the watch at the same price that still waits there is not sent any more. Without this a channel
+ * that was refused for days would get every one of them at once when it is back (P2-S21b). The caller
+ * holds the transaction that recorded it.
+ */
+export function replaceWaiting(db: Database, eventId: number): void {
+  const { delivery, channel } = schema;
+  const itsChannels = db.orm
+    .select({ id: channel.id })
+    .from(channel)
+    .innerJoin(delivery, eq(delivery.channelId, channel.id))
+    .where(and(eq(delivery.eventId, eventId), ne(channel.type, 'in_app')));
+  db.orm
+    .update(delivery)
+    .set({ nextAttemptAt: REPLACED_AT })
+    .where(
+      and(
+        eq(delivery.state, 'pending'),
+        lt(delivery.nextAttemptAt, REPLACED_AT),
+        inArray(delivery.channelId, itsChannels),
+        sql`${delivery.eventId} in (
+          select old.id from notification_event e
+          join price_observation p on p.id = e.observation_id
+          join notification_event old on old.watch_id = e.watch_id and old.kind = e.kind and old.id < e.id
+          join price_observation q on q.id = old.observation_id
+            and q.effective = p.effective and q.currency = p.currency
+          where e.id = ${eventId} and e.kind = 'price_drop')`,
+      ),
+    )
+    .run();
 }

@@ -1408,3 +1408,120 @@ describe('MIGRATIONS', () => {
     });
   });
 });
+
+describe('migration delivery_unanswered', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_delivery_unanswered'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const T = '2026-12-24T09:00:00.000Z';
+
+  /** A database as the migration before it leaves one, with a delivery in every state: never tried,
+   * tried 5,000 times and still pending, parked, accepted, and refused. */
+  const levelBefore = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    db.exec(`INSERT INTO channel (id, profile_id, type, config_json, name, created_at)
+      VALUES (50, 1, 'webhook', '{"url":"http://127.0.0.1:9/x"}', 'Hook', '${T}')`);
+    const states = [
+      `'pending', 0, NULL, '${T}', NULL`,
+      `'pending', 5000, 'retry', '${T}', NULL`,
+      `'pending', 4, 'retry', '9999-12-31T23:59:59.999Z', NULL`,
+      `'accepted', 3, 'accepted', NULL, '${T}'`,
+      `'failed', 1, 'failed', NULL, NULL`,
+    ];
+    for (const [i, values] of states.entries()) {
+      db.exec(`INSERT INTO notification_event (id, profile_id, key, kind, created_at, text)
+        VALUES (${500 + i}, 1, 'system:${i}', 'system', '${T}', 'x')`);
+      db.exec(`INSERT INTO delivery (id, profile_id, event_id, channel_id, state, attempts, outcome,
+        next_attempt_at, accepted_at) VALUES (${500 + i}, 1, ${500 + i}, 50, ${values})`);
+    }
+    return db;
+  };
+  const objects = (db: Database) =>
+    db.orm.all<{ type: string; name: string; sql: string | null }>(
+      sql`select type, name, sql from sqlite_master order by type, name`,
+    );
+
+  it('upgrades a database with deliveries of every state: every value kept, the new columns empty', () => {
+    expect(at).toBeGreaterThan(0);
+    const db = levelBefore();
+    const fresh = openDatabase(':memory:');
+    try {
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+      expect(before.get('delivery')?.filter((r) => Number(r.id) >= 500)).toHaveLength(5);
+      const was = objects(db);
+
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [version] });
+
+      for (const t of tables) if (t !== 'delivery') expect(rowsOf(t), t).toEqual(before.get(t));
+      const rows = rowsOf('delivery');
+      expect(rows.map(({ unanswered: _, woken_at: __, end_reason: ___, ...row }) => row)).toEqual(
+        before.get('delivery'),
+      );
+      const added = rows.flatMap((r) => [r.unanswered, r.woken_at, r.end_reason]);
+      expect(new Set(added)).toEqual(new Set([null]));
+      const now = objects(db);
+      expect(now.map((o) => o.name)).toEqual(was.map((o) => o.name));
+      expect(now.filter((o, i) => o.sql !== was[i]?.sql).map((o) => o.name)).toEqual(['delivery']);
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build refuses it.
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+
+  it('counts some of the attempts, and gives an end only to a failed one with a count', () => {
+    const db = levelBefore();
+    try {
+      migrate(db, MIGRATIONS.slice(0, at + 1));
+      const set = (id: number, values: string) =>
+        refusal(() => db.exec(`UPDATE delivery SET ${values} WHERE id = ${id}`));
+      const [pending, accepted, failed] = [501, 503, 504];
+      db.exec(`UPDATE delivery SET unanswered = 5000 WHERE id = ${pending}`);
+      db.exec(`UPDATE delivery SET unanswered = 1 WHERE id = ${failed}`);
+      db.exec(`UPDATE delivery SET end_reason = 'unanswered' WHERE id = ${failed}`);
+      const refused = /CHECK constraint failed|cannot store TEXT/;
+      for (const bad of ['0', '-1', '5001', "'x'"]) {
+        expect(set(pending, `unanswered = ${bad}`), bad).toMatch(refused);
+      }
+      expect(set(pending, "end_reason = 'unanswered'")).toMatch(refused);
+      db.exec(`UPDATE delivery SET woken_at = '${T}' WHERE id = ${pending}`);
+      expect(set(pending, "woken_at = 'soon'")).toMatch(refused);
+      expect(set(accepted, `woken_at = '${T}'`)).toMatch(refused);
+      expect(set(accepted, "unanswered = 1, end_reason = 'unanswered'")).toMatch(refused);
+      expect(set(failed, "end_reason = 'refused'")).toMatch(refused);
+      expect(set(failed, 'unanswered = NULL')).toMatch(refused);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('MIGRATIONS', () => {
+  // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
+  // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.
+  it('embeds every file in migrations/ verbatim, numbered from 1', () => {
+    const folder = join(import.meta.dirname, '..', 'migrations');
+    const files = readdirSync(folder)
+      .filter((f) => f.endsWith('.sql'))
+      .sort();
+    expect(MIGRATIONS.map((m) => `${m.name}.sql`)).toEqual(files);
+    MIGRATIONS.forEach((m, i) => {
+      expect(m.version).toBe(i + 1);
+      expect(m.name.startsWith(String(i + 1).padStart(4, '0'))).toBe(true);
+      expect(m.sql).toBe(readFileSync(join(folder, `${m.name}.sql`), 'utf8'));
+    });
+  });
+});
