@@ -217,6 +217,46 @@ it('one that is replaced while a pass is trying it is not tried again', async ()
   expect(waitingOn(hook)).toEqual([]);
 });
 
+it('only the older alert of the same watch and rule is replaced', async () => {
+  const phone = channel('phone');
+  const hook = channel('hook');
+  // The watch is told of a restock too; a second watch of the listing has a cooldown of 30 days.
+  const w = schema.watch;
+  tmp.db.orm.update(w).set({ restockEnabledAt: clock.iso() }).where(eq(w.id, watchId)).run();
+  const rules = { targetPrice: { amountMinor: 9_500, currency: 'CAD' } };
+  const slow = insertWatch(tmp.db, clock, { rules, cooldownS: 30 * 24 * 3_600 });
+  follow(tmp.db, slow, listingId);
+  await read(9_900);
+  clock.advance(30 * MIN);
+  script.push(url, { price: 9_000, availability: 'out' });
+  await checkListing(depsOf(tmp, clock, script.read), listingId, { force: true });
+  answer = (name) => (name === 'hook' ? 'refused' : 'reset');
+  await reads(100, 9_000); // a run tries one of the three
+  const first = eventsOf(tmp.db);
+  expect(first.map((e) => [e.watchId, e.kind]).sort()).toEqual([
+    [watchId, 'price_drop'],
+    [watchId, 'restock'],
+    [slow, 'price_drop'],
+  ]);
+  expect(endReasons(phone)).toEqual(['unanswered', 'unanswered', 'unanswered']);
+  answer = (name) => (name === 'hook' ? 'refused' : 200);
+  other('hello');
+  await reads(2, 9_000);
+  const again = alerts().at(-1)?.id as number;
+  const kept = first.filter((e) => e.kind === 'restock' || e.watchId === slow).map((e) => e.id);
+  const hello = eventsOf(tmp.db).find((e) => e.kind === 'system')?.id as number;
+  expect(again).toBeGreaterThan(hello);
+  expect(waitingOn(hook).sort((x, y) => x - y)).toEqual([...kept, hello, again]);
+  // In the app each of them stands as before.
+  const d = schema.delivery;
+  const inApp = tmp.db.orm
+    .select()
+    .from(d)
+    .all()
+    .filter((r) => ![phone, hook].includes(r.channelId));
+  expect(inApp.map((r) => r.state)).toEqual(inApp.map(() => 'accepted'));
+});
+
 it('an alert that was replaced on its only channel does not count as told by the app alone', async () => {
   const phone = channel('phone');
   answer = () => 'refused';
