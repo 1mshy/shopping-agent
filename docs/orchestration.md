@@ -2933,6 +2933,8 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - **bar7 MISSED:** the new field's name stands in one reply or writing; none was allowed.
   - Both readers saw the pull request's name and the word "trial" in their own context, and no figure or arm.
   - **Ruled:** no bar is moved and this trial stays missed. A unit looks for the cause of each miss, offline, and designs a second trial on new rows at a size that can tell a harm of this kind from chance (`brief-p2-8d-f27-after-trial.md`). The budget allows it.
+  - **The causes (`reports/p2-8d-f27-after-trial.md`, offline).** Of the candidate's nine in bar2, two likely come from the field: its value `"you"` was copied to the person ("a search you started"). One may come from the note, six show no cause. A trial of that size misses bar2 in 22 to 27 % of runs where nothing differs. bar4's miss sets one reader's main against the other's candidate. bar7: the words stood in a writing that was sent back and that nobody would have seen; the field's own name was never written.
+  - **Ruled 16:05, before any new row exists (`ruling-p2-8d-f27-second-trial.md`): one more trial, the last.** The value becomes `"the chat"`. 132 new conversations by a blind author, 3,760 turns, cap USD 7.50. The same rates as bars, bar4 tightened from 3 points to 2; **looser in two places:** a blind third reader settles where two differ, in place of the worse-of-two rule, and bar7 counts plain words only in a reply that was shown. Any bar missed: PR 198 is closed.
 - **Next as places come free:** P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
