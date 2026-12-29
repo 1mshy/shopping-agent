@@ -321,12 +321,21 @@ describe('a failed read', () => {
     expect(listingRow(tmp.db, listingId)?.consecutiveErrors).toBe(0);
   });
 
-  it('a failed read between two low reads confirms nothing', async () => {
+  // Until 2026-12-23 the same reads were "confirms nothing" here (P2-S5; failed-between.test.ts has
+  // the rest of the rule).
+  it('a failed read between two low reads is passed over', async () => {
     const { listingId, url } = setup();
     await reads(listingId, url, BASE, BASE, BASE, BASE);
-    const out = await reads(listingId, url, LOW, { fail: 'server_error' }, LOW);
+    const [, , last] = await reads(listingId, url, LOW, { fail: 'server_error' }, LOW);
+    expect(last?.outcome.kind === 'read' && last.outcome.evaluations[0]?.price?.fired).toBe(true);
+    expect(eventsOf(tmp.db)).toHaveLength(1);
+  });
+
+  it('a failed read and then the first low read: nothing confirms it', async () => {
+    const { listingId, url } = setup();
+    await reads(listingId, url, BASE, BASE, BASE, BASE);
+    const [, last] = await reads(listingId, url, { fail: 'server_error' }, LOW);
     expect(eventsOf(tmp.db)).toHaveLength(0);
-    const last = out[2];
     expect(last?.outcome.kind === 'read' && last.outcome.evaluations[0]?.price?.silence).toBe(
       'awaiting_confirmation',
     );

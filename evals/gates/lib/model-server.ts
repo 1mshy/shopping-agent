@@ -1,7 +1,9 @@
 // A scripted Messages server on 127.0.0.1, spoken to over real HTTP by the server's own adapter. It
 // answers the endpoint probe, the interpret step and the judge while it is up, and can be made
-// unreachable (its port closed), silent (it accepts and never answers) or broken (503). The replies
-// have the shape of the recordings in evals/wire; nothing here is a model.
+// unreachable (its port closed), silent (it accepts and never answers) or broken (its model record is
+// answered as ever, and every model call 503). Where it answers it refuses a key that is not the
+// scripted one (401) and a model it does not have (404), as a real server would. The replies have the
+// shape of the recordings in evals/wire; nothing here is a model.
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -20,6 +22,10 @@ export interface ModelRequest {
   /** What the drill was doing when it came. */
   readonly phase: string;
   readonly mode: ServerMode;
+  /** Whether it carried SCRIPTED_KEY. */
+  readonly keyed: boolean;
+  /** Its body as sent, or null for one without. */
+  readonly body: unknown;
 }
 
 export interface ModelServer {
@@ -202,29 +208,39 @@ export async function startModelServer(
 
   async function answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = req.url ?? '';
-    requests.push({
+    const keyed = req.headers['x-api-key'] === SCRIPTED_KEY;
+    const heard = {
       at: new Date().toISOString(),
       method: req.method ?? '',
       path,
       phase: self.phase,
       mode,
-    });
+      keyed,
+      body: null as unknown,
+    };
+    requests.push(heard);
     const body = await bodyOf(req);
+    heard.body = body;
     if (mode === 'hang') return; // Accepted, and never answered.
     const json = (status: number, text: string) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(text);
     };
-    if (mode === 'error_503') {
-      const error = { type: 'api_error', message: 'scripted: the service is unavailable' };
-      return json(503, JSON.stringify({ type: 'error', error }));
-    }
+    const refuse = (status: number, type: string, message: string) =>
+      json(
+        status,
+        JSON.stringify({ type: 'error', error: { type, message: `scripted: ${message}` } }),
+      );
+    if (!keyed) return refuse(401, 'authentication_error', 'invalid x-api-key');
     if (req.method === 'GET' && path === `/v1/models/${MODEL}`) return json(200, record);
     if (req.method === 'POST' && path === '/v1/messages') {
+      if (mode === 'error_503') return refuse(503, 'api_error', 'the service is unavailable');
+      if ((body as { model?: unknown } | null)?.model !== MODEL) {
+        return refuse(404, 'not_found_error', 'no such model');
+      }
       const reply = script(body);
       if (reply.status !== undefined) {
-        const error = { type: 'overloaded_error', message: 'scripted: overloaded' };
-        return json(reply.status, JSON.stringify({ type: 'error', error }));
+        return refuse(reply.status, 'overloaded_error', 'overloaded');
       }
       const [start, ...rest] = eventsOf(reply);
       if (reply.headersAfterMs !== undefined) await sleep(reply.headersAfterMs);
@@ -234,8 +250,7 @@ export async function startModelServer(
       res.end(rest.join(''));
       return;
     }
-    const error = { type: 'not_found_error', message: 'scripted: no such path' };
-    return json(404, JSON.stringify({ type: 'error', error }));
+    return refuse(404, 'not_found_error', 'no such path');
   }
 
   const listen = (port: number) =>

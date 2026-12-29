@@ -88,6 +88,28 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Merged 2026-12-25 after two looks by one independent reviewer, the last on the head that merged. With the cases written before the diff was opened: 180 of 180 trials of the unbroken product counted, and 54 of 54 beside a looping typecheck; after it, 144 of 144 over TLS (HTTP/1.1 and HTTP/2) and with compressed replies. All on loopback. But for the leap of the clock above, no case was found in which a product that did not cancel is counted. Of 21 more single breaks 15 were caught, and two lines have a test since. Of the four left one can change a verdict, on a made record only: with our own cut 0.5 ms before the cancel, rounding that time the other way would count the trial.
 - Not verified: anything live.
 
+### 2026-12-29 · A failed check between two low reads no longer keeps a drop from being told (P2-S5, PR 135)
+
+- **The fault:** a drop needs two low reads one after the other, and a failed check between them broke the pair. A shop that refused every second check never had a drop told.
+- **Now** failed checks between the two are passed over when the later price is within 1% of the earlier; else the later read waits for the next. The second read that an outlier needs is found the same way. The restock rule is not changed. Spec 5.8. No migration. The rulings are the orchestrator's (2026-12-23 and 2026-12-29), open to the owner.
+- **What came to main since it was built:** a drop of goods that never cost more in their condition stays untold across a failure too (P2-C4-f1); used goods that fell are told and set no reference; a page that was gone and an answer of another product are passed over like any failure, whatever the cause.
+- Three sets of made-up histories, main beside this, the same reads in both. The third was written and hashed before any run: 18 kinds of shop that change what they sell and refuse checks.
+
+| | Drops told, of those two good reads could confirm | Alerts on a wrong price | Alerts at a true price outside a counted drop (less than 5% below the first price of those goods) |
+|---|---|---|---|
+| 1,200 generated | 985 → 1,075 of 1,237 | 54 → 56 | 12 → 17 |
+| 342 held out | 228 → 257 of 367 | 5 → 12 | 3 → 4 |
+| 360 of the third set | 653 → 766 of 1,060 | 65 → 77 | 54 → 104 |
+
+- Not all of these are false. In the third set 70 are new (some of main's are not sent here): 11 are real falls from a dearer price read before; 37 are used goods measured from the person's own price, which PR 202 leaves to that price; 22 are of goods that were never dearer, or by under 5%. 21 of those 22 are at shops whose answer often does not say whether the goods are new or used, where main sends such alerts too when nothing fails between. In the other two sets all 9 new ones are real falls.
+- No kind of shop in the three sets has fewer drops told than on main. Ten single drops are lost (2, 6 and 2), nine of them to the cooldown of an alert sent before: a true one eight times, a false one once. Restock alerts are the same in every history.
+- **Two of the lines fixed before the run are MISSED by the letter.** Both were accepted on the review of 2026-12-29, as the orchestrator's ruling, open to the owner.
+  - "No alert on a wrong price but the same wrong low price on both sides of a failure": 33 of the 34 new ones are that, 1 is not. The price had truly fallen to 140.70, and after a failure the shop showed 139.75. Accepted because the harm is two needless repeats of a true sale: 139.75, then 140.70 again.
+  - "Target alerts as on main, but for what follows from a drop told earlier": 11 of 96 target histories differ. Each begins with a target price far under the other shops', true, told across a failure: 0.5 to 3.5 h sooner in eight, and never told by main in three. Accepted because every new alert in the 11 is at a true price at or under the target.
+- **What it costs:** a shop that serves the same wrong low price on both sides of a failure alerts, and so does one that shows used goods there without saying so; the cooldown of such an alert can hide a real sale at a higher price for 12 h. An earlier review found two of its 42 kinds of shop, short sales that each open in trouble, where that loses more drops than the rule gains. A page redirected to another product, read while the shop's endpoint is silent, is such a wrong price (38 → 42 in that kind), also where the endpoint named the other product between.
+- 30 single breaks of the merged lines, each caught; one of them only after a test was added for it.
+- Not in this: two read paths still never confirm each other (P2-S8). Not verified: any real shop.
+
 ### 2026-12-29 · The corpus baseline taken once more, after PR 202 (P2-G1-f6)
 
 - After P2-C4-f1 (PR 202, the entry below) the corpus drill failed on main `229aebdb` on one check, as that entry says: a file of `reference-price` had been edited. All 1,003 cases of the baseline were there, unchanged and passing, and 19 cases were not counted, all passing.
@@ -119,6 +141,24 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **One stray "used"** at the read of the fall, on a page that then states nothing, loses the fall for good on a watch that takes used goods: new 300 four times, used 200, silent at 200. Where the page says new again it is told.
 - **Known gaps:** the watch's page does not say that a drop was held back: it can show the reference 300 and the price 200, and no alert was sent. A fall of one cent in the goods' own condition is enough (new 100, used 200 four times, new 99.99). And the other half is as on main: new 200, used 100, new 150, three reads each, sends nothing for the 150.
 - Not verified: a real shop, and how often a page changes its condition.
+
+### 2026-12-29 · "The model is back" is said only when a model call worked (P2-H4, PR 115)
+
+- Taken in by the orchestrator's ruling of 2026-12-29, open to the owner.
+- **Why:** the health check said "is back" whenever a run found nothing against an endpoint. A server that answered 503 to every call gave down, back, down, back.
+- **Now** an endpoint told as down is back once a model call to it has worked: a person's (an earlier run of the check saw three failed calls stand, none stands now, and no run since, the present one included, found something against the endpoint while fewer than three stood; held in memory, so a restart can end it), or one small probe of the check's own, sent only after a "down" and only where nothing else is found against the endpoint. Finding it down is as before and calls no model. Spec 5.7. A new run type, `health_probe`; no migration.
+- **What a probe can cost, in code:** one turn, one attempt, 30 s, 4,096 tokens in, 16 out, USD 0.05; one for an endpoint in a run of the check (every 15 minutes) and 96 in any 24 hours, counted from rows that are written before the call is sent. At Claude Haiku 5.5's prices an answered one is about USD 0.0000065, a failed one is booked at USD 0.00029.
+- No sweep, alert or delivery waits for the check or reads its result.
+- **Beside what main has learned since:**
+  - A clock set back (P2-S13a, P2-S13b): the check goes on in an outage, and a probe that is out ends within its limit. With the clock set back 6 hours in a long outage the probes stopped at 96 for 6 hours; before P2-S13b the check did not run at all in such hours.
+  - An alert without an answer (P2-S21a, P2-S21b): **a "down" that a push channel took without answering is sent again after the "back"**, and is then the last word on the phone (tried: back at minute 30, down at 31). Main's outbox does it with any two notices. Not mended here; it belongs to the next unit.
+- A run of the check that is cut ends at once by itself, also with a transport that ignores its signal (eight tests: both wires, the free request and the probe, no headers and no body). The race written for that is gone, and so is the test that expected otherwise, the one that failed on this pull request.
+- **The outage drill has four arms that count:** the server that answers its free record and refuses every call with 503 is now one of them, and each "back" needs a probe that the server heard.
+  Run on the merged tree (`904ef38c`): exit 0, 54 of 54 checks. "Down" at slot 2 (port closed, silent server) or 1 (where searches had opened the breakers), "back" at the first slot after the recovery in each arm; probes in the outage only at the 503 server, at slots 2, 3, 4, 6, 7 and 8. The same as before the merge.
+- 17 single breaks of the merged lines, 16 caught. The one left gives the check a run store of its own beside the process's: only the report of a failed heartbeat and the closing at shutdown differ, and a probe lasts 30 s.
+- **Worse than before in one case:** an endpoint the probe cannot show back (too dear for its USD 0.05, answers it with a 400, slower than its 30 s, or always 429) stays "down" though every call of a person's works, if no run saw three failed calls stand in the outage. The old rule said "is back" there at the first run that found nothing. In the review's test the new one had not said it after 672 runs, seven days with a call that worked before each, for the dear endpoint and the 400, nor after 60 runs for the slow one. Accepted by the orchestrator, open to the owner: in the review's 2,400 simulated histories the false "is back" notices fall from 896 to 149. The way out today is to delete the endpoint and create it again; but the probe on saving allows 20 s for the first reply, so a model that needs longer is saved switched off, with the old endpoint already gone. The next unit is to mend it.
+- **Known gaps:** two endpoints on one server still give two notices (the owner's ruling of 2026-12-23, one notice for an outage, is the next unit). An endpoint that answers the probe and fails real calls goes back and down for as long as that lasts. The drill plays no failed answer but the 503, and from its slot 6 on does not see a failure counted by the breaker.
+- Not verified: a real provider or a local server; how a provider bills a failed call; a real phone.
 
 ### 2026-12-25 · A push that waited no longer states a replaced price as the present one (P2-S24)
 
