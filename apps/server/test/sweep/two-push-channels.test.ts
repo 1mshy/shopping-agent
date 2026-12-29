@@ -7,9 +7,11 @@ import { schema } from '@agentic-dasher/db';
 import { and, eq, lt } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  alertEventKey,
   createChannelService,
   lastAcceptedAlert,
   recordEvent,
+  replaceWaiting,
   runOutboxPass,
 } from '../../src/notify/index.ts';
 import { checkListing } from '../../src/sweep/index.ts';
@@ -24,6 +26,7 @@ import {
   insertWatch,
   listingRow,
   MIN,
+  observationsOf,
   PROFILE,
   Script,
   TempDb,
@@ -255,6 +258,37 @@ it('only the older alert of the same watch and rule is replaced', async () => {
     .all()
     .filter((r) => ![phone, hook].includes(r.channelId));
   expect(inApp.map((r) => r.state)).toEqual(inApp.map(() => 'accepted'));
+});
+
+it('the same amount in another currency is another price', async () => {
+  const phone = channel('phone');
+  await read(9_000);
+  const [first] = alerts();
+  const o = schema.priceObservation;
+  const { id: _id, ...own } = observationsOf(tmp.db, listingId).at(-1) as typeof o.$inferSelect;
+  const recorded = (currency: 'USD' | 'CAD') => {
+    const observationId = tmp.db.orm
+      .insert(o)
+      .values({ ...own, currency })
+      .returning()
+      .get().id;
+    const key = alertEventKey({ kind: 'price_drop', watchId, observationId });
+    const event = { kind: 'price_drop' as const, key, watchId, listingId, observationId };
+    const { id } = recordEvent(tmp.db, { profileId: PROFILE, now: clock.now, event }).event;
+    replaceWaiting(tmp.db, id);
+    return id;
+  };
+  const usd = recorded('USD');
+  expect(waitingOn(phone)).toEqual([first?.id, usd]);
+  const cad = recorded('CAD');
+  expect(waitingOn(phone)).toEqual([usd, cad]);
+  // The app's own copy is not a push: each alert keeps its own.
+  const app = tmp.db.orm
+    .select()
+    .from(schema.channel)
+    .where(eq(schema.channel.type, 'in_app'))
+    .get();
+  expect(waitingOn(app?.id as number)).toEqual([first?.id, usd, cad]);
 });
 
 it('an alert that was replaced on its only channel does not count as told by the app alone', async () => {
