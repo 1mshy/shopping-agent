@@ -99,6 +99,26 @@ describe('the Catalog in the pipeline (S§5.3)', () => {
     });
   });
 
+  // P2-F7-f3: without its dots such a host is no address, and reading it as one ended the Catalog's part.
+  it.each(['..', '...', '....'])(
+    'reads the leads after one whose host is shop.1%s',
+    async (dots) => {
+      w = new World();
+      w.catalogLeads([{ url: `https://shop.1${dots}/p/1` }, { url: LEAD_OK }]);
+      w.reads.set(READ_OK, [{ read: { title: 'Crew Sock (shop page)', sticker: 2_500 } }]);
+      const svc = w.build({ catalog: w.catalog() });
+      const started = svc.start({ input: 'crew sock', origin: 'user' });
+      if (!started.ok) throw new Error('not started');
+      await w.finish(started.searchRunId);
+      expect(w.readCalls).toContain(READ_OK);
+      expect(w.logs.map((l) => l.event)).not.toContain('catalog_failed');
+      expect(w.coverage(started.searchRunId).find((s) => s.kind === 'catalog')).toMatchObject({
+        completed: true,
+        verified: 1,
+      });
+    },
+  );
+
   it('states the Catalog switched off when no source is configured', async () => {
     w = new World();
     const svc = w.build({ catalog: null });

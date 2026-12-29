@@ -1,7 +1,7 @@
 import type { ListingCurrency, ListingHistory } from '@agentic-dasher/shared';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
-import { historyLine, verdictRefusalText } from '../listing-view.ts';
+import { historyLine, lowestShown, verdictRefusalText } from '../listing-view.ts';
 import { t, worded } from '../strings.ts';
 import { formatTime, Message, type MoneyLike, MoneyText, WordedText } from '../ui.tsx';
 
@@ -63,6 +63,7 @@ export function HistoryPanel({
     history.currency ?? listingCurrency,
   );
   const verdict = detail?.verdict ?? null;
+  const lowest = lowestShown(verdict, history.points);
 
   return (
     <div>
@@ -79,7 +80,7 @@ export function HistoryPanel({
       {otherCurrency > 0 && currency !== null && (
         <p className="muted">{t.otherCurrencyPoints(otherCurrency, currency)}</p>
       )}
-      <dl className="facts">
+      <dl className="facts history">
         <dt>{t.latestPrice}</dt>
         <dd>
           {latest !== null && currency !== null ? (
@@ -112,11 +113,11 @@ export function HistoryPanel({
             </dd>
           </>
         )}
-        {verdict?.lowestRecorded && (
+        {lowest !== null && (
           <>
-            <dt>{t.lowestRecorded}</dt>
+            <dt>{lowest.label}</dt>
             <dd>
-              <MoneyText value={verdict.lowestRecorded.price} />
+              <MoneyText value={lowest.price} />
             </dd>
           </>
         )}

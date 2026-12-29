@@ -8,6 +8,7 @@ import {
   LOST_STEP_ENDS,
   MATCH_RELATIONS,
   MODEL_STEPS,
+  NOTIFICATION_KINDS,
   ONLY_PASTED_REASONS,
   READ_FAILURE_CAUSES,
   REFERENCE_KINDS,
@@ -37,7 +38,7 @@ describe('the tracked variant line (S§5.12)', () => {
 describe('a gone listing (S§5.8 gone listings)', () => {
   it('says why the page is gone and what the watch does about it', () => {
     expect(t.goneLine(t.goneReason.redirected_listing ?? null, 'Nov 29, 2026, 10:30 PM')).toBe(
-      'Gone since Nov 29, 2026, 10:30 PM: the link now opens a list of products (a collection, category or search). It is checked once a week and comes back on its own if the page answers again; meanwhile the watch looks for the product again, on this store first.',
+      'Gone since Nov 29, 2026, 10:30 PM: the link now opens a list of products (a collection, category or search). It is checked once a week and comes back on its own if the page shows this product again; meanwhile the watch looks for the product again, on this store first.',
     );
     expect(t.goneLine(null, 'today')).toContain('the product page is gone');
   });
@@ -60,6 +61,7 @@ describe('every code the watch page shows has words (M1)', () => {
     ['lookup errors', WATCH_LOOKUP_ERRORS, t.lookupErrorText],
     ['reference kinds', REFERENCE_KINDS, t.referenceKind],
     ['trust tiers', TRUST_TIERS, t.trustTier],
+    ['kinds of notification', NOTIFICATION_KINDS, t.alertKind],
     ['gone reasons', GONE_REASONS, t.goneReason],
     ['deal verdicts', DEAL_VERDICTS, t.verdictLabel],
     ['store read states', STORE_READ_STATES, t.search.readState],

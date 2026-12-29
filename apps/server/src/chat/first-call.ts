@@ -1,6 +1,8 @@
-// How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): older
-// messages are left out, the oldest first, until the harness would send the first call with its
-// tools.
+// How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): the
+// facts that the carried calls were given last are left out first (carried-more.ts), then what every
+// search made of the named listings, then what was given in the carried calls' room of its own, then
+// what older answers carry, then older messages, the oldest first, until the harness would send the
+// first call with its tools.
 //
 // The harness is asked, not copied: a rehearsal runs its own loop on the same options, up to where
 // it either sends that call or finds that the money does not cover it. What it reserves for a call,
@@ -9,8 +11,10 @@
 // "Endpoint service"), which a question about money must not use up.
 import { type AgentOptions, runAgent } from '@agentic-dasher/agent';
 import { type Message, type UserMessage, wireFailure } from '@agentic-dasher/llm';
+import { type Carried, sayOlder } from './carried-fit.ts';
 import type { StoredMessage } from './store.ts';
-import { transcriptOf } from './transcript.ts';
+import { newestOf, transcriptOf } from './transcript.ts';
+import type { Untold } from './untold.ts';
 
 /** What the run and its rehearsals have in common: all that decides whether a call fits. */
 export type ChatCall = Omit<AgentOptions<null>, 'messages' | 'signal' | 'onEvent'>;
@@ -42,18 +46,99 @@ async function firstCallFits(call: ChatCall, messages: readonly Message[]): Prom
 }
 
 /**
- * The transcript to send: `transcriptOf`'s, less the oldest messages while the first call does not
- * fit, beginning at one the person wrote. The message the run answers is always there, so when that
- * alone does not fit, the run itself finds it.
+ * What the oldest answer among those sent that carries calls carries, taken off; the first record that
+ * is left says that the calls before it are not here.
+ */
+function lighter(sent: readonly Message[], messages: readonly StoredMessage[], carried: Carried) {
+  const first = sent.find((m) => m.role === 'tool_result');
+  if (first === undefined) return null;
+  const oldest = messages.findIndex((m) => carried.get(m.id)?.includes(first));
+  const newer = messages.slice(oldest + 1).map((m) => m.id);
+  const left = [...carried].filter(([id]) => newer.includes(id));
+  return new Map(left.map(([id, calls], i) => [id, i === 0 ? sayOlder(calls) : calls]));
+}
+
+/**
+ * The list of ids beside all the calls. What these were given last of all took what the list had left, so
+ * it is made as it was then.
+ */
+const listBeside = (messages: readonly StoredMessage[], carried: Carried, untold: Untold) =>
+  untold.withSearches(newestOf(messages), carried.withoutFacts ?? carried);
+
+/**
+ * The output limit of the run: the call's own where half of the run's money covers the first call with
+ * all that there is to send, else `least`. Half, for the later calls need the same room again: where it
+ * is gone the harness forces a final answer, which is not sent back for repair, so a reply with a figure
+ * in it, mended at `least`, was lost. So a higher limit takes nothing out of what is sent, and no
+ * endpoint is too dear for it that is not too dear at `least`. An endpoint known to write less than the
+ * call's own is asked for `least` as well.
+ */
+export async function outputLimit(
+  call: ChatCall,
+  least: number,
+  messages: readonly StoredMessage[],
+  head: UserMessage,
+  carried: Carried,
+  note: string | null,
+  untold: Untold,
+): Promise<number> {
+  const known = call.endpoint.endpoint.capabilities.maxOutputTokens;
+  if (known !== null && known < call.maxOutputTokens) return least;
+  const { maxSpend } = call.budget;
+  const amountNanos = Math.floor(maxSpend.amountNanos / 2);
+  const half = { ...call, budget: { ...call.budget, maxSpend: { ...maxSpend, amountNanos } } };
+  const notes = [note, listBeside(messages, carried, untold)];
+  const whole = transcriptOf(
+    messages,
+    head,
+    carried,
+    notes.filter((n) => n !== null),
+  );
+  return (await firstCallFits(half, whole)) ? call.maxOutputTokens : least;
+}
+
+/**
+ * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less what the
+ * list of `untold` says of the searches of a named listing, then less what has a room of its own, then
+ * less what the oldest answers carry, then less what `untold` says of the ids that leaves, then less the
+ * oldest messages, beginning at one the person wrote: no word of the conversation goes for a carried
+ * call. The message the run answers is always there, so when that alone does not fit, the run itself
+ * finds it. Before all of these go the facts that were given last (`withoutFacts`): nothing else gives
+ * way for them.
  */
 export async function affordableTranscript(
   call: ChatCall,
   messages: readonly StoredMessage[],
   head: UserMessage,
+  carried: Carried,
+  note: string | null,
+  untold: Untold,
 ): Promise<Message[]> {
-  let sent = transcriptOf(messages, head);
+  let kept = messages;
+  let calls: Carried = carried;
+  let list = listBeside(kept, carried, untold);
+  let plain = untold(newestOf(kept), calls);
+  const transcript = () =>
+    transcriptOf(
+      kept,
+      head,
+      calls,
+      [note, list].filter((n) => n !== null),
+    );
+  let sent = transcript();
   while (sent.length > 1 && !(await firstCallFits(call, sent))) {
-    sent = transcriptOf(messages.slice(1 - sent.length), head);
+    const less = calls.withoutMore ?? lighter(sent, kept, calls);
+    if (calls.withoutFacts) calls = calls.withoutFacts;
+    else if (list !== plain) list = plain;
+    else if (less !== null) {
+      calls = less;
+      plain = untold(newestOf(kept), calls);
+      list = plain;
+    } else if (list !== null) {
+      plain = null;
+      list = null;
+    } else kept = kept.slice(1 - sent.length);
+    sent = transcript();
   }
   return sent;
 }

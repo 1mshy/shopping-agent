@@ -275,8 +275,13 @@ export function createChatStore(deps: {
   function checkPins(profileId: number, { listings, headlines }: ReplyPins): void {
     const all = [...listings, ...headlines.flatMap(({ offer }) => offer ?? [])];
     const reads = new Map<number, number>();
-    for (const { listingId, observationId, judged } of all) {
-      for (const id of [observationId, judged?.observationId ?? null]) {
+    const madeBy = ({ judged, alsoJudged = [] }: (typeof all)[number]) => [
+      ...(judged === null ? [] : [judged]),
+      ...alsoJudged,
+    ];
+    for (const pin of all) {
+      const { listingId, observationId } = pin;
+      for (const id of [observationId, ...madeBy(pin).map((j) => j.observationId)]) {
         if (id === null) continue;
         if ((reads.get(id) ?? listingId) !== listingId) throw new Error(WRONG_PIN);
         reads.set(id, listingId);
@@ -286,7 +291,7 @@ export function createChatStore(deps: {
     const o = schema.priceObservation;
     const searchIds = new Set([
       ...headlines.map((h) => h.searchId),
-      ...all.flatMap(({ judged }) => judged?.searchId ?? []),
+      ...all.flatMap(madeBy).map((j) => j.searchId),
     ]);
     const searches = db.orm
       .select({ id: search.id })

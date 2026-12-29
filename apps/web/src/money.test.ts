@@ -1,10 +1,9 @@
-import { MINOR_UNIT_CURRENCIES } from '@agentic-dasher/shared';
+import { currencyMark, MINOR_UNIT_CURRENCIES } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 // The server's own functions, for this test only: what the web reads and shows must be what they mean.
 import { minorUnitExponent, moneyToDecimal } from '../../../packages/core/src/money.ts';
 import {
   basisPointsToPercent,
-  currencyMark,
   exponentOf,
   formatMoney,
   minorToDecimal,

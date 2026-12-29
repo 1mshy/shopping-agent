@@ -48,7 +48,8 @@ describe('a reply is checked on every way it can come (invariant 1)', () => {
   it('as the server stops: a good one is stored, a refused one is not', async () => {
     for (const [text, stored] of [
       [REPLY, { ending: null, text: REPLY }],
-      [FIGURE, { ending: 'figures', text: SENTENCES.figures }],
+      // It would be written once more (P2-8d), which the stop ends: the person is told to ask again.
+      [FIGURE, { ending: 'server_stopped', text: SENTENCES.server_stopped }],
     ] as const) {
       // A service that has stopped takes no more messages, so each has its own.
       const runs = t.process();

@@ -1,20 +1,29 @@
 // One watch with its listings (GET /api/watches/:id): controls, rules, per-listing actions, history.
 import type {
+  ProductNumberResponse,
   SettingsResponse,
   WatchDetail,
   WatchListingView,
   WatchView,
 } from '@agentic-dasher/shared';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { describeFailure, request } from '../http.ts';
+import { ApiFailure, describeFailure, request } from '../http.ts';
 import {
+  atTargetText,
   availabilityText,
+  checkNowText,
+  checkUnderWay,
+  endedText,
   goneRunText,
+  heldText,
   listingHeading,
   otherCurrencyText,
   priceShown,
+  productOffer,
+  refusedText,
   showsCondition,
   sortListings,
+  takenText,
   trustPoints,
 } from '../listing-view.ts';
 import {
@@ -28,64 +37,185 @@ import { t, worded } from '../strings.ts';
 import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
 import { HistoryPanel } from './History.tsx';
 import { LookupLine } from './Watches.tsx';
+import { noAlertHere, watchAlertsText } from './watch-alerts.ts';
 
 const REFETCH_AFTER_MS = 4000;
 
-function Rules({
+/** What stands in the target field, and the currency its label names for it; none for no amount. */
+interface TargetField {
+  readonly text: string;
+  readonly currency: string | null;
+}
+interface Fields {
+  readonly drop: string;
+  readonly target: TargetField;
+  readonly restock: boolean;
+}
+
+/**
+ * The edits whose `data` is just what they put in. A keyboard that composes a word gives the whole
+ * word again at each key, so its `data` does not say that the rest was replaced.
+ */
+const PUTS_IN: ReadonlySet<string> = new Set(['insertText', 'insertFromPaste']);
+
+const sameTarget = (a: TargetField, b: TargetField) =>
+  a.text === b.text && a.currency === b.currency;
+
+/** The fields that are not as in `from`. */
+function differing(fields: Partial<Fields>, from: Fields): Partial<Fields> {
+  const { drop, target, restock } = fields;
+  return {
+    ...(drop !== undefined && drop !== from.drop && { drop }),
+    ...(target !== undefined && !sameTarget(target, from.target) && { target }),
+    ...(restock !== undefined && restock !== from.restock && { restock }),
+  };
+}
+
+export function Rules({
   watch,
+  listings,
   marketCurrency,
+  onSave,
   onSaved,
+  onStale,
 }: {
   watch: WatchView;
+  listings: readonly WatchListingView[];
   marketCurrency: string | null;
-  onSaved: () => void;
+  /** Save was pressed: what the page said of the one before no longer holds. */
+  onSave: () => void;
+  /** The watch as the server saved it. */
+  onSaved: (watch: WatchView) => void;
+  /** The server refused what this page still offered: reads the watch again. */
+  onStale: () => Promise<void>;
 }) {
   const target = watch.rules.targetPrice;
-  // The watch's currency is adopted from its first real read; a target is typed in that currency.
-  // Before that read, the user's market currency is the one a target is written in (the server
-  // flags a mismatch later: `targetCurrencyMismatch`). Nothing is ever converted.
-  const currency = watch.currency ?? target?.currency ?? marketCurrency;
-  const exponent = currency === null ? null : exponentOf(currency);
-  const [drop, setDrop] = useState(
-    watch.rules.dropBasisPoints === null ? '' : basisPointsToPercent(watch.rules.dropBasisPoints),
-  );
-  const [targetText, setTargetText] = useState(
-    target === null ? '' : minorToDecimal(target.amountMinor, exponentOf(target.currency) ?? 0),
-  );
-  const [restock, setRestock] = useState(watch.rules.restock);
-  const [error, setError] = useState<string | null>(null);
+  const saved: Fields = {
+    drop:
+      watch.rules.dropBasisPoints === null ? '' : basisPointsToPercent(watch.rules.dropBasisPoints),
+    target:
+      target === null
+        ? { text: '', currency: null }
+        : {
+            text: minorToDecimal(target.amountMinor, exponentOf(target.currency) ?? 0),
+            currency: target.currency,
+          },
+    restock: watch.rules.restock,
+  };
+  // What the person changed and has not saved, field by field: it stays when the watch is read
+  // again, while a field they left alone follows what is saved (P2-V1).
+  const [changed, setChanged] = useState<Partial<Fields>>({});
+  const { drop, target: inField, restock } = { ...saved, ...changed };
   const [busy, setBusy] = useState(false);
+  /** How often Save was pressed: a refusal that is the same again is announced again. */
+  const [saves, setSaves] = useState(0);
+  // During a save, what will be saved is not known yet: a field put back to its old value is kept
+  // as typed until the answer comes.
+  const change = (field: Partial<Fields>) =>
+    setChanged((now) => (busy ? { ...now, ...field } : differing({ ...now, ...field }, saved)));
+  /** What the server answered to a save that failed. */
+  const [error, setError] = useState<string | null>(null);
+  /** The field a save was stopped for: its error stands while that field is still wrong. */
+  const [stopped, setStopped] = useState<'drop' | 'target' | null>(null);
+
+  // A new amount is one of the watch's currency, adopted from its first real read. Before that read
+  // it is one of the saved target's, else of the user's market. A saved target nobody changed keeps
+  // its own, and is not sent. Nothing is ever converted.
+  const beforeFirstRead = target?.currency ?? marketCurrency;
+  const newCurrency = watch.currency ?? beforeFirstRead;
+  const targetChanged = !sameTarget(inField, saved.target);
+  const currency = inField.currency ?? newCurrency;
+  const exponent = currency === null ? null : exponentOf(currency);
+
+  /**
+   * An amount keeps its currency however it is edited, a saved one too, and also when the watch
+   * takes another one meanwhile. A new one begins once nothing of it is left: the field was empty,
+   * or this edit put in all that stands there now. The saved digits brought back by an undo are no
+   * new amount: they are the saved target.
+   */
+  function typeTarget(text: string, edit: InputEvent) {
+    if (text.trim() === '') return change({ target: { text, currency: null } });
+    if (
+      (edit.inputType === 'historyUndo' || edit.inputType === 'historyRedo') &&
+      text === saved.target.text
+    ) {
+      return change({ target: saved.target });
+    }
+    const begun = PUTS_IN.has(edit.inputType) && edit.data === text ? null : inField.currency;
+    change({ target: { text, currency: begun ?? newCurrency } });
+  }
+
+  // What is typed, before it is saved: null for nothing, or for what is no amount above zero.
+  const typed = exponent === null ? null : parseAmount(inField.text, exponent);
+  // An amount in another currency than the watch's: a saved one is never compared, so it is not met
+  // either, and a typed one is not saved (the server refuses it: 409).
+  const clash =
+    inField.currency !== null && watch.currency !== null && inField.currency !== watch.currency
+      ? ([inField.currency, watch.currency] as const)
+      : null;
+  const alreadyMet =
+    currency === null || typed === null || typed <= 0 || clash !== null
+      ? null
+      : atTargetText(watch, listings, { amountMinor: typed, currency });
+  /** The field's currency, wherever it is not the one a person here would expect. */
+  const note =
+    clash !== null
+      ? (targetChanged ? t.targetTypedIn : t.targetMismatch)(...clash)
+      : watch.currency !== null && beforeFirstRead !== null && watch.currency !== beforeFirstRead
+        ? t.targetIn(watch.currency)
+        : null;
+
+  const basisPoints = drop.trim() === '' ? null : percentToBasisPoints(drop);
+  const wrong = {
+    drop:
+      drop.trim() !== '' && (basisPoints === null || basisPoints <= 0 || basisPoints >= 10_000)
+        ? t.dropInvalid
+        : null,
+    target: !targetChanged
+      ? null
+      : clash !== null
+        ? t.targetNotSaved(...clash)
+        : inField.text.trim() !== '' &&
+            (typed === null || typed <= 0) &&
+            currency !== null &&
+            exponent !== null
+          ? t.targetInvalid(currency, exponent)
+          : null,
+  };
+  // What the server said of a refused save stands, whatever is in the fields by then, until the
+  // form's own "Nothing was saved" says it better: then for good.
+  const unsaved = stopped === 'target' && clash !== null ? wrong.target : null;
+  useEffect(() => {
+    if (unsaved !== null && error !== null) setError(null);
+  }, [unsaved, error]);
+  const failure = unsaved ?? error ?? (stopped === null ? null : wrong[stopped]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    onSave();
+    setSaves((n) => n + 1);
     setError(null);
-    const body: Record<string, unknown> = { restock };
-    if (drop.trim() === '') body.dropBasisPoints = null;
-    else {
-      const bp = percentToBasisPoints(drop);
-      if (bp === null || bp <= 0 || bp >= 10_000) {
-        setError(t.dropInvalid);
-        return;
-      }
-      body.dropBasisPoints = bp;
-    }
-    if (currency !== null && exponent !== null) {
-      if (targetText.trim() === '') body.targetPrice = null;
-      else {
-        const minor = parseAmount(targetText, exponent);
-        if (minor === null || minor <= 0) {
-          setError(t.targetInvalid(currency, exponent));
-          return;
-        }
-        body.targetPrice = { amountMinor: minor, currency };
-      }
+    const at = wrong.drop !== null ? 'drop' : wrong.target !== null ? 'target' : null;
+    setStopped(at);
+    if (at !== null) return;
+    const body: Record<string, unknown> = { restock, dropBasisPoints: basisPoints };
+    if (targetChanged && currency !== null && exponent !== null) {
+      body.targetPrice = typed === null ? null : { amountMinor: typed, currency };
     }
     setBusy(true);
     try {
-      await request('PATCH', `/watches/${watch.id}`, body);
-      onSaved();
+      const answer = await request<{ watch: WatchView }>('PATCH', `/watches/${watch.id}`, body);
+      onSaved(answer.watch);
+      // Now saved, unless it was changed again meanwhile.
+      setChanged((now) => differing(now, { drop, target: inField, restock }));
     } catch (err) {
-      setError(describeFailure(err));
+      setChanged((now) => differing(now, saved));
+      // A 409 is about the watch as it is now, which this page does not show yet.
+      const refused = err instanceof ApiFailure && err.status === 409 ? err.code : null;
+      if (refused !== null) await onStale();
+      if (refused === 'currency_mismatch') setStopped('target');
+      const said = describeFailure(err);
+      setError(refused === 'currency_mismatch' ? t.nothingSaved(said) : said);
     } finally {
       setBusy(false);
     }
@@ -95,27 +225,57 @@ function Rules({
     <form className="card" onSubmit={submit}>
       <h2>{t.rulesTitle}</h2>
       <label htmlFor="drop">{t.dropLabel}</label>
-      <input id="drop" inputMode="decimal" value={drop} onChange={(e) => setDrop(e.target.value)} />
+      <input
+        id="drop"
+        inputMode="decimal"
+        value={drop}
+        onChange={(e) => change({ drop: e.target.value })}
+      />
       <label htmlFor="target">{t.targetLabel(currency)}</label>
       <input
         id="target"
         inputMode="decimal"
-        value={targetText}
-        disabled={currency === null || exponent === null}
-        onChange={(e) => setTargetText(e.target.value)}
+        value={inField.text}
+        disabled={newCurrency === null || exponentOf(newCurrency) === null}
+        aria-describedby="target-note"
+        // Not onChange: React does not call that when the same digits are typed over themselves.
+        onInput={(e) => typeTarget(e.currentTarget.value, e.nativeEvent as InputEvent)}
       />
-      {watch.targetCurrencyMismatch && <p className="msg warn">{t.targetMismatch}</p>}
+      <div id="target-note">
+        <Message kind={clash === null ? 'muted' : 'warn'} text={note} />
+      </div>
+      {alreadyMet !== null && <p className="muted">{alreadyMet}</p>}
       <label className="inline">
-        <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={restock}
+          onChange={(e) => change({ restock: e.target.checked })}
+        />
         {t.restockLabel}
       </label>
-      <Message kind="error" text={error} />
+      <Message kind="error" text={failure} nth={saves} />
       <div className="actions">
         <button type="submit" className="primary" disabled={busy || watch.status === 'archived'}>
           {busy ? t.saving : t.save}
         </button>
       </div>
     </form>
+  );
+}
+
+/** The watch's reference price and how it came, in the words of the list of watches. */
+export function ReferenceLine({ watch }: { watch: WatchView }) {
+  const reference = watch.reference;
+  return (
+    <p>
+      {t.reference}: <MoneyText value={reference?.price ?? null} empty={t.referenceNone} />
+      {reference !== null && (
+        <span className="muted">
+          {' '}
+          (<WordedText value={worded(t.referenceKind, reference.kind, t.referenceKindUnknown)} />)
+        </span>
+      )}
+    </p>
   );
 }
 
@@ -266,22 +426,104 @@ function VariantLine({
   );
 }
 
-function ListingCard({
-  watchId,
+/**
+ * "This is still my product", and the same taken back (S§5.8): each button beside what it does, the
+ * answer beside them, and above them that such a word ended by itself. The press sends the two
+ * numbers this page shows, so one that is old changes nothing. Mounted also with nothing to offer, so
+ * that the answer is announced.
+ */
+function ProductNumber({
+  watch,
+  listing,
+  onDone,
+}: {
+  watch: WatchView;
+  listing: WatchListingView;
+  /** The answer is here: the button pressed goes away with it. */
+  onDone: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const offer = productOffer(listing, watch);
+  const taken = takenText(listing, watch, formatTime);
+  const ended = endedText(listing, watch, formatTime);
+  const id = `product-${listing.listingId}`;
+
+  async function give(to: string, done: string) {
+    // Not `disabled` meanwhile: that would take the focus off the button.
+    if (busy) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const answer = await request<ProductNumberResponse>(
+        'POST',
+        `/watches/${watch.id}/listings/${listing.listingId}/product`,
+        { from: listing.product?.now, to },
+      );
+      setNotice(answer.changed ? done : t.product.unchanged);
+      onDone();
+    } catch (err) {
+      setError(describeFailure(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const button = (hint: string, to: string, name: string, done: string) => (
+    <div className="actions">
+      <button
+        type="button"
+        aria-disabled={busy}
+        aria-describedby={hint}
+        onClick={() => give(to, done)}
+      >
+        {name}
+      </button>
+    </div>
+  );
+  return (
+    <div>
+      {ended !== null && <p className="muted">{ended}</p>}
+      {offer !== null && (
+        <>
+          <p id={`${id}-offer`}>{offer.hint}</p>
+          {button(`${id}-offer`, offer.to, t.product.take, t.product.took)}
+        </>
+      )}
+      {taken !== null && (
+        <>
+          <p id={`${id}-taken`} className="muted">
+            {taken.text}
+          </p>
+          {taken.back !== null &&
+            button(`${id}-taken`, taken.back, t.product.takeBack, t.product.tookBack)}
+        </>
+      )}
+      <Message kind="error" text={error} />
+      <Message kind="ok" text={notice} />
+    </div>
+  );
+}
+
+export function ListingCard({
+  watch,
   listing,
   onChanged,
   archived,
 }: {
-  watchId: number;
+  watch: WatchView;
   listing: WatchListingView;
   onChanged: () => void;
   archived: boolean;
 }) {
+  const watchId = watch.id;
   const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [busy, setBusy] = useState(false);
+  const held = heldText(listing);
 
   async function act(action: 'exclude' | 'track' | 'wrong-match' | 'unblock') {
     setError(null);
@@ -295,9 +537,9 @@ function ListingCard({
       );
       if (action === 'unblock') {
         setNotice(answer?.changed === false ? t.unblockedNothing : t.unblocked);
-        // The button goes away with the gone state: keep focus on this listing.
-        headingRef.current?.focus();
       }
+      // The button goes away with what it ended: keep focus on this listing.
+      if (action === 'unblock' || held !== null) headingRef.current?.focus();
       onChanged();
     } catch (err) {
       setError(describeFailure(err));
@@ -310,6 +552,8 @@ function ListingCard({
   const observed = showsCondition(listing);
   const otherCurrency = otherCurrencyText(listing, formatTime);
   const goneRun = goneRunText(listing, formatTime);
+  const noAlert = noAlertHere(listing, watch);
+  const refused = refusedText(listing, watch);
   return (
     <article className={listing.role === 'excluded' ? 'card past' : 'card'}>
       <h3 ref={headingRef} tabIndex={-1}>
@@ -340,6 +584,17 @@ function ListingCard({
       )}
       {goneRun !== null && <p className="msg warn">{goneRun}</p>}
       {listing.blocked && <p className="muted">{t.blockedLine}</p>}
+      {refused !== null && <p className="msg warn">{refused}</p>}
+      <ProductNumber
+        watch={watch}
+        listing={listing}
+        onDone={() => {
+          headingRef.current?.focus();
+          onChanged();
+        }}
+      />
+      {held !== null && <p className="msg warn">{held}</p>}
+      {noAlert !== null && <p className="msg warn">{noAlert}</p>}
       <TrustPointsList reasons={listing.trustReasons ?? []} />
       <VariantLine watchId={watchId} listing={listing} onChanged={onChanged} archived={archived} />
       <p>
@@ -393,9 +648,9 @@ function ListingCard({
             {t.exclude}
           </button>
         )}
-        {listing.role !== 'tracked' && (
+        {(listing.role !== 'tracked' || held !== null) && (
           <button type="button" disabled={busy || archived} onClick={() => act('track')}>
-            {t.track}
+            {held === null ? t.track : t.alertToo}
           </button>
         )}
         <button type="button" disabled={busy || archived} onClick={() => act('wrong-match')}>
@@ -420,14 +675,17 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [version, setVersion] = useState(0);
+  /** Counts the reads of the page: an answer that a later read overtook is not shown. */
+  const newest = useRef(0);
 
   const load = useCallback(async () => {
+    newest.current += 1;
+    const mine = newest.current;
     try {
-      setDetail(await request<WatchDetail>('GET', `/watches/${id}`));
-      setVersion((v) => v + 1);
+      const read = await request<WatchDetail>('GET', `/watches/${id}`);
+      if (mine === newest.current) setDetail(read);
     } catch (err) {
-      setError(describeFailure(err));
+      if (mine === newest.current) setError(describeFailure(err));
     }
   }, [id]);
 
@@ -467,10 +725,18 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
     setError(null);
     setBusy(true);
     try {
-      await request('POST', '/refresh', {});
-      setNotice(t.checkQueued);
-      setTimeout(() => {
-        void load();
+      const answer = await request<{ watch?: unknown }>('POST', '/refresh', { watchId: id });
+      const said = checkNowText(answer?.watch, formatTime);
+      setNotice(said);
+      if (!checkUnderWay(answer?.watch)) {
+        await load();
+        setBusy(false);
+        return;
+      }
+      setTimeout(async () => {
+        await load();
+        // It said that the page would refresh; a notice given since then stays.
+        setNotice((now) => (now === said ? null : now));
         setBusy(false);
       }, REFETCH_AFTER_MS);
     } catch (err) {
@@ -493,6 +759,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
 
   const { watch, listings } = detail;
   const archived = watch.status === 'archived';
+  const alerts = watchAlertsText(watch, listings);
   return (
     <section>
       <button type="button" onClick={onBack}>
@@ -505,9 +772,8 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         </span>
         <LookupLine watch={watch} />
       </div>
-      <p>
-        {t.reference}: <MoneyText value={watch.reference?.price ?? null} empty={t.referenceNone} />
-      </p>
+      <Message kind={alerts?.kind ?? 'muted'} text={alerts?.text ?? null} />
+      <ReferenceLine watch={watch} />
       <p className="muted">
         {t.counts(watch.counts.tracked, watch.counts.candidate, watch.counts.excluded)}
       </p>
@@ -550,20 +816,24 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
       <Message kind="error" text={error} />
       <Message kind="ok" text={notice} />
       <Rules
-        key={version}
+        key={watch.id}
         watch={watch}
+        listings={listings}
         marketCurrency={marketCurrency}
-        onSaved={() => {
+        onSave={() => setNotice((now) => (now === t.rulesSaved ? null : now))}
+        onSaved={(saved) => {
           setNotice(t.rulesSaved);
+          setDetail((now) => (now === null ? now : { ...now, watch: saved }));
           void load();
         }}
+        onStale={load}
       />
       <h2>{t.listingsTitle}</h2>
       {listings.length === 0 && <p className="muted">{t.noListings}</p>}
       {sortListings(listings).map((l) => (
         <ListingCard
           key={l.listingId}
-          watchId={watch.id}
+          watch={watch}
           listing={l}
           onChanged={load}
           archived={archived}

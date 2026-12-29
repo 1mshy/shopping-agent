@@ -14,6 +14,7 @@ import { devAsk, devListing } from './candidates.ts';
 import type { Open } from './files.ts';
 import { type Proportion, proportion } from './limits.ts';
 import { asSent, type Batch, grouped, inTrials, TRIALS } from './plan.ts';
+import { promptText } from './report.ts';
 import { type Ask, decide, isOpened, isRulesOnlyExact, type Listing } from './rows.ts';
 import { type Verdicts, verdictsOf } from './score.ts';
 import type { Select } from './selection.ts';
@@ -165,6 +166,7 @@ export function noMustReport(
   });
   return `${[
     `P2-J2, asked with no must-have: ${last.length} of ${plan.planned.length} batches recorded, ${last.filter((r) => r.status === 'failed').length} failed, ${last.filter((r) => r.status === 'partial').length} partial`,
+    promptText(records),
     ...(again === 0
       ? []
       : [`Not final: ${again} batches got no reply, and are asked once more on a restart.`]),

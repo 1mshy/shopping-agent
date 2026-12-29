@@ -112,7 +112,8 @@ export function errorBackoff(errors: number, intervalMs: number): number {
  * - `multiple_prices`: `multiple_prices`.
  * - `no_price`, `unreadable_price`, `variant_not_found`, `converted_currency`,
  *   `no_structured_data`: `no_price` — the page was there and gave no usable price for the listing
- *   asked. The exact reason and detail stay in the failed read's log record.
+ *   asked. The exact reason and detail stay in the failed read's log record. Where what answered was
+ *   not the listing's product, check.ts names that instead (`refusalCause`).
  */
 export function failureCause(
   result: Extract<ListingReadResult, { kind: 'failed' }>,

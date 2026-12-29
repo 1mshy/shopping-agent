@@ -105,6 +105,8 @@ export {
   type SearchResult,
 } from './rank.ts';
 export {
+  askedConditionOf,
+  statedConditionOf,
   TITLE_CONDITIONS,
   type TitleCondition,
   titleConditionOf,

@@ -16,6 +16,13 @@ export type DeliveryRow = typeof schema.delivery.$inferSelect;
  */
 export const PARKED_AT = '9999-12-31T23:59:59.999Z';
 
+/**
+ * The next_attempt_at of a pending delivery that a later price alert of its watch at the same price
+ * has replaced on its channel (`replaceWaiting`): never due either. Unlike a parked one it still
+ * counts as waiting (gating.ts): its price is on its way there with the later alert.
+ */
+export const REPLACED_AT = '9999-12-31T23:59:59.998Z';
+
 /** The S§4 timestamp form. */
 export function iso(ms: number): string {
   return new Date(Math.floor(ms)).toISOString();

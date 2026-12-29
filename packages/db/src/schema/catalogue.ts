@@ -10,6 +10,7 @@ import type {
   IsShop,
   ListingChannel,
   ListingCurrency,
+  ListingOtherProduct,
   ListingReadIdentifiers,
   MatchRelation,
   ObservationOrigin,
@@ -136,6 +137,12 @@ export const listing = sqliteTable(
     // Migration 0009 (S§5.8 "Gone listings"): the brand, MPN and GTIN its reads stated, the
     // latest stated value of each; null until a read states one.
     identifiers: text('identifiers_json', { mode: 'json' }).$type<ListingReadIdentifiers>(),
+    // Migration 0018 (S§5.8 "Another product at the listing's address"): the platform's own id of
+    // the product, as its endpoint stated it; null until an answer known to be the listing's.
+    platformProductId: text('platform_product_id'),
+    // Migration 0019 (the same section): another product id the shop answered with, and what a
+    // person said of it. A JSON object; null for none.
+    otherProduct: text('other_product_json', { mode: 'json' }).$type<ListingOtherProduct>(),
   },
   (t) => [unique().on(t.storeId, t.urlCanonical), index('listing_product_idx').on(t.productId)],
 );

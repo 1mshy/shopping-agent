@@ -13,11 +13,12 @@
 //
 // An assistant's text reaches a client only as segments: the model's words, which code checked for
 // figures, and references code filled from stored rows when it answered. A title and a host are text
-// a store wrote. Everything here is shown as plain text.
+// a store wrote, and what a search looked for (`ConversationSearch`) is the model's, checked for no
+// figure. Everything here is shown as plain text.
 import { z } from 'zod';
 import { Id, type Timestamp } from './common.ts';
 import type { Money } from './money.ts';
-import type { Availability, Condition, MatchRelation } from './vocab.ts';
+import type { Availability, Condition, MatchRelation, SearchRunStatus } from './vocab.ts';
 import type { WatchStatus } from './watch-api.ts';
 
 /** The longest message a person can post, in characters (code points). */
@@ -68,6 +69,11 @@ export const CHAT_REFERENCE_KINDS = [
   'headline',
   'watch',
   'proposal',
+  // Of a search of the conversation's: what it looked for, and its counts.
+  'asked',
+  'shops',
+  'qualified',
+  'found',
 ] as const;
 export type ChatReferenceKind = (typeof CHAT_REFERENCE_KINDS)[number];
 
@@ -85,8 +91,9 @@ export interface ChatRead {
   readonly readAt: Timestamp;
   readonly availability: Availability;
   /**
-   * As the search that made the read stored it: the first condition any read of the page had stated
-   * by then, `unknown` when none had. Null when it is not recorded, as for a watch's own read.
+   * As the search that made the read stored it: what this read stated, or, where it stated none, what
+   * a read of the page had stated last by then, `unknown` when none had (in a result stored before
+   * P2-C3, the first the listing had adopted). Null when it is not recorded, as for a watch's own read.
    */
   readonly condition: Condition | null;
 }
@@ -124,6 +131,12 @@ export interface ChatPriced extends ChatListingName {
   readonly read: ChatRead | null;
   /** Null, when kept: no search of the person's held the listing. */
   readonly judged: ChatJudged | null;
+  /**
+   * What other searches of the person's had said otherwise of the listing when the reply was checked,
+   * newest first: `judged` is one search's word, and that may have looked for another product than the
+   * words speak of. Absent where none had, and where this was not kept.
+   */
+  readonly alsoJudged?: readonly ChatJudged[];
   readonly now: {
     /** Its page is gone: the price is one that can no longer be had. */
     readonly gone: boolean;
@@ -164,8 +177,39 @@ export type ChatSegment =
       readonly change: 'create_watch' | 'update_watch' | null;
       readonly state: ConversationProposal['state'];
     }
+  /**
+   * The query a search ran with, as the model wrote it. A word in it that holds a digit, or is a
+   * number word, is one the person typed in this conversation (S§5.7).
+   */
+  | { readonly kind: 'asked'; readonly searchId: number; readonly name: string }
+  | {
+      /** A count of a search's, from its stored rows. It is shown with its noun, never bare. */
+      readonly kind: 'count';
+      readonly searchId: number;
+      /**
+       * `shops`: stores whose pages the search finished reading; `qualified`: those with an offer
+       * that qualified for its headline; `found`: listings in its result, those set apart too.
+       */
+      readonly of: 'shops' | 'qualified' | 'found';
+      readonly count: number;
+    }
   /** It is no longer among the person's own (a deleted watch's listing). */
   | { readonly kind: 'missing'; readonly of: ChatReferenceKind; readonly id: number };
+
+/** A search that an answer's run started, as its stored row has it now. */
+export interface ConversationSearch {
+  readonly id: number;
+  /** What it searched for, as the model wrote it: any words. Null where the row has none. */
+  readonly query: string | null;
+  /**
+   * Whose wording that is: the person's, where it stands so in one message typed before the search;
+   * the assistant's, where a word of it was not typed. Null where neither is certain.
+   */
+  readonly wording: 'person' | 'assistant' | null;
+  readonly status: SearchRunStatus;
+  /** It ended with a result in which no listing stands. */
+  readonly foundNone: boolean;
+}
 
 export interface ConversationProposal {
   readonly id: number;
@@ -244,6 +288,8 @@ export type ConversationMessage =
         readonly searchRunIds: readonly number[];
         readonly proposalIds: readonly number[];
       };
+      /** Those of `refs.searchRunIds` that are still the profile's, in that order. */
+      readonly searches: readonly ConversationSearch[];
     });
 
 /** The run in progress in a conversation: the id of the person's message it answers. */

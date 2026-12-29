@@ -18,8 +18,13 @@ const ids = (patch: Partial<Record<keyof KnownIds, number[]>> = {}): KnownIds =>
   search: new Set(patch.search),
   watch: new Set(patch.watch),
   proposal: new Set(patch.proposal),
+  asked: new Set(patch.asked),
+  counted: new Set(patch.counted),
 });
-const ALL = ids({ listing: [57], search: [12], watch: [3], proposal: [8] });
+const SEARCH = { search: [12], asked: [12], counted: [12] };
+const ALL = ids({ ...SEARCH, listing: [57], watch: [3], proposal: [8] });
+/** Every search may be named by its query and its counts. */
+const EVERY = { asked: () => true, counted: () => true };
 
 const REFUSED = {
   number: [
@@ -51,6 +56,8 @@ const REFUSED = {
     ...['+{price:57}', '~{price:57}', '\u00D7{price:57}', '{price:57}-', '\u2013{price:57}'],
     ...['{price:57}\u200BK', '-\u2060{price:57}', '{price:57}\u5143', '{price:57}\u338F'],
     ...['{store:57}: {price:57}k', 'x{price:57}{price:57}', '{price:57}\u0338 now'],
+    // What a search is named by shows a figure, or may hold one.
+    ...['{shops:12}K', '-{qualified:12}', '{found:12}M', '{asked:12}\u5143'],
   ],
   brace: [
     ...['{price}', '{', 'a } b', '{price:x}', '{price:0}', '{price: 57}', '{PRICE:57}'],
@@ -58,6 +65,7 @@ const REFUSED = {
   ],
   unknown_id: [
     ...['{listing:58}', '{price:12}', '{store:3}', '{headline:57}', '{watch:8}', '{proposal:3}'],
+    ...['{asked:57}', '{shops:57}', '{qualified:3}', '{found:8}'],
     '{listing:9999999999999999}',
   ],
 } as const;
@@ -126,15 +134,31 @@ describe('knownIds', () => {
       proposal_id: 8,
       qualified_stores: 99,
     };
-    expect(knownIds([{ content: JSON.stringify(result), isError: false }], [])).toEqual(ALL);
+    const results = [{ content: JSON.stringify(result), isError: false }];
+    expect(knownIds(results, [], EVERY)).toEqual(ALL);
+    // Each of the two is the caller's to say, of a search that is known at all.
+    expect(knownIds(results, [], { ...EVERY, asked: () => false })).toEqual({
+      ...ALL,
+      asked: new Set(),
+    });
+    expect(knownIds(results, [], { ...EVERY, counted: (id) => id !== 12 })).toEqual({
+      ...ALL,
+      counted: new Set(),
+    });
+  });
+
+  it('takes a search from a placeholder of an earlier reply that named it by either', () => {
+    for (const text of ['{asked:12}', '{shops:12}', '{qualified:12}', '{found:12}']) {
+      expect(knownIds([], [text], EVERY), text).toEqual(ids(SEARCH));
+    }
   });
 
   it('takes nothing from a refusal, and what earlier replies named', () => {
     const refused = { content: JSON.stringify({ listing_id: 66 }), isError: true };
-    expect(knownIds([refused], [])).toEqual(ids());
+    expect(knownIds([refused], [], EVERY)).toEqual(ids());
     const earlier = ['{price:57} and {store:58}', '{headline:12} {watch:3} {proposal:8}'];
-    expect(knownIds([], earlier)).toEqual(
-      ids({ listing: [57, 58], search: [12], watch: [3], proposal: [8] }),
+    expect(knownIds([], earlier, EVERY)).toEqual(
+      ids({ ...SEARCH, listing: [57, 58], watch: [3], proposal: [8] }),
     );
   });
 });

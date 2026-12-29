@@ -2,7 +2,7 @@
 // currency; this module only formats them and turns typed text into minor units by string
 // handling. It never converts between currencies, never sums across them, and never multiplies a
 // float to get minor units.
-import { ISO_MINOR_UNITS } from '@agentic-dasher/shared';
+import { currencyMark, ISO_MINOR_UNITS } from '@agentic-dasher/shared';
 
 /**
  * How many decimals an amount in minor units has in a currency (EUR 2, JPY 0, KWD 3): the ISO 4217
@@ -27,39 +27,8 @@ export function minorToDecimal(amountMinor: number, exponent: number): string {
 }
 
 /**
- * The marks that name a currency on screen without doubt, whatever the browser's locale: a symbol
- * that only this currency uses (`US$`, `CA$`, `€`). Every other currency is shown by its ISO code
- * (`CHF 12.50`). A plain `$`, `¥` or `kr` is never shown: in one locale it is the local dollar, in
- * another the US one. Fixed here rather than taken from Intl, whose symbols follow the locale.
- */
-export const CURRENCY_MARKS: Readonly<Record<string, string>> = {
-  AUD: 'A$',
-  BRL: 'R$',
-  CAD: 'CA$',
-  CNY: 'CN¥',
-  EUR: '€',
-  GBP: '£',
-  HKD: 'HK$',
-  ILS: '₪',
-  INR: '₹',
-  JPY: 'JP¥',
-  KRW: '₩',
-  MXN: 'MX$',
-  NZD: 'NZ$',
-  PHP: '₱',
-  TWD: 'NT$',
-  USD: 'US$',
-  VND: '₫',
-};
-
-/** How an amount's currency is named: its own mark, or its ISO code followed by a space. */
-export function currencyMark(currency: string): string {
-  return CURRENCY_MARKS[currency] ?? `${currency} `;
-}
-
-/**
- * Format an amount with its currency for display: the currency's mark (`CURRENCY_MARKS`, else its
- * ISO code), then the amount with the locale's digit grouping and decimal sign. The currency is
+ * Format an amount with its currency for display: the currency's mark (`currencyMark`: a symbol of
+ * its own, else its ISO code), then the amount with the locale's digit grouping and decimal sign. The currency is
  * named the same way in every locale (S§2.2: every amount names its currency). The decimal string
  * goes to Intl as a string, so no float rounding happens on the way. An unusable currency still
  * shows the code beside the minor units, never a bare number.

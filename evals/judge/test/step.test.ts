@@ -106,7 +106,7 @@ describe('a batch through the judge step', () => {
       differingAttrs: { one: [], two: ['model'] },
       // 100 input and 20 output tokens at the prices above.
       costNanos: 20_000,
-      promptVersions: ['search-judge-1'],
+      promptVersions: ['search-judge-2'],
     });
     expect(r.calls).toHaveLength(1);
   });

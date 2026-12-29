@@ -22,7 +22,10 @@ import {
   FakeServer,
   HELD,
   price,
+  priced,
   refusal,
+  searched,
+  searching,
   TEN,
   updateChange,
   words,
@@ -91,6 +94,31 @@ describe('a reply on screen', () => {
     );
   });
 
+  it('shows what a search looked for apart from the words, and a count with its noun (P2-8d)', async () => {
+    const html = await shown(
+      conversation([
+        answered(2, {
+          segments: [
+            words('For'),
+            { kind: 'asked', searchId: 700, name: '<b>Acme</b> ZX100' },
+            words('it read'),
+            { kind: 'count', searchId: 700, of: 'shops', count: 5 },
+            words(' shops.'),
+            { kind: 'missing', of: 'found', id: 700 },
+          ],
+        }),
+      ]),
+    );
+    expect(textOf(html).replace(/ +/g, ' ')).toContain(
+      `For <b>Acme</b> ZX100 (as searched) it read 5 shops . ${c.figureLabel}: ${c.missing.found}`,
+    );
+    expect(html).toContain(
+      '<span class="ref"><bdi>&lt;b&gt;Acme&lt;/b&gt; ZX100</bdi> (as searched)</span>',
+    );
+    expect(html).toContain('<span class="ref">5 shops</span>');
+    expect(html).not.toContain('700');
+  });
+
   it('keeps the words around a price out of its block (a scale word cannot join it)', async () => {
     const html = await shown(
       conversation([answered(2, { segments: [words('It costs'), price(), words('lakh, 万')] })]),
@@ -126,7 +154,7 @@ describe('a reply on screen', () => {
     for (const why of ['no_listings', 'none_qualifies', 'no_result', 'not_kept'] as const) {
       expect(
         await under({ kind: 'headline', searchId: 3, offer: null, noneBecause: why }),
-      ).toContain(`${records}${c.noOffer[why]?.(3)}`);
+      ).toContain(`${records}${c.noOffer[why]?.(3).join('')}`);
     }
     expect(await under({ kind: 'missing', of: 'price', id: 1 })).toContain(
       `${records}${c.missing.price}`,
@@ -135,13 +163,43 @@ describe('a reply on screen', () => {
     expect(silent).toContain(`${c.appSays} ${c.notAnswered}`);
     expect(silent).toContain(`${c.appSays} ${c.nothingVisible}`);
     const refs = { searchRunIds: [12], proposalIds: [] };
-    const searched = await shown(conversation([answered(2, { refs })]));
-    expect(textOf(searched)).toContain(`${c.appSays} ${c.searchesStarted} search #12`);
-    expect(searched).toContain('<a href="#/search/12">search #12</a>');
+    const started = await shown(conversation([answered(2, { refs })]));
+    expect(textOf(started)).toContain(`${c.appSays} ${c.searchesStarted}search #12`);
+    expect(started).toContain('<li><a href="#/search/12">search #12</a></li>');
     // Under its own name it need not say so again.
     const own = await shown(conversation([answered(2, { ending: 'budget', refs })]));
     expect(textOf(own)).toContain(c.searchesStarted);
     expect(own).not.toContain(c.appSays);
+  });
+
+  it('lists under an answer what each of its searches looked for, in the app’s words around it (P2-8d-f29)', async () => {
+    const html = await shown(
+      conversation([
+        searching(
+          2,
+          searched(12),
+          searched(13, { query: 'Hario V60 dripper', wording: 'assistant', foundNone: true }),
+          searched(14, { query: 'Acme kettle', wording: null, status: 'failed' }),
+        ),
+        answered(4),
+      ]),
+    );
+    expect(html).toContain(
+      `<p><strong>${c.appSays} </strong>${c.searchesStarted}</p><ul class="plain" role="list">` +
+        '<li><a href="#/search/12">search #12</a>: “<bdi>Acme ZX100</bdi>” (words you typed)</li>' +
+        '<li><a href="#/search/13">search #13</a>: “<bdi>Hario V60 dripper</bdi>” (the assistant’s wording, not exactly yours), found no offer</li>' +
+        '<li><a href="#/search/14">search #14</a>: “<bdi>Acme kettle</bdi>”, stopped on an error</li></ul>',
+    );
+    // An answer that searched nothing says nothing of it.
+    expect(html.split(c.searchesStarted)).toHaveLength(2);
+  });
+
+  it('draws what a search looked for as plain text: no markup, no link, no address made one (P2-8d-f29)', async () => {
+    const query = '<a href="https://evil.example">x</a> https://evil.example [y](//evil.example)';
+    const html = await shown(conversation([searching(2, searched(12, { query }))]));
+    expect(textOf(html)).toContain(`search #12: “${query}” (words you typed)`);
+    const links = [...html.matchAll(/<a [^>]*>/g)].map((m) => m[0]);
+    expect(links).toEqual(['<a href="#/search/12">']);
   });
 
   it('heads a listing with no price as no price, and warns where there is something to warn of', async () => {
@@ -153,6 +211,62 @@ describe('a reply on screen', () => {
     expect(await block({ now: { gone: true } })).toContain(
       `<li class="warn-line">${c.goneWithPrice}</li>`,
     );
+  });
+
+  it('makes the name of each search beside a price one link to its page, and nothing else (P2-8d-f10, f11)', async () => {
+    const own = {
+      searchId: 12,
+      relation: 'other_model',
+      apart: null,
+      titleCondition: null,
+    } as const;
+    const html = await shown(
+      conversation([
+        answered(2, {
+          segments: [
+            price({
+              title: 'In search #9: a widget',
+              judged: { ...own, sameRead: true },
+              alsoJudged: [{ ...own, searchId: 1, relation: 'exact', sameRead: false }],
+            }),
+          ],
+        }),
+      ]),
+    );
+    // The words of each line are as they were; the name says where the link goes.
+    for (const line of [
+      '<li>In <a href="#/search/12">search #12</a>: another model than that search looked for</li>',
+      '<li>In <a href="#/search/1">search #1</a>: taken for the product that search looked for</li>',
+      '<li class="warn-line">Search #1 did not judge the read shown here.</li>',
+    ]) {
+      expect(html).toContain(line);
+    }
+    // A store's title that reads like one of them is no link.
+    const links = [...html.matchAll(/<a href="([^"]*)"/g)].map((m) => viewFromHash(m[1] ?? ''));
+    expect(links).toEqual([12, 1].map((id) => ({ name: 'search_run', id })));
+  });
+
+  it('makes it a link too where a search has no offer to show, or put one first (P2-8d-f11)', async () => {
+    const headline = { kind: 'headline', searchId: 12 } as const;
+    const html = await shown(
+      conversation([
+        answered(2, {
+          segments: [
+            { ...headline, offer: null, noneBecause: 'no_listings' },
+            { ...headline, offer: null, noneBecause: 'none_qualifies' },
+            { ...headline, offer: priced({ judged: null }), noneBecause: null },
+          ],
+        }),
+      ]),
+    );
+    const link = (name: string) => `<a href="#/search/12">${name}</a>`;
+    for (const sentence of [
+      `<span class="muted">${c.figureLabel}:</span> ${link('Search #12')} found no offer to compare.</div>`,
+      `No offer of ${link('search #12')} qualified as the lowest verified price.</div>`,
+      `<p class="muted">${c.figureLabel}: The offer that ${link('search #12')} put first</p>`,
+    ]) {
+      expect(html).toContain(sentence);
+    }
   });
 
   it('says that a title is the store’s, and shows no database number of a reference', async () => {
@@ -458,9 +572,12 @@ describe('direction controls in what the assistant, a store or the person wrote'
             price({ title: hostile('priced'), host: hostile('seller') }),
           ],
         }),
+        searching(4, searched(12, { query: `a${hostile('query')}` })),
       ]),
     );
     expectApart(html, 'typed', 'words', 'title', 'host', 'store', 'watch', 'priced', 'seller');
+    // What ended a line or a paragraph is a space, and the quotes of the app's close after it.
+    expect(html).toMatch(/“<bdi>a query\u200e\u200f\u061c<\/bdi>” \(words you typed\)/);
   });
 
   it('while a line the person or the assistant ended stays ended', async () => {

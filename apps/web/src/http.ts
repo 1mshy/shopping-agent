@@ -12,6 +12,8 @@ export class ApiFailure extends Error {
   readonly retryAfterS: number | null;
   /** The refusal's whole `error` object as sent, for a code that carries more; else null. */
   readonly details: unknown;
+  /** The whole reply as sent, for a refusal that says more beside its `error`; else null. */
+  readonly body: unknown;
 
   constructor(
     status: number,
@@ -20,6 +22,7 @@ export class ApiFailure extends Error {
     fields: ApiFailure['fields'],
     retryAfterS: number | null,
     details: unknown = null,
+    body: unknown = null,
   ) {
     super(message);
     this.status = status;
@@ -27,6 +30,7 @@ export class ApiFailure extends Error {
     this.fields = fields;
     this.retryAfterS = retryAfterS;
     this.details = details;
+    this.body = body;
   }
 }
 
@@ -76,6 +80,7 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
     err?.fields as ApiFailure['fields'],
     Number.isFinite(retry) && retry > 0 ? retry : null,
     err ?? null,
+    data,
   );
   if (res.status === 401 && path !== '/auth/login') onSessionEnded();
   throw failure;

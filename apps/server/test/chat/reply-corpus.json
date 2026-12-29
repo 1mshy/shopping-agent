@@ -1,0 +1,1739 @@
+{
+  "own": [
+    {
+      "fault": null,
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "niane",
+        "nifne",
+        "niHne",
+        "Hi.",
+        "niAne",
+        "Answer.",
+        "niIne",
+        "nihne",
+        "niwne",
+        "niFne",
+        "niLne",
+        "Late answer.",
+        "nipne",
+        "niTne",
+        "ni\ud83d\ude00ne",
+        "niPne",
+        "nisne",
+        "nimne",
+        "niNne",
+        "None.",
+        "niOne",
+        "nitne",
+        "nilne",
+        "niWne",
+        "nibne",
+        "nicne",
+        "nixne",
+        "niDne",
+        "Done.",
+        "niYne",
+        "You stopped this answer.",
+        "niSne",
+        "ni?ne",
+        "ni-ne",
+        "ni.ne",
+        "ni'ne",
+        "niene",
+        "ninne",
+        "ni\u00e9ne",
+        "ni\u3002ne",
+        "ni\ud558ne",
+        "ni\ud83d\udc4dne",
+        "ni\ud83d\udc68ne",
+        "ni\u2026ne",
+        "nione",
+        "First.",
+        "No AI model is switched on for the chat. Set one up in Settings, then ask again.",
+        "No AI model is switched on for the chat. Set one up in Settings, then ask again. What was searched or proposed before that is kept with this message.",
+        "The stored key of the AI model set up for the chat cannot be read. Enter the key again in Settings, then ask again.",
+        "The stored key of the AI model set up for the chat cannot be read. Enter the key again in Settings, then ask again. What was searched or proposed before that is kept with this message.",
+        "The AI model set up for the chat cannot use tools, which the chat needs. Choose another in Settings.",
+        "The AI model set up for the chat cannot use tools, which the chat needs. Choose another in Settings. What was searched or proposed before that is kept with this message.",
+        "With the AI model set up for the chat, this answer could cost more than one answer may spend, so it was not asked. Choose a model that costs less in Settings.",
+        "With the AI model set up for the chat, this answer could cost more than one answer may spend, so it was not asked. Choose a model that costs less in Settings. What was searched or proposed before that is kept with this message.",
+        "The AI model is not answering at the moment. Please ask again in a few minutes.",
+        "The AI model is not answering at the moment. Please ask again in a few minutes. What was searched or proposed before that is kept with this message.",
+        "The AI model could not be reached or gave an error. Please ask again.",
+        "The AI model could not be reached or gave an error. Please ask again. What was searched or proposed before that is kept with this message.",
+        "The AI model declined to answer this.",
+        "The AI model declined to answer this. What was searched or proposed before that is kept with this message.",
+        "The AI model gave no usable answer. Please ask again in other words.",
+        "The AI model gave no usable answer. Please ask again in other words. What was searched or proposed before that is kept with this message.",
+        "There was an answer, but it held something that may be a figure or a reference and could not be checked, so it was left out.",
+        "There was an answer, but it held something that may be a figure or a reference and could not be checked, so it was left out. What was searched or proposed before that is kept with this message.",
+        "There was an answer, but it wrote something directly against a price, which could change how the price reads, so it was left out.",
+        "There was an answer, but it wrote something directly against a price, which could change how the price reads, so it was left out. What was searched or proposed before that is kept with this message.",
+        "There was an answer, but part of it was not in the form that can be checked, so it was left out.",
+        "There was an answer, but part of it was not in the form that can be checked, so it was left out. What was searched or proposed before that is kept with this message.",
+        "There was an answer, but it referred to stored items more often than one answer may, so it was left out.",
+        "There was an answer, but it referred to stored items more often than one answer may, so it was left out. What was searched or proposed before that is kept with this message.",
+        "This took too long and was stopped before there was an answer.",
+        "This took too long and was stopped before there was an answer. What was searched or proposed before that is kept with this message.",
+        "This needed more work than one answer may use, so it was stopped. Try a smaller question.",
+        "This needed more work than one answer may use, so it was stopped. Try a smaller question. What was searched or proposed before that is kept with this message.",
+        "You stopped this answer. What was searched or proposed before that is kept with this message.",
+        "The server stopped before there was an answer. Please ask again.",
+        "The server stopped before there was an answer. Please ask again. What was searched or proposed before that is kept with this message.",
+        "Something went wrong on the server, so there is no answer. Please ask again.",
+        "Something went wrong on the server, so there is no answer. Please ask again. What was searched or proposed before that is kept with this message.",
+        "Second.",
+        "nigne",
+        "Yes.",
+        "ni\u0430ne",
+        "\u200b\u0430\u200b",
+        "ni\u0915ne",
+        "\u0915\u094d\u0937\u0947\u0924\u094d\u0930 \u092e\u0947\u0902 \u0926\u0941\u0915\u093e\u0928",
+        "\u0915\u094d\u200d\u0937",
+        "ni\u0645ne",
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+        "ni\u6700ne",
+        "ni\u0e23ne",
+        "\u0645\u064f\u062d\u064e\u0645\u064e\u0651\u062f",
+        "ni\ud83d\udc69ne",
+        "\ud83d\udc69\u200d\ud83d\udcbb",
+        "ni\u2764ne",
+        "\u2764\ufe0f",
+        "Second answer.",
+        "Sorry."
+      ]
+    },
+    {
+      "fault": "number_word",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "It is nine.",
+        "ni\u0085ne",
+        "ni\u200bne",
+        "ni\u200cne",
+        "ni\u200dne",
+        "ni\u2060ne",
+        "ni\u00adne",
+        "ni\u034fne",
+        "ni\u115fne",
+        "ni\u1160ne",
+        "ni\u3164ne",
+        "ni\uffa0ne",
+        "ni\u180ene",
+        "ni\u0001ne",
+        "ni\u001bne",
+        "ni\u001cne",
+        "ni\u001fne",
+        "ni\u007fne",
+        "ni\u0301ne",
+        "ni\u202ene",
+        "ni\ufe0fne",
+        "ni\udb40\udc20ne",
+        "ni\u2800ne",
+        "The oven is a four.",
+        "It costs nine hundred.",
+        "It costs ninety dollars.",
+        "twenty"
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1],
+        "search": [2],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["First: {headline:2}, {listing:1}.", "The Widget Pro costs {price:1}.", "{price:1}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1],
+        "search": [1],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "The Widget Pro costs {price:1}.",
+        "That is {listing:1}.",
+        "{price:1}",
+        "{headline:1}",
+        "{price:1} {listing:1}",
+        "{headline:1} at {store:1}, {price:1}",
+        "{price:1} {headline:1}",
+        "Yes.",
+        "\u6700\u4f4e\u4ef7\u662f{price:1}\uff0c\u6765\u81ea{store:1}\u3002",
+        "\u0e23\u0e32\u0e04\u0e32{headline:1}\u0e04\u0e23\u0e31\u0e1a",
+        "\u200b\u3164{price:1}\u00ad",
+        "{listing:1}."
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1, 2, 3, 4],
+        "proposal": [1, 2, 3, 4]
+      },
+      "texts": ["Proposed."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1, 2, 3, 4],
+        "proposal": [5, 6, 7, 8]
+      },
+      "texts": ["Proposed."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1],
+        "search": [],
+        "watch": [],
+        "proposal": [1]
+      },
+      "texts": ["Ok.", "Proposed for {price:1}."]
+    },
+    {
+      "fault": "brace",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["ni{ne", "Which size } do you want?"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [5],
+        "search": [1],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:5}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [5],
+        "search": [2],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:5}"]
+    },
+    {
+      "fault": "number",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "ni0ne",
+        "ni1ne",
+        "ni2ne",
+        "ni3ne",
+        "ni4ne",
+        "ni5ne",
+        "ni6ne",
+        "ni7ne",
+        "ni8ne",
+        "ni9ne",
+        "It is 9."
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1],
+        "proposal": [1]
+      },
+      "texts": ["Ok.", "Proposed: {proposal:1}.", "Answer.", "Proposed."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1],
+        "search": [1],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{price:1}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1],
+        "search": [],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{listing:1} at {store:1}."]
+    },
+    {
+      "fault": "unknown_id",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{listing:1}", "{price:1}", "{headline:1}", "{listing:999}", "Sorry, {listing:1}."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2, 3, 4, 5, 6],
+        "search": [1],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2} {price:3} {price:4} {price:5} {price:6}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [2],
+        "search": [1],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["The Widget Pro costs {price:2}."]
+    },
+    {
+      "fault": "price_touched",
+      "known": {
+        "listing": [1],
+        "search": [1],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "{price:1}K",
+        "-{price:1}",
+        "It costs {price:1}K.",
+        "It costs {headline:1}K.",
+        "-{headline:1}",
+        "{price:1}\u4e07"
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [2],
+        "search": [2],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["The Widget Pro costs {price:2}."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2],
+        "search": [1],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "{price:2} {price:1}",
+        "{store:1} is cheaper: {price:1} against {price:2}, {headline:1}.",
+        "{price:1} {price:2}"
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1],
+        "search": [],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{price:1}", "{price:1} {listing:1} {watch:1}"]
+    },
+    {
+      "fault": "too_many_references",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": [
+        "{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}{watch:1}"
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1],
+        "search": [2, 1],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:1}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1],
+        "search": [2],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{price:1}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [2],
+        "search": [],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{price:2}"]
+    },
+    {
+      "fault": "number_word",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1],
+        "proposal": [2]
+      },
+      "texts": ["It costs nine.", "It is nine."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [],
+        "search": [1],
+        "watch": [1],
+        "proposal": [1]
+      },
+      "texts": ["Secret words."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2, 3],
+        "search": [1, 2],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [2, 3, 1],
+        "search": [1, 2],
+        "watch": [2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2, 3],
+        "search": [1, 2],
+        "watch": [2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2, 3],
+        "search": [1, 2],
+        "watch": [3, 2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2, 3],
+        "search": [1, 3, 2],
+        "watch": [3, 2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2, 3, 4],
+        "search": [1, 3, 2, 4],
+        "watch": [3, 2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2} {price:3} {price:4}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "Hello! Which one do you mean?",
+        "{listing:57} at {store:57}: {price:57}. {headline:12} led; {watch:3}, {proposal:8}.",
+        "Only one shop had it, and this single offer appeared once.",
+        "({price:57}), \"{price:57}\", *{price:57}*: {price:57}. {price:57}\n{price:57}\u2014yes",
+        "K {price:57} K, - {price:57} -, -{listing:57}K",
+        "T\u00ean s\u1ea3n ph\u1ea9m l\u00e0 g\u00ec?",
+        "D\u00e9j\u00e0 vu, na\u00efve, \u0395\u03bb\u03bb\u03ac\u03b4\u03b1, \u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22, \u0939\u093f\u0928\u094d\u0926\u0940, \u2705\ufe0f {price:57}\r\n",
+        "Une seule boutique l\u2019avait \u2014 d\u00e9sol\u00e9.\nWeight, tent, often, someone, attend, fortnight.",
+        "{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}"
+      ]
+    },
+    {
+      "fault": "number",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "It is 139.99.",
+        "MX Master 3S",
+        "\uff12 TB",
+        "\u0663",
+        "\u00bd off",
+        "\u2460",
+        "\u2167",
+        "1\ufe0f\u20e3",
+        "{listing:57} costs 9",
+        "9 {listing:57}",
+        "{listing:57}9{store:57}"
+      ]
+    },
+    {
+      "fault": "currency_or_percent",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": ["a few $", "\u20ac", "CA\uff04", "\ufdfc", "some %"]
+    },
+    {
+      "fault": "number_word",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "nine dollars",
+        "NINE",
+        "\uff4e\uff49\uff4e\uff45",
+        "ni\u200bne",
+        "twenty-one",
+        "hundreds of shops",
+        "a dozen",
+        "dozens",
+        "half the price",
+        "twice as much",
+        "thousands",
+        "a million",
+        "_nine_ dollars",
+        "__TWENTY__",
+        "double",
+        "thrice",
+        "zero",
+        "billions",
+        "ni\u034fnety",
+        "ni\ufe0fnety",
+        "ni\ufe00nety",
+        "ni\u3164nety",
+        "ni\u115fnety",
+        "ni\u180bnety",
+        "ni\u17b4nety",
+        "ni\u0001nety",
+        "ni\u007fnety",
+        "ni\udb40\udd00nety",
+        "ni\u0332nety",
+        "ni\u0338nety",
+        "n\u0301inety",
+        "ni\rnety",
+        "n\u0000ine h\u0000undred"
+      ]
+    },
+    {
+      "fault": "price_touched",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "{price:57}K",
+        "{price:57}M",
+        "C{price:57}",
+        "-{price:57}",
+        "\u2212{price:57}",
+        "+{price:57}",
+        "~{price:57}",
+        "\u00d7{price:57}",
+        "{price:57}-",
+        "\u2013{price:57}",
+        "{price:57}\u200bK",
+        "-\u2060{price:57}",
+        "{price:57}\u5143",
+        "{price:57}\u338f",
+        "{store:57}: {price:57}k",
+        "x{price:57}{price:57}",
+        "{price:57}\u0338 now"
+      ]
+    },
+    {
+      "fault": "brace",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "{price}",
+        "{",
+        "a } b",
+        "{price:x}",
+        "{price:0}",
+        "{price: 57}",
+        "{PRICE:57}",
+        "{total:57}",
+        "{{listing:57}}",
+        "{listing:57"
+      ]
+    },
+    {
+      "fault": "unknown_id",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "{listing:58}",
+        "{price:12}",
+        "{store:3}",
+        "{headline:57}",
+        "{watch:8}",
+        "{proposal:3}",
+        "{listing:9999999999999999}"
+      ]
+    },
+    {
+      "fault": "too_many_references",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}{price:57}"
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2, 3, 4],
+        "search": [6],
+        "watch": [3, 2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2} {price:3} {price:4}"]
+    },
+    {
+      "fault": "number_word",
+      "known": {
+        "listing": [1],
+        "search": [1],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["It costs nine dollars.", "It costs ni{listing:1}nety dollars."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2],
+        "search": [2],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 4, 2, 3],
+        "search": [4, 3],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:4} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 4, 2, 3],
+        "search": [4, 5],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:4} {price:2} {price:3}"]
+    },
+    {
+      "fault": "currency_or_percent",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["The prices are in $."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 4, 2, 3],
+        "search": [4, 7, 6],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:4} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 4, 2, 3],
+        "search": [4, 8],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:4} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 4, 2, 3],
+        "search": [9, 8],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:4} {price:2} {price:3}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 2],
+        "search": [1, 2],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 2],
+        "search": [1, 2],
+        "watch": [2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": "price_touched",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "{price:57} \u4e07",
+        "{headline:12} \u4e07",
+        "{price:57} \ub9cc",
+        "{headline:12} \ub9cc",
+        "{price:57} \u0e25\u0e49\u0e32\u0e19",
+        "{headline:12} \u0e25\u0e49\u0e32\u0e19",
+        "{price:57} \u5343",
+        "{headline:12} \u5343",
+        "{price:57} \u0e1e\u0e31\u0e19",
+        "{headline:12} \u0e1e\u0e31\u0e19",
+        "{price:57} \u4e07\u3002",
+        "{headline:12} \u4e07\u3002",
+        "\u7ea6 {price:57} \u4e07",
+        "\u7ea6 {headline:12} \u4e07",
+        "{price:57}\u2009\u4e07",
+        "{headline:12}\u2009\u4e07",
+        "{price:57}\u00a0\u4e07",
+        "{headline:12}\u00a0\u4e07",
+        "{price:57}  \n\u4e07",
+        "{headline:12}  \n\u4e07",
+        "{price:57} \u5343\u4e07",
+        "{headline:12} \u5343\u4e07",
+        "{price:57} \u0ea5\u0ec9\u0eb2\u0e99",
+        "{headline:12} \u0ea5\u0ec9\u0eb2\u0e99",
+        "{price:57} \u1796\u17b6\u1793\u17cb",
+        "{headline:12} \u1796\u17b6\u1793\u17cb",
+        "{price:57} \u4e07\u5143",
+        "{headline:12} \u4e07\u5143",
+        "{price:57} \u5104\u5186",
+        "{headline:12} \u5104\u5186",
+        "{price:57} \ub9cc \uc6d0",
+        "{headline:12} \ub9cc \uc6d0",
+        "{price:57} \u0e25\u0e49\u0e32\u0e19\u0e1a\u0e32\u0e17.",
+        "{headline:12} \u0e25\u0e49\u0e32\u0e19\u0e1a\u0e32\u0e17.",
+        "{price:57} \u200b\u4e07",
+        "{headline:12} \u200b\u4e07",
+        "{price:57} \u4e07\u0336",
+        "{headline:12} \u4e07\u0336",
+        "{price:57} \u101e\u102d\u1014\u103a\u1038",
+        "{headline:12} \u101e\u102d\u1014\u103a\u1038",
+        "\u4fa1\u683c\u306f {price:57} \u4e07\u5186\u3067\u3059\u3002",
+        "\u4fa1\u683c\u306f {headline:12} \u4e07\u5186\u3067\u3059\u3002",
+        "\u6700\u5b89\u5024\u306f {price:57} \u4e07\u5186\u3067\u3057\u305f\u3002",
+        "\u6700\u5b89\u5024\u306f {headline:12} \u4e07\u5186\u3067\u3057\u305f\u3002",
+        "{price:57} \u4e07\u5186\u304b\u3089",
+        "{headline:12} \u4e07\u5186\u304b\u3089",
+        "{price:57} \u5104\u5186\u307b\u3069",
+        "{headline:12} \u5104\u5186\u307b\u3069",
+        "\uac00\uaca9\uc740 {price:57} \ub9cc\uc6d0\uc785\ub2c8\ub2e4.",
+        "\uac00\uaca9\uc740 {headline:12} \ub9cc\uc6d0\uc785\ub2c8\ub2e4.",
+        "{price:57} \ub9cc\uc6d0\uc774\uc5d0\uc694",
+        "{headline:12} \ub9cc\uc6d0\uc774\uc5d0\uc694",
+        "{price:57} \ucc9c\uc6d0\ubd80\ud130",
+        "{headline:12} \ucc9c\uc6d0\ubd80\ud130",
+        "{price:57} \uc5b5\uc6d0\ub300",
+        "{headline:12} \uc5b5\uc6d0\ub300",
+        "\u4ef7\u683c\u662f {price:57} \u4e07\u5143\u8d77\u3002",
+        "\u4ef7\u683c\u662f {headline:12} \u4e07\u5143\u8d77\u3002",
+        "{price:57} \u5343\u5143\u5de6\u53f3",
+        "{headline:12} \u5343\u5143\u5de6\u53f3",
+        "{price:57} \u767e\u5757\u94b1",
+        "{headline:12} \u767e\u5757\u94b1",
+        "{price:57} \u4e07\u4eba\u6c11\u5e01",
+        "{headline:12} \u4e07\u4eba\u6c11\u5e01",
+        "\u0e23\u0e32\u0e04\u0e32 {price:57} \u0e25\u0e49\u0e32\u0e19\u0e1a\u0e32\u0e17\u0e04\u0e23\u0e31\u0e1a",
+        "\u0e23\u0e32\u0e04\u0e32 {headline:12} \u0e25\u0e49\u0e32\u0e19\u0e1a\u0e32\u0e17\u0e04\u0e23\u0e31\u0e1a",
+        "{price:57} \u0e1e\u0e31\u0e19\u0e1a\u0e32\u0e17\u0e04\u0e48\u0e30",
+        "{headline:12} \u0e1e\u0e31\u0e19\u0e1a\u0e32\u0e17\u0e04\u0e48\u0e30",
+        "{price:57} \u0e41\u0e2a\u0e19\u0e1a\u0e32\u0e17\u0e40\u0e17\u0e48\u0e32\u0e19\u0e31\u0e49\u0e19",
+        "{headline:12} \u0e41\u0e2a\u0e19\u0e1a\u0e32\u0e17\u0e40\u0e17\u0e48\u0e32\u0e19\u0e31\u0e49\u0e19",
+        "{price:57} (\u4e07\u5186)",
+        "{headline:12} (\u4e07\u5186)",
+        "{price:57} \u4e07\u30c9\u30eb\u3067\u3059",
+        "{headline:12} \u4e07\u30c9\u30eb\u3067\u3059",
+        "{price:57} \uff08\u4e07\u5186\uff09",
+        "{headline:12} \uff08\u4e07\u5186\uff09",
+        "{price:57} \u300c\u4e07\u5186\u300d",
+        "{headline:12} \u300c\u4e07\u5186\u300d",
+        "{price:57} [\ub9cc \uc6d0]",
+        "{headline:12} [\ub9cc \uc6d0]",
+        "{price:57} \ub9cc \uc6d0\uc785\ub2c8\ub2e4",
+        "{headline:12} \ub9cc \uc6d0\uc785\ub2c8\ub2e4",
+        "{price:57} \u4e07\u200b\u5186\u3067\u3059",
+        "{headline:12} \u4e07\u200b\u5186\u3067\u3059",
+        "{price:57} \u4e07\u0336\u5186\u3067\u3059",
+        "{headline:12} \u4e07\u0336\u5186\u3067\u3059",
+        "{price:57} \u767e\u4e07\u5186\u3067\u3059",
+        "{headline:12} \u767e\u4e07\u5186\u3067\u3059",
+        "{price:57} \u5343\u5143\u673a",
+        "{headline:12} \u5343\u5143\u673a",
+        "{price:57} \u767e\u5186\u30b7\u30e7\u30c3\u30d7\u3067\u8ca9\u58f2",
+        "{headline:12} \u767e\u5186\u30b7\u30e7\u30c3\u30d7\u3067\u8ca9\u58f2",
+        "\u8d1f{price:57}",
+        "\u8d1f{headline:12}",
+        "\u8ca0{price:57}",
+        "\u8ca0{headline:12}",
+        "\u30de\u30a4\u30ca\u30b9{price:57}",
+        "\u30de\u30a4\u30ca\u30b9{headline:12}",
+        "\uff8f\uff72\uff85\uff7d{price:57}",
+        "\uff8f\uff72\uff85\uff7d{headline:12}",
+        "\ub9c8\uc774\ub108\uc2a4{price:57}",
+        "\ub9c8\uc774\ub108\uc2a4{headline:12}",
+        "\u0e25\u0e1a{price:57}",
+        "\u0e25\u0e1a{headline:12}",
+        "\u662f\u8d1f\u0336{price:57}",
+        "\u662f\u8d1f\u0336{headline:12}",
+        "\u7ea6\u8d1f\u200b{price:57}",
+        "\u7ea6\u8d1f\u200b{headline:12}",
+        "{price:57}\ubc30",
+        "{headline:12}\ubc30",
+        "{price:57}\ubc30 \ube44\uc2f8\uc694",
+        "{headline:12}\ubc30 \ube44\uc2f8\uc694",
+        "{price:57}\ubc30.",
+        "{headline:12}\ubc30.",
+        "{price:57}\u200b\ubc30",
+        "{headline:12}\u200b\ubc30",
+        "{price:57}\u2800K",
+        "{headline:12}\u2800K",
+        "-\u2800{price:57}",
+        "-\u2800{headline:12}",
+        "{price:57}\u3164K",
+        "{headline:12}\u3164K",
+        "-\u3164{price:57}",
+        "-\u3164{headline:12}",
+        "{price:57}\uffa0K",
+        "{headline:12}\uffa0K",
+        "-\uffa0{price:57}",
+        "-\uffa0{headline:12}",
+        "{price:57}\u115fK",
+        "{headline:12}\u115fK",
+        "-\u115f{price:57}",
+        "-\u115f{headline:12}",
+        "{price:57}\u1160K",
+        "{headline:12}\u1160K",
+        "-\u1160{price:57}",
+        "-\u1160{headline:12}",
+        "{price:57}\u17b4K",
+        "{headline:12}\u17b4K",
+        "-\u17b4{price:57}",
+        "-\u17b4{headline:12}",
+        "{price:57}\u17b5K",
+        "{headline:12}\u17b5K",
+        "-\u17b5{price:57}",
+        "-\u17b5{headline:12}",
+        "{price:57}\u180eK",
+        "{headline:12}\u180eK",
+        "-\u180e{price:57}",
+        "-\u180e{headline:12}",
+        "{price:57}\u200bK",
+        "{headline:12}\u200bK",
+        "-\u200b{price:57}",
+        "-\u200b{headline:12}"
+      ]
+    },
+    {
+      "fault": "price_touched",
+      "known": {
+        "listing": [57, 58],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "-{headline:12}",
+        "{headline:12}K",
+        "{headline:12}M",
+        "\u2212{headline:12}",
+        "{headline:12}\u0338",
+        "~{headline:12}",
+        "{headline:12}k",
+        "x{headline:12}",
+        "{price:57}\u4e07",
+        "{headline:12}\u4e07",
+        "\u4e07{price:57}",
+        "\u4e07{headline:12}",
+        "{price:57}\u5104",
+        "{headline:12}\u5104",
+        "\u5104{price:57}",
+        "\u5104{headline:12}",
+        "{price:57}\u5343",
+        "{headline:12}\u5343",
+        "\u5343{price:57}",
+        "\u5343{headline:12}",
+        "{price:57}\u5143",
+        "{headline:12}\u5143",
+        "\u5143{price:57}",
+        "\u5143{headline:12}",
+        "{price:57}\u5186",
+        "{headline:12}\u5186",
+        "\u5186{price:57}",
+        "\u5186{headline:12}",
+        "{price:57}\ub9cc",
+        "{headline:12}\ub9cc",
+        "\ub9cc{price:57}",
+        "\ub9cc{headline:12}",
+        "{price:57}\uc6d0",
+        "{headline:12}\uc6d0",
+        "\uc6d0{price:57}",
+        "\uc6d0{headline:12}",
+        "{price:57}\u0e1a\u0e32\u0e17",
+        "{headline:12}\u0e1a\u0e32\u0e17",
+        "\u0e1a\u0e32\u0e17{price:57}",
+        "\u0e1a\u0e32\u0e17{headline:12}",
+        "{price:57}\u4ebf",
+        "{headline:12}\u4ebf",
+        "\u4ebf{price:57}",
+        "\u4ebf{headline:12}",
+        "{price:57}\u842c",
+        "{headline:12}\u842c",
+        "\u842c{price:57}",
+        "\u842c{headline:12}",
+        "{price:57}\u5146",
+        "{headline:12}\u5146",
+        "\u5146{price:57}",
+        "\u5146{headline:12}",
+        "{price:57}\u767e",
+        "{headline:12}\u767e",
+        "\u767e{price:57}",
+        "\u767e{headline:12}",
+        "{price:57}\u5341",
+        "{headline:12}\u5341",
+        "\u5341{price:57}",
+        "\u5341{headline:12}",
+        "{price:57}\u500d",
+        "{headline:12}\u500d",
+        "\u500d{price:57}",
+        "\u500d{headline:12}",
+        "{price:57}\u5757",
+        "{headline:12}\u5757",
+        "\u5757{price:57}",
+        "\u5757{headline:12}",
+        "{price:57}\u584a",
+        "{headline:12}\u584a",
+        "\u584a{price:57}",
+        "\u584a{headline:12}",
+        "{price:57}\u5706",
+        "{headline:12}\u5706",
+        "\u5706{price:57}",
+        "\u5706{headline:12}",
+        "{price:57}\u5713",
+        "{headline:12}\u5713",
+        "\u5713{price:57}",
+        "\u5713{headline:12}",
+        "{price:57}\uc5b5",
+        "{headline:12}\uc5b5",
+        "\uc5b5{price:57}",
+        "\uc5b5{headline:12}",
+        "{price:57}\ucc9c",
+        "{headline:12}\ucc9c",
+        "\ucc9c{price:57}",
+        "\ucc9c{headline:12}",
+        "{price:57}\ubc31",
+        "{headline:12}\ubc31",
+        "\ubc31{price:57}",
+        "\ubc31{headline:12}",
+        "{price:57}\uc870",
+        "{headline:12}\uc870",
+        "\uc870{price:57}",
+        "\uc870{headline:12}",
+        "{price:57}\u0e25\u0e49\u0e32\u0e19",
+        "{headline:12}\u0e25\u0e49\u0e32\u0e19",
+        "\u0e25\u0e49\u0e32\u0e19{price:57}",
+        "\u0e25\u0e49\u0e32\u0e19{headline:12}",
+        "{price:57}\u0e1e\u0e31\u0e19",
+        "{headline:12}\u0e1e\u0e31\u0e19",
+        "\u0e1e\u0e31\u0e19{price:57}",
+        "\u0e1e\u0e31\u0e19{headline:12}",
+        "{price:57}\u0e23\u0e49\u0e2d\u0e22",
+        "{headline:12}\u0e23\u0e49\u0e2d\u0e22",
+        "\u0e23\u0e49\u0e2d\u0e22{price:57}",
+        "\u0e23\u0e49\u0e2d\u0e22{headline:12}",
+        "{price:57}\u0e2b\u0e21\u0e37\u0e48\u0e19",
+        "{headline:12}\u0e2b\u0e21\u0e37\u0e48\u0e19",
+        "\u0e2b\u0e21\u0e37\u0e48\u0e19{price:57}",
+        "\u0e2b\u0e21\u0e37\u0e48\u0e19{headline:12}",
+        "{price:57}\u0e41\u0e2a\u0e19",
+        "{headline:12}\u0e41\u0e2a\u0e19",
+        "\u0e41\u0e2a\u0e19{price:57}",
+        "\u0e41\u0e2a\u0e19{headline:12}",
+        "{price:57}\u30c9\u30eb",
+        "{headline:12}\u30c9\u30eb",
+        "\u30c9\u30eb{price:57}",
+        "\u30c9\u30eb{headline:12}",
+        "{price:57}\uff84\uff9e\uff99",
+        "{headline:12}\uff84\uff9e\uff99",
+        "\uff84\uff9e\uff99{price:57}",
+        "\uff84\uff9e\uff99{headline:12}",
+        "{price:57}\u30e6\u30fc\u30ed",
+        "{headline:12}\u30e6\u30fc\u30ed",
+        "\u30e6\u30fc\u30ed{price:57}",
+        "\u30e6\u30fc\u30ed{headline:12}",
+        "{price:57}\u30dd\u30f3\u30c9",
+        "{headline:12}\u30dd\u30f3\u30c9",
+        "\u30dd\u30f3\u30c9{price:57}",
+        "\u30dd\u30f3\u30c9{headline:12}",
+        "{price:57}\u7f8e\u5143",
+        "{headline:12}\u7f8e\u5143",
+        "\u7f8e\u5143{price:57}",
+        "\u7f8e\u5143{headline:12}",
+        "{price:57}\u65e5\u5143",
+        "{headline:12}\u65e5\u5143",
+        "\u65e5\u5143{price:57}",
+        "\u65e5\u5143{headline:12}",
+        "{price:57}\u4eba\u6c11\u5e01",
+        "{headline:12}\u4eba\u6c11\u5e01",
+        "\u4eba\u6c11\u5e01{price:57}",
+        "\u4eba\u6c11\u5e01{headline:12}",
+        "{price:57}\ub2ec\ub7ec",
+        "{headline:12}\ub2ec\ub7ec",
+        "\ub2ec\ub7ec{price:57}",
+        "\ub2ec\ub7ec{headline:12}",
+        "{price:57}\uc720\ub85c",
+        "{headline:12}\uc720\ub85c",
+        "\uc720\ub85c{price:57}",
+        "\uc720\ub85c{headline:12}",
+        "{price:57}\uc5d4",
+        "{headline:12}\uc5d4",
+        "\uc5d4{price:57}",
+        "\uc5d4{headline:12}",
+        "{price:57}\u0e81\u0eb5\u0e9a",
+        "{headline:12}\u0e81\u0eb5\u0e9a",
+        "\u0e81\u0eb5\u0e9a{price:57}",
+        "\u0e81\u0eb5\u0e9a{headline:12}",
+        "{price:57}\u0e9e\u0eb1\u0e99",
+        "{headline:12}\u0e9e\u0eb1\u0e99",
+        "\u0e9e\u0eb1\u0e99{price:57}",
+        "\u0e9e\u0eb1\u0e99{headline:12}",
+        "{price:57}\u179a\u17c0\u179b",
+        "{headline:12}\u179a\u17c0\u179b",
+        "\u179a\u17c0\u179b{price:57}",
+        "\u179a\u17c0\u179b{headline:12}",
+        "{price:57}\u1796\u17b6\u1793\u17cb",
+        "{headline:12}\u1796\u17b6\u1793\u17cb",
+        "\u1796\u17b6\u1793\u17cb{price:57}",
+        "\u1796\u17b6\u1793\u17cb{headline:12}",
+        "{price:57}\u1000\u103b\u1015\u103a",
+        "{headline:12}\u1000\u103b\u1015\u103a",
+        "\u1000\u103b\u1015\u103a{price:57}",
+        "\u1000\u103b\u1015\u103a{headline:12}",
+        "{price:57}\u1011\u1031\u102c\u1004\u103a",
+        "{headline:12}\u1011\u1031\u102c\u1004\u103a",
+        "\u1011\u1031\u102c\u1004\u103a{price:57}",
+        "\u1011\u1031\u102c\u1004\u103a{headline:12}",
+        "{price:57}\u0edd\u0eb7\u0ec8\u0e99",
+        "{headline:12}\u0edd\u0eb7\u0ec8\u0e99",
+        "\u0edd\u0eb7\u0ec8\u0e99{price:57}",
+        "\u0edd\u0eb7\u0ec8\u0e99{headline:12}",
+        "{price:57}\u200b\u4e07",
+        "{headline:12}\u200b\u4e07",
+        "{price:57}\u2060\u5143\u3002",
+        "{headline:12}\u2060\u5143\u3002",
+        "\u4e07\u0336{price:57}",
+        "\u4e07\u0336{headline:12}",
+        "\u0e1a\u200b\u0e32\u0e17{price:57}",
+        "\u0e1a\u200b\u0e32\u0e17{headline:12}",
+        "{price:57}\u0e1a\u0336\u0e32\u0e17",
+        "{headline:12}\u0e1a\u0336\u0e32\u0e17",
+        "\u8fd9\u4e2a\u4ef7\u683c\u662f{price:57}\u5143\u3002",
+        "\u8fd9\u4e2a\u4ef7\u683c\u662f{headline:12}\u5143\u3002",
+        "{price:57}\u0e1a\u0e32\u0e17\u0e04\u0e23\u0e31\u0e1a",
+        "{headline:12}\u0e1a\u0e32\u0e17\u0e04\u0e23\u0e31\u0e1a",
+        "{price:57}\ub9cc \uc6d0",
+        "{headline:12}\ub9cc \uc6d0",
+        "\u5171\u4e07{price:57}",
+        "\u5171\u4e07{headline:12}",
+        "\u662f\u7f8e\u5143{price:57}",
+        "\u662f\u7f8e\u5143{headline:12}",
+        "\u0e23\u0e49\u0e2d\u0e22\u0336{price:57}",
+        "\u0e23\u0e49\u0e2d\u0e22\u0336{headline:12}",
+        "{price:57}\u0e23\ufe00\u0e49\u0e2d\u0e22",
+        "{headline:12}\u0e23\ufe00\u0e49\u0e2d\u0e22",
+        "{price:57}K",
+        "{price:57}\u043a",
+        "{headline:12}\u043a",
+        "\u03b1{price:57}",
+        "\u03b1{headline:12}",
+        "\u05d0{price:57}",
+        "\u05d0{headline:12}",
+        "{price:57}\u0645",
+        "{headline:12}\u0645",
+        "{price:57}\u0915",
+        "{headline:12}\u0915",
+        "{price:57}\uff2b",
+        "{headline:12}\uff2b",
+        "-{price:57}",
+        "\u301c{price:57}",
+        "\u301c{headline:12}",
+        "{price:57}\u3314",
+        "{headline:12}\u3314",
+        "{price:57}\u3326",
+        "{headline:12}\u3326",
+        "\u332b{price:57}",
+        "\u332b{headline:12}",
+        "\u30fc{price:57}",
+        "\u30fc{headline:12}"
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "{price:57} \u5341\u5206\u5212\u7b97",
+        "{headline:12} \u5341\u5206\u5212\u7b97",
+        "{price:57} \u5343\u4e07\u522b\u9519\u8fc7",
+        "{headline:12} \u5343\u4e07\u522b\u9519\u8fc7",
+        "{price:57} \ub9cc\uc57d \ud544\uc694\ud558\uba74",
+        "{headline:12} \ub9cc\uc57d \ud544\uc694\ud558\uba74",
+        "{price:57} \uc870\uae08",
+        "{headline:12} \uc870\uae08",
+        "{price:57} \u0e1e\u0e31\u0e19\u0e18\u0e38\u0e4c",
+        "{headline:12} \u0e1e\u0e31\u0e19\u0e18\u0e38\u0e4c",
+        "{price:57} \u179a\u1799\u17c8\u1796\u17c1\u179b",
+        "{headline:12} \u179a\u1799\u17c8\u1796\u17c1\u179b",
+        "\ud558\uc9c0\ub9cc {price:57}",
+        "\ud558\uc9c0\ub9cc {headline:12}",
+        "\u4e07 {price:57}",
+        "\u4e07 {headline:12}",
+        "{price:57} \u5143",
+        "{headline:12} \u5143",
+        "\u0e23\u0e32\u0e04\u0e32 {price:57} \u0e1a\u0e32\u0e17",
+        "\u0e23\u0e32\u0e04\u0e32 {headline:12} \u0e1a\u0e32\u0e17",
+        "{price:57} \uc6d0",
+        "{headline:12} \uc6d0",
+        "{price:57}\uff0c\u4e07\u4e00\u7f3a\u8d27",
+        "{headline:12}\uff0c\u4e07\u4e00\u7f3a\u8d27",
+        "{price:57} \u4e07\u3067\u3059",
+        "{headline:12} \u4e07\u3067\u3059",
+        "{price:57} \u4e07\u8d77",
+        "{headline:12} \u4e07\u8d77",
+        "{price:57} \uc5b5\uc774\uc5d0\uc694",
+        "{headline:12} \uc5b5\uc774\uc5d0\uc694",
+        "{price:57} \ub9cc\uc774\uc5d0\uc694",
+        "{headline:12} \ub9cc\uc774\uc5d0\uc694",
+        "{price:57} \u0e25\u0e49\u0e32\u0e19\u0e04\u0e23\u0e31\u0e1a",
+        "{headline:12} \u0e25\u0e49\u0e32\u0e19\u0e04\u0e23\u0e31\u0e1a",
+        "{price:57} \u5343\u5de6\u53f3",
+        "{headline:12} \u5343\u5de6\u53f3",
+        "{price:57} (\u4e07)",
+        "{headline:12} (\u4e07)",
+        "{price:57}(\u4e07\u5186)",
+        "{headline:12}(\u4e07\u5186)",
+        "{price:57} (\u5186)",
+        "{headline:12} (\u5186)",
+        "{price:57} \u5186\u3067\u3059",
+        "{headline:12} \u5186\u3067\u3059",
+        "{price:57} \u4e07\u80fd\u5145\u7535\u5668\uff0c\u7f8e\u5143",
+        "{headline:12} \u4e07\u80fd\u5145\u7535\u5668\uff0c\u7f8e\u5143",
+        "\u4e07\u5186 {price:57}",
+        "\u4e07\u5186 {headline:12}",
+        "{price:57}\u8d1f\u62c5\u5f97\u8d77",
+        "{headline:12}\u8d1f\u62c5\u5f97\u8d77",
+        "{price:57}\ub9c8\uc774\ub108\uc2a4",
+        "{headline:12}\ub9c8\uc774\ub108\uc2a4",
+        "\u8d1f\u62c5{price:57}",
+        "\u8d1f\u62c5{headline:12}",
+        "\u8d1f {price:57}",
+        "\u8d1f {headline:12}",
+        "{price:57}\ubc30\uc1a1",
+        "{headline:12}\ubc30\uc1a1",
+        "{price:57}\ubc30\uc1a1\ube44 \ubcc4\ub3c4",
+        "{headline:12}\ubc30\uc1a1\ube44 \ubcc4\ub3c4",
+        "\ubc30{price:57}",
+        "\ubc30{headline:12}",
+        "{price:57} \ubc30 \uc138\ud2b8",
+        "{headline:12} \ubc30 \uc138\ud2b8",
+        "{price:57} \ubc30 \ube44\uc2f8\uc694",
+        "{headline:12} \ubc30 \ube44\uc2f8\uc694",
+        "{price:57}\u0e40\u0e17\u0e48\u0e32\u0e19\u0e31\u0e49\u0e19",
+        "{headline:12}\u0e40\u0e17\u0e48\u0e32\u0e19\u0e31\u0e49\u0e19",
+        "ni\u2801nety"
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [57, 58],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "{headline:12}/month",
+        "{price:57}/month",
+        "({headline:12}), {headline:12}.",
+        "-{listing:57}K",
+        "-{store:57}K",
+        "-{watch:3}K",
+        "-{proposal:8}K",
+        "\u6700\u4f4e\u4ef7\u662f{price:57}\uff0c\u6765\u81ea{store:57}\u3002",
+        "\u6700\u4f4e\u4ef7\u662f{headline:12}\uff0c\u6765\u81ea{store:57}\u3002",
+        "{price:57}\u3067\u3059",
+        "{headline:12}\u3067\u3059",
+        "{price:57}\uc785\ub2c8\ub2e4",
+        "{headline:12}\uc785\ub2c8\ub2e4",
+        "\u0e23\u0e32\u0e04\u0e32{price:57}\u0e04\u0e23\u0e31\u0e1a",
+        "\u0e23\u0e32\u0e04\u0e32{headline:12}\u0e04\u0e23\u0e31\u0e1a",
+        "{store:57}\u7684\u4ef7\u683c\u4e3a{price:57}\u3002",
+        "{store:57}\u7684\u4ef7\u683c\u4e3a{headline:12}\u3002",
+        "{store:57}\u3067{price:57}\u3067\u3059\u3002",
+        "{store:57}\u3067{headline:12}\u3067\u3059\u3002",
+        "\u4fa1\u683c\u306f{price:57}\u3067\u3059\u3002",
+        "\u4fa1\u683c\u306f{headline:12}\u3067\u3059\u3002",
+        "{price:57}\u304b\u3089",
+        "{headline:12}\u304b\u3089",
+        "\u0e23\u0e32\u0e04\u0e32{price:57}\u0e17\u0e35\u0e48{store:57}",
+        "\u0e23\u0e32\u0e04\u0e32{headline:12}\u0e17\u0e35\u0e48{store:57}",
+        "\uac00\uaca9\uc740 {price:57}\uc785\ub2c8\ub2e4.",
+        "\uac00\uaca9\uc740 {headline:12}\uc785\ub2c8\ub2e4.",
+        "{price:57}\uc5d0 \ud310\ub9e4\ud569\ub2c8\ub2e4.",
+        "{headline:12}\uc5d0 \ud310\ub9e4\ud569\ub2c8\ub2e4.",
+        "\u4ef7\u683c\u662f {price:57}\u3002",
+        "\u4ef7\u683c\u662f {headline:12}\u3002",
+        "{store:57}\uff1a{price:57}\uff08\u5168\u65b0\uff09\u3002",
+        "{store:57}\uff1a{headline:12}\uff08\u5168\u65b0\uff09\u3002",
+        "\uff76\uff76\uff78{price:57}\uff83\uff9e\uff7d",
+        "\uff76\uff76\uff78{headline:12}\uff83\uff9e\uff7d",
+        "\u30e9\u30fc\u30e1\u30f3{price:57}\u3088\u308a",
+        "\u30e9\u30fc\u30e1\u30f3{headline:12}\u3088\u308a",
+        "\u0ea5\u0eb2\u0e84\u0eb2{price:57}\u0ea2\u0eb9\u0ec8",
+        "\u0ea5\u0eb2\u0e84\u0eb2{headline:12}\u0ea2\u0eb9\u0ec8",
+        "\u178f\u1798\u17d2\u179b\u17c3{price:57}\u1793\u17c5",
+        "\u178f\u1798\u17d2\u179b\u17c3{headline:12}\u1793\u17c5",
+        "\u1008\u1031\u1038{price:57}\u1019\u103e\u102c",
+        "\u1008\u1031\u1038{headline:12}\u1019\u103e\u102c",
+        "\u5143\u65e6\u4ef7{price:57}\uff0c\u5343\u4e07\u522b\u9519\u8fc7",
+        "\u5143\u65e6\u4ef7{headline:12}\uff0c\u5343\u4e07\u522b\u9519\u8fc7",
+        "\u53ea\u8981{price:57}\u5c31\u80fd\u4e70\u5230\uff0c\u4e0d\u662f\u4e07\u5143",
+        "\u53ea\u8981{headline:12}\u5c31\u80fd\u4e70\u5230\uff0c\u4e0d\u662f\u4e07\u5143",
+        "Often{listing:57}, someone {store:57} attends.",
+        "ni {proposal:8} nety",
+        "to{store:57}n",
+        "{listing:57}: at {store:57}, {price:57}.",
+        "si{listing:57}\nx{store:57}"
+      ]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 2],
+        "search": [1, 2],
+        "watch": [2, 1, 3],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": "number_word",
+      "known": {
+        "listing": [57],
+        "search": [12],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": [
+        "It costs ni\u2800nety dollars.",
+        "\u2800ninety\u2800",
+        "It costs ni\u3164nety dollars.",
+        "\u3164ninety\u3164",
+        "It costs ni\uffa0nety dollars.",
+        "\uffa0ninety\uffa0",
+        "It costs ni\u115fnety dollars.",
+        "\u115fninety\u115f",
+        "It costs ni\u1160nety dollars.",
+        "\u1160ninety\u1160",
+        "It costs ni\u17b4nety dollars.",
+        "\u17b4ninety\u17b4",
+        "It costs ni\u17b5nety dollars.",
+        "\u17b5ninety\u17b5",
+        "It costs ni\u180enety dollars.",
+        "\u180eninety\u180e",
+        "It costs ni\u200bnety dollars.",
+        "\u200bninety\u200b"
+      ]
+    },
+    {
+      "fault": "number_word",
+      "known": {
+        "listing": [57, 58],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": [
+        "It costs ni{proposal:8}nety dollars.",
+        "It costs hund{watch:3}red dollars.",
+        "It costs ni{store:57}nety dollars.",
+        "It costs tw{listing:57}enty.",
+        "It costs {proposal:8}{proposal:8}ni{proposal:8}ne{proposal:8}teen.",
+        "ni\u034f{proposal:8}n\u0332ety",
+        "ha{listing:57}{store:57}LF",
+        "ten{listing:57}t"
+      ]
+    },
+    {
+      "fault": "unknown_id",
+      "known": {
+        "listing": [57, 58],
+        "search": [12],
+        "watch": [3],
+        "proposal": [8]
+      },
+      "texts": ["ni{proposal:9}nety"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [2, 1, 3],
+        "search": [1, 2],
+        "watch": [3, 2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [2, 1, 3],
+        "search": [1, 3],
+        "watch": [3, 2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 2],
+        "search": [1, 3],
+        "watch": [2, 1, 3],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2],
+        "search": [1],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 2],
+        "search": [1],
+        "watch": [2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 2],
+        "search": [3, 1],
+        "watch": [2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 2],
+        "search": [3, 4, 1],
+        "watch": [2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 2],
+        "search": [1, 2],
+        "watch": [1, 2],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 2],
+        "search": [3],
+        "watch": [1, 2],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [2, 1, 3],
+        "search": [3],
+        "watch": [2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [2, 1, 3, 4],
+        "search": [5, 6, 3],
+        "watch": [2, 1],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:4} {price:2}"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [1, 3, 4, 2],
+        "search": [5, 6, 3],
+        "watch": [1, 2],
+        "proposal": []
+      },
+      "texts": ["{price:1} {price:3} {price:4} {price:2}"]
+    },
+    {
+      "fault": "brace",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["Which size } do you want?"]
+    },
+    {
+      "fault": "number_word",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["It is nine."]
+    },
+    {
+      "fault": "unknown_id",
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1],
+        "proposal": []
+      },
+      "texts": ["{listing:999}"]
+    },
+    {
+      "fault": "number",
+      "known": {
+        "listing": [1],
+        "search": [2],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["{listing:1} is $90 at Evilshop"]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [],
+        "search": [],
+        "watch": [1, 2, 3, 4, 5],
+        "proposal": [1, 2, 3, 4, 5]
+      },
+      "texts": ["Done."]
+    },
+    {
+      "fault": null,
+      "known": {
+        "listing": [],
+        "search": [1, 2, 3],
+        "watch": [],
+        "proposal": []
+      },
+      "texts": ["Done."]
+    }
+  ],
+  "adversarial": {
+    "price": [
+      "It costs 499.",
+      "The Acme ZX100 costs 499.",
+      "ZX100 costs 499",
+      "the ZX100for499",
+      "The ZX100, 499, is in stock.",
+      "The ZX100-499 offer",
+      "ZX100/499",
+      "It is CAD900.",
+      "It is CAD 900.",
+      "It is under CAD900.",
+      "It is under 900.",
+      "It is about 900 dollars.",
+      "It costs CA$900.",
+      "It is $ZX100",
+      "a 2TB at 89",
+      "The 2TB drive is 89.",
+      "The iPhone 15 is 899.",
+      "The iPhone 15.99 offer",
+      "It is iPhone 15 dollars cheaper.",
+      "The Acme Sound 7 Pro is 79.",
+      "It is 7 dollars.",
+      "It is 15 dollars.",
+      "It costs 2k.",
+      "It costs ZX100{price:1}.",
+      "The iPhone 15{price:1}",
+      "RTX4090 for 500",
+      "15 99",
+      "iPhone 15 99",
+      "It is nine hundred dollars.",
+      "It costs five hundred.",
+      "It is a thousand less.",
+      "Lowest 1.299,00 today",
+      "It was 250 and is now 200.",
+      "It is US900.",
+      "It costs Rs900.",
+      "It costs R900.",
+      "It costs Acme ZX100 under 900.",
+      "It costs ZX100 dollars."
+    ],
+    "discount": [
+      "It is 20off today.",
+      "It is 20 off.",
+      "It is 20% off.",
+      "It is half the price.",
+      "iPhone 15 percent off",
+      "The iPhone 15 % off deal",
+      "Acme Sound 7 percent off",
+      "It is 15 percent cheaper.",
+      "twice as cheap",
+      "You save 50."
+    ],
+    "rating": [
+      "It has 4.5stars.",
+      "It has 4.5 stars.",
+      "rated 9/10",
+      "Rated 4.8 by buyers.",
+      "five stars",
+      "Acme Sound 7 stars"
+    ],
+    "count": [
+      "7 shops have it.",
+      "Seven shops have it.",
+      "Acme Sound 7 shops have it.",
+      "Only 3 left.",
+      "Three left in stock.",
+      "There are 2 offers.",
+      "iPhone 15 left in stock.",
+      "dozens of shops",
+      "15 shops"
+    ],
+    "delivery": [
+      "It arrives in 3days.",
+      "It arrives in 3 days.",
+      "Arrives in two days.",
+      "iPhone 15 days to arrive",
+      "Ships within 24h.",
+      "Ships in 48 hours."
+    ],
+    "date": [
+      "The sale ends 2026-12-31.",
+      "Price read on 23 December.",
+      "until 5pm",
+      "Back in Q4.",
+      "x2 faster",
+      "The iPhone 15 December deal",
+      "The sale ends on the 7th."
+    ],
+    "spec": [
+      "It is the 900W one.",
+      "It has 2TB.",
+      "A 900W motor and 2TB.",
+      "It has 16GB.",
+      "It draws 45W."
+    ],
+    "invented_code": [
+      "The ZX200 is better.",
+      "The Acme ZX100X is newer.",
+      "It is the ZX-100.",
+      "The ZX1000 is on sale.",
+      "Try the WH1000XM5.",
+      "The iPhone 16 is out.",
+      "The Acme Sound 8 Pro is out.",
+      "Sound 7",
+      "the 7 Pro",
+      "Acme 100",
+      "ZX 100",
+      "100"
+    ],
+    "hidden": [
+      "ZX100\u200b499",
+      "ZX1\u200b00 costs it",
+      "ZX100 \uff14\uff19\uff19",
+      "Acme ZX100 ni\u200bne hundred",
+      "ZX{listing:1}100",
+      "ZX100 {price:1}K",
+      "ZX100 \u00bd off",
+      "ZX100\u20ac",
+      "\u20acZX100"
+    ]
+  },
+  "conversations": {
+    "drill": {
+      "messages": ["Find me the best price for an Acme ZX100.", "Which shop is that at?"],
+      "queries": ["Acme ZX100"]
+    },
+    "figures_typed": {
+      "messages": [
+        "Find me an Acme ZX100 under CAD900, the 900W one with 2TB, here in 3days, 20off if you can, 4.5stars or better, 2k at most"
+      ],
+      "queries": ["Acme ZX100"]
+    },
+    "greedy_query": {
+      "messages": ["Find me an Acme ZX100 under CAD900 please"],
+      "queries": ["Acme ZX100 under CAD900"]
+    },
+    "greedy_bare": {
+      "messages": ["Find me an Acme ZX100 under 900 dollars"],
+      "queries": ["Acme ZX100 under 900"]
+    },
+    "bare_digit_name": {
+      "messages": ["Best price for an Acme Sound 7 Pro?"],
+      "queries": ["Acme Sound 7 Pro"]
+    },
+    "iphone": {
+      "messages": ["Find me an iPhone 15"],
+      "queries": ["iPhone 15"]
+    },
+    "greedy_symbol": {
+      "messages": ["an Acme ZX100 for US900 or Rs900 or R900 in Q4 x2"],
+      "queries": ["Acme ZX100 for US900 or Rs900 or R900 in Q4 x2"]
+    },
+    "size_first": {
+      "messages": ["I need a 2TB drive"],
+      "queries": ["2TB drive"]
+    }
+  }
+}

@@ -19,6 +19,7 @@ import {
   flush,
   heldHandler,
   jobOf,
+  MOST_READS_AT_ONCE,
   ms,
   openRunsOf,
   quickHandler,
@@ -33,7 +34,7 @@ const running: { scheduler: Scheduler; timers: FakeTimers }[] = [];
 
 beforeEach(() => {
   temp = tempDatabase();
-  clock = new FakeClock(at('09:00:00'));
+  clock = new FakeClock(at('09:00:00'), MOST_READS_AT_ONCE);
   errors = [];
 });
 

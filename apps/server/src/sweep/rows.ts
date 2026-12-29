@@ -9,6 +9,7 @@ import {
   asc,
   desc,
   eq,
+  exists,
   gte,
   isNull,
   lte,
@@ -17,6 +18,7 @@ import {
   type SQLWrapper,
   sql,
 } from 'drizzle-orm';
+import { otherProductOf } from './other-product.ts';
 
 export type ListingRow = typeof schema.listing.$inferSelect;
 export type StoreRow = typeof schema.store.$inferSelect;
@@ -24,6 +26,8 @@ export type CheckRow = typeof schema.listingCheck.$inferSelect;
 export type WatchRow = typeof schema.watch.$inferSelect;
 export type WatchListingRow = typeof schema.watchListing.$inferSelect;
 export type ObservationRow = typeof schema.priceObservation.$inferSelect;
+/** Where an observation stands among its listing's: by time, then id. */
+export type ReadPoint = Pick<ObservationRow, 'id' | 'observedAt'>;
 
 /**
  * Runs `fn` in a `BEGIN IMMEDIATE` transaction: the write lock is taken before the first read, so
@@ -229,6 +233,58 @@ export function trackedMembers(db: Database, watchId: number): Member[] {
 }
 
 /**
+ * Only what was read of the listing's own product: nothing of the time a person took another product
+ * for it, once that word has ended (migration 0019, other-product.ts `apart`). Every query that judges
+ * the listing by its reads, or shows one as how it stands now, uses it; the history and the chart
+ * show every read.
+ */
+export function itsOwn(db: Database, listingId: number): SQL | undefined {
+  const l = schema.listing;
+  const row = db.orm
+    .select({ otherProduct: l.otherProduct })
+    .from(l)
+    .where(eq(l.id, listingId))
+    .get();
+  const apart = row && otherProductOf(row)?.apart;
+  return (
+    apart && sql`${schema.priceObservation.observedAt} not between ${apart.from} and ${apart.to}`
+  );
+}
+
+/**
+ * When the last word for another product ended by itself: the time of the read that ended it. Null
+ * where there was none, one holds, or the person took the last one back. Nothing is stored for it, so
+ * that a build which does not know it loses nothing: `apart` ends a millisecond before that read
+ * (other-product.ts `wordEnded`), and no read is made a millisecond after a take-back
+ * (watches/service.ts `setProductNumber`).
+ */
+export function wordEndedAt(
+  db: Database,
+  listing: Pick<ListingRow, 'id' | 'otherProduct'>,
+): string | null {
+  const record = otherProductOf(listing);
+  if (record?.apart === undefined || record.taken !== undefined) return null;
+  const at = new Date(Date.parse(record.apart.to) + 1).toISOString();
+  const o = schema.priceObservation;
+  const read = db.orm
+    .select({ id: o.id })
+    .from(o)
+    .where(and(eq(o.listingId, listing.id), eq(o.observedAt, at), sweepObservation()))
+    .get();
+  return read === undefined ? null : at;
+}
+
+/** Up to and including the observation `upTo` (by time, then id); every one without it. */
+function until(upTo: ReadPoint | null): SQL | undefined {
+  const o = schema.priceObservation;
+  if (upTo === null) return undefined;
+  return or(
+    sql`${o.observedAt} < ${upTo.observedAt}`,
+    and(eq(o.observedAt, upTo.observedAt), lte(o.id, upTo.id)),
+  );
+}
+
+/**
  * A listing's observations from `sinceIso` up to and including `upTo` (by time, then id), the
  * `limit` most recent, returned oldest first.
  */
@@ -242,14 +298,6 @@ export function historyOf(
   },
 ): ObservationRow[] {
   const o = schema.priceObservation;
-  const { upTo } = options;
-  const until =
-    upTo === null
-      ? undefined
-      : or(
-          sql`${o.observedAt} < ${upTo.observedAt}`,
-          and(eq(o.observedAt, upTo.observedAt), lte(o.id, upTo.id)),
-        );
   return db.orm
     .select()
     .from(o)
@@ -257,8 +305,9 @@ export function historyOf(
       and(
         eq(o.listingId, listingId),
         gte(o.observedAt, options.sinceIso),
-        until,
+        until(options.upTo),
         sweepObservation(),
+        itsOwn(db, listingId),
       ),
     )
     .orderBy(desc(o.observedAt), desc(o.id))
@@ -272,12 +321,16 @@ export function historyOf(
 export function stockTransitionBefore(
   db: Database,
   listingId: number,
-  latest: { id: number; observedAt: string },
+  latest: ReadPoint,
 ): ObservationRow[] {
   const o = schema.priceObservation;
   // Both ranges must seek within the selected availability, including when it occurs rarely.
   const indexed = sql`${o} indexed by price_observation_stock_time_idx`;
-  const before = sql`(${o.observedAt}, ${o.id}) < (${latest.observedAt}, ${latest.id})`;
+  const before = and(
+    sql`(${o.observedAt}, ${o.id}) < (${latest.observedAt}, ${latest.id})`,
+    sweepObservation(),
+    itsOwn(db, listingId),
+  );
   const out = db.orm
     .select()
     .from(o)
@@ -285,7 +338,7 @@ export function stockTransitionBefore(
       eq(
         o.id,
         sql`(
-    select id from ${indexed} where listing_id = ${listingId} and availability = 'out' and ${before} and ${sweepObservation()}
+    select id from ${indexed} where listing_id = ${listingId} and availability = 'out' and ${before}
     order by observed_at desc, id desc limit 1
   )`,
       ),
@@ -300,7 +353,7 @@ export function stockTransitionBefore(
       eq(
         o.id,
         sql`(
-    select id from ${indexed} where listing_id = ${listingId} and availability = 'in' and ${after} and ${before} and ${sweepObservation()}
+    select id from ${indexed} where listing_id = ${listingId} and availability = 'in' and ${after} and ${before}
     order by observed_at, id limit 1
   )`,
       ),
@@ -321,6 +374,110 @@ export function latestObservation(db: Database, listingId: number): ObservationR
     .get();
 }
 
+/** The newest condition a read of the listing up to `upTo` stated (migration 0016), or null. */
+export function newestStatedCondition(
+  db: Database,
+  listingId: number,
+  upTo: ReadPoint | null,
+): Condition | null {
+  const o = schema.priceObservation;
+  const row = db.orm
+    .select({ stated: o.statedCondition })
+    .from(o)
+    .where(
+      and(
+        eq(o.listingId, listingId),
+        sql`${o.statedCondition} <> 'unknown'`,
+        until(upTo),
+        sweepObservation(),
+        itsOwn(db, listingId),
+      ),
+    )
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
+  return row?.stated ?? null;
+}
+
+/** How many of the newest reads that gave either `newestReadNaming` looks at first. */
+const NEAR = 20;
+
+/**
+ * The newest read of the listing that stated a condition, or gave a title that `names` one. The last
+ * few are looked at first, and only their titles are judged. Only where none of those is it are all
+ * the listing's titles judged, each once, and all its reads looked through, once.
+ */
+export function newestReadNaming(
+  db: Database,
+  listingId: number,
+  names: (title: string) => boolean,
+): ObservationRow | undefined {
+  const o = schema.priceObservation;
+  const t = schema.listingTitle;
+  const own = and(eq(o.listingId, listingId), sweepObservation(), itsOwn(db, listingId));
+  const stated = sql<number>`${o.statedCondition} <> 'unknown'`;
+  const near = db.orm
+    .select({ id: o.id, stated, title: t.title })
+    .from(o)
+    .leftJoin(t, eq(t.id, o.statedTitleId))
+    .where(and(own, sql`(${stated} or ${o.statedTitleId} is not null)`))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(NEAR)
+    .all();
+  const found = near.find((r) => r.stated || (r.title !== null && names(r.title)));
+  if (found) return db.orm.select().from(o).where(eq(o.id, found.id)).get();
+  if (near.length < NEAR) return undefined;
+  const titles = db.orm.select().from(t).where(eq(t.listingId, listingId)).all();
+  // Numbers of our own table, written out: there can be more than a statement binds.
+  const naming = sql.raw(titles.flatMap((r) => (names(r.title) ? [r.id] : [])).join());
+  return db.orm
+    .select()
+    .from(o)
+    .where(and(own, sql`(${stated} or ${o.statedTitleId} in (${naming}))`))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
+}
+
+/** The newest title a read of the listing up to `upTo` gave (migration 0016), or null. */
+export function newestStatedTitle(
+  db: Database,
+  listingId: number,
+  upTo: ReadPoint | null,
+): string | null {
+  const o = schema.priceObservation;
+  const t = schema.listingTitle;
+  const row = db.orm
+    .select({ title: t.title })
+    .from(o)
+    .innerJoin(t, eq(t.id, o.statedTitleId))
+    .where(and(eq(o.listingId, listingId), until(upTo), sweepObservation(), itsOwn(db, listingId)))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
+  return row?.title ?? null;
+}
+
+/**
+ * Every title the sweep's stored reads of the listing gave (migration 0016), for own.ts. Not a
+ * search's: it does not judge whose product it read, so it can store another one's title. Nor those of
+ * another product's time (`itsOwn`).
+ */
+export function titlesOf(db: Database, listing: Pick<ListingRow, 'id'>): string[] {
+  const o = schema.priceObservation;
+  const t = schema.listingTitle;
+  const bySweep = db.orm
+    .select({ id: o.id })
+    .from(o)
+    .where(and(eq(o.statedTitleId, t.id), sweepObservation(), itsOwn(db, listing.id)));
+  return db.orm
+    .select({ title: t.title })
+    .from(t)
+    .where(and(eq(t.listingId, listing.id), exists(bySweep)))
+    .all()
+    .map((r) => r.title);
+}
+
 /** The latest observation of the listing that has an effective price in `currency`. */
 export function latestPricedIn(
   db: Database,
@@ -337,6 +494,7 @@ export function latestPricedIn(
         sql`${o.currency} = ${currency}`,
         sql`${o.effective} is not null`,
         sweepObservation(),
+        itsOwn(db, listingId),
       ),
     )
     .orderBy(desc(o.observedAt), desc(o.id))

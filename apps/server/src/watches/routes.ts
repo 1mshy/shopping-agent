@@ -11,9 +11,12 @@
 //   POST   /watches/:id/listings/:listingId/{exclude,track,wrong-match}
 //   POST   /watches/:id/listings/:listingId/variant   follow another variant the last read saw
 //   POST   /watches/:id/listings/:listingId/unblock   read a gone page again; this watch may add it
+//   POST   /watches/:id/listings/:listingId/product   take the other product number the shop answers
+//                                 with for the listing's, or take that back
 //   GET    /listings/:id          one listing with its deal verdict (judgeDeal at now)
 //   GET    /listings/:id/history  observations oldest first, for the chart
-//   POST   /refresh               idempotent: the injected refresh (the scheduler's trigger)
+//   POST   /refresh               idempotent: the injected refresh (the scheduler's trigger);
+//                                 with { watchId }, also when that watch is next checked
 //   GET    /notifications         the in-app feed, newest first, paged
 //   GET    /diagnostics/jobs      the scheduler's health and the recent job runs
 //   GET    /diagnostics/fetch     the host_access playbook and the available rungs
@@ -29,6 +32,7 @@ import {
   type NotificationItem,
   type NotificationsPage,
   NotificationsQuery,
+  ProductNumberBody,
   type Rung,
   SwitchVariantBody,
   UpdateWatchBody,
@@ -39,13 +43,52 @@ import { z } from 'zod';
 import { buildMessage, loadAlertRecords } from '../notify/message.ts';
 import { eventFromRow } from '../notify/store.ts';
 import type { JobHealth } from '../scheduler/index.ts';
-import { sweepObservation } from '../sweep/rows.ts';
+import { CLAIM_LEASE_MS } from '../sweep/policy.ts';
+import { itsOwn, sweepObservation } from '../sweep/rows.ts';
 import { WatchError, type WatchErrorCode, type WatchService } from './service.ts';
 
 /** What `refresh()` answers: the scheduler's trigger result, without its promise. */
 export interface RefreshResult {
   readonly runId: number;
   readonly joined: boolean;
+}
+
+/**
+ * What stands between one watch and its next check, as it was when a refresh was asked: `due`, a
+ * listing is due, and is read in the sweep now running or in a later one (a sweep takes its list when
+ * it starts, and waits for the network and for a store that is held back); `being_checked_or_soon`, a
+ * listing is being read, or is due by its own schedule within CLAIM_LEASE_MS: the rows do not tell
+ * which; `not_due`, nothing is due before `nextCheckAt`, which a refresh does not bring forward
+ * (S§5.8); `paused` and `market_not_set`, nothing is checked at all; `nothing_followed`, it follows
+ * no listing.
+ */
+export type WatchRefreshState =
+  | {
+      readonly state:
+        | 'due'
+        | 'being_checked_or_soon'
+        | 'paused'
+        | 'market_not_set'
+        | 'nothing_followed';
+    }
+  | { readonly state: 'not_due'; readonly nextCheckAt: string };
+
+const RefreshWatch = z.object({ watchId: z.int().positive() });
+
+/** The watch a refresh is asked for: none unless the body is an object that names one. */
+function refreshWatchId(text: string): number | null {
+  let raw: unknown = null;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    // No body, or one that is not JSON, asks for a refresh as an empty one does.
+  }
+  if (typeof raw !== 'object' || raw === null || !Object.hasOwn(raw, 'watchId')) return null;
+  const parsed = RefreshWatch.safeParse(raw);
+  if (!parsed.success) {
+    throw new WatchError('invalid', 'watchId is not the id of a watch', fieldsOf(parsed.error));
+  }
+  return parsed.data.watchId;
 }
 
 /** The fetch rungs available in Phase 1 (S§5.1); the browser rung is an add-on. */
@@ -169,7 +212,8 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
    * is no price in it, so it goes to the verdict as a read with no price: never compared, never in
    * the median, the levels or the lowest, and the time it held counts for nothing (it ends the
    * price read before it, as a read whose currency is unknown does). judgeDeal refuses a mixed
-   * history rather than filter it, so the choice is made here.
+   * history rather than filter it, so the choice is made here. The time of another product that a
+   * person took for the listing's is no part of it (sweep/rows.ts `itsOwn`); the chart shows it.
    */
   function listingDetail(listingId: number) {
     const { listing, store, priceObservation: p } = schema;
@@ -198,7 +242,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         availability: p.availability,
       })
       .from(p)
-      .where(and(eq(p.listingId, listingId), sweepObservation()))
+      .where(and(eq(p.listingId, listingId), sweepObservation(), itsOwn(db, listingId)))
       .orderBy(asc(p.observedAt), asc(p.id))
       .all();
     // Until the sweep records the listing's currency, the latest priced read's currency stands.
@@ -262,6 +306,41 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
           ? { ...judged.refusal, ...(message === null ? {} : { message }) }
           : null,
     };
+  }
+
+  /**
+   * What stands between a watch and its next check, from its checks as they stood before the refresh,
+   * the time then, and the sweep it started or joined. A check claims its listing by moving
+   * `next_check_at` to CLAIM_LEASE_MS after the claim and leaves no other mark, so a listing may be
+   * being read when its time is one that this sweep can have set: that long after the sweep's start
+   * at the soonest, that long from now at the latest (for a sweep just started, never). A listing
+   * whose own schedule falls between the two looks the same and is not being read, hence the state's
+   * name. A lease a dead process left is from before this sweep, and the listing is indeed next
+   * checked when it ends.
+   */
+  function refreshState(
+    checks: ReturnType<WatchService['checksOf']>,
+    nowMs: number,
+    runId: number,
+  ): WatchRefreshState {
+    if (checks.kind !== 'checked') return { state: checks.kind };
+    const [soonest] = checks.nextCheckAts;
+    if (soonest === undefined) return { state: 'nothing_followed' };
+    if (Date.parse(soonest) <= nowMs) return { state: 'due' };
+    const { jobRun } = schema;
+    const startedAt = o
+      .select({ at: jobRun.startedAt })
+      .from(jobRun)
+      .where(eq(jobRun.id, runId))
+      .get()?.at;
+    const from = startedAt === undefined ? nowMs : Date.parse(startedAt);
+    const claimed = checks.nextCheckAts.some((at) => {
+      const claimedAt = Date.parse(at) - CLAIM_LEASE_MS;
+      return claimedAt >= from && claimedAt <= nowMs;
+    });
+    return claimed
+      ? { state: 'being_checked_or_soon' }
+      : { state: 'not_due', nextCheckAt: soonest };
   }
 
   function notifications(profileId: number, query: NotificationsQuery): NotificationsPage {
@@ -374,6 +453,19 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         return refusal(c, error);
       }
     })
+    .post('/watches/:id/listings/:listingId/product', async (c) => {
+      try {
+        const id = idOf(c, 'watch');
+        const listingId = IdParam.safeParse(c.req.param('listingId'));
+        if (!listingId.success) throw new WatchError('not_found', 'no such listing');
+        const input = await body(c, ProductNumberBody);
+        return c.json({
+          ...watches.setProductNumber(profileOf(c), id, listingId.data, input),
+        });
+      } catch (error) {
+        return refusal(c, error);
+      }
+    })
     .post('/watches/:id/listings/:listingId/:action', (c) => {
       try {
         const id = idOf(c, 'watch');
@@ -432,9 +524,22 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         return refusal(c, error);
       }
     })
-    .post('/refresh', (c) => {
-      const result = deps.refresh();
-      return c.json({ runId: result.runId, joined: result.joined }, 202);
+    .post('/refresh', async (c) => {
+      try {
+        const watchId = refreshWatchId(await c.req.text());
+        if (watchId === null) {
+          const { runId, joined } = deps.refresh();
+          return c.json({ runId, joined }, 202);
+        }
+        // Read before the sweep starts: a check it begins at once moves its listing's time.
+        const checks = watches.checksOf(profileOf(c), watchId);
+        const nowMs = (deps.now ?? Date.now)();
+        const { runId, joined } = deps.refresh();
+        const watch = refreshState(checks, nowMs, runId);
+        return c.json({ runId, joined, watch }, 202);
+      } catch (error) {
+        return refusal(c, error);
+      }
     })
     .get('/notifications', (c) => {
       try {

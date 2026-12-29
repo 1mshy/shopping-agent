@@ -56,7 +56,14 @@ function choices(n: number, from = 0): Hole[][] {
   );
 }
 
-describe('decision 1, every way the lost answers could fall', () => {
+/**
+ * The work: every state of up to five accepted rows a shape, times every choice of the lost ones, each
+ * decided three ways (and 6,000 random states, the same). A second or so a test on a quiet machine;
+ * 8.7 s was seen on a starved one, past vitest's own 5 s.
+ */
+const LIMIT = { timeout: 120_000 };
+
+describe('decision 1, every way the lost answers could fall', LIMIT, () => {
   it.each([
     [1, 0, 0],
     [2, 51, 32],

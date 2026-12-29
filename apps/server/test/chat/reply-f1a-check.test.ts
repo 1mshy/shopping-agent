@@ -10,6 +10,8 @@ const ALL: KnownIds = {
   search: new Set([12]),
   watch: new Set([3]),
   proposal: new Set([8]),
+  asked: new Set([12]),
+  counted: new Set([12]),
 };
 const faults = (texts: readonly string[]) =>
   Object.fromEntries(texts.map((text) => [text, replyFault(text, ALL)]));
@@ -161,5 +163,7 @@ describe('through a run and the read route', () => {
       null,
       null,
     ]);
-  });
+    // The work: a search and six chat runs of two model steps each, on a scripted model that answers
+    // at once. 5.5 s was seen on a starved machine, past vitest's own 5 s.
+  }, 60_000);
 });

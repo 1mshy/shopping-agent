@@ -27,7 +27,7 @@ interface StoredRow {
   readonly host: string;
   readonly trustTier: string | null;
   readonly condition: string;
-  /** The class of condition word its title carries. */
+  /** The class of condition its title or an option says; `used` also for a grade in an option. */
   readonly titleCondition?: string | null;
   readonly relation: string;
   readonly decidedBy: string | null;
@@ -148,7 +148,7 @@ export interface Board {
   readonly progress: string;
   readonly queries: readonly string[];
   readonly reads: readonly ReadView[];
-  /** The heading of `reads`: how many pages were read, and how many tried when that differs. */
+  /** The heading of `reads`: how many there are. */
   readonly readsTitle: string;
   /** While no stored result: the listings streamed so far, in arrival order, not ranked. */
   readonly found: readonly RowView[];
@@ -291,7 +291,8 @@ function doubtOf(r: StoredRow, rows: readonly StoredRow[]): string | null {
   const o = r.outlier;
   if (o === null) return null;
   const page = (x: StoredRow) => (x.condition === 'unknown' ? 'new' : x.condition);
-  const title = (x: StoredRow) => (page(x) === 'new' ? (x.titleCondition ?? 'new') : page(x));
+  const title = (x: StoredRow) =>
+    page(x) === 'new' || page(x) === 'used' ? (x.titleCondition ?? page(x)) : page(x);
   // The pool of a buyable row: the buyable offers, or the out-of-stock ones where there is no other.
   const pool = rows.filter(
     (x) =>
@@ -369,12 +370,16 @@ function apartText(r: StoredRow, currency: string): Worded | null {
   return worded(s.apart, r.apart, s.apartUnknown);
 }
 
+/** Where a page says only "used", the word that the title or an option gives (S§5.5). */
+const shownCondition = (r: StoredRow): string =>
+  r.condition === 'used' ? (r.titleCondition ?? r.condition) : r.condition;
+
 function storedRow(r: StoredRow, j: Joined): RowView {
   return {
     listingId: r.listingId,
     host: r.host,
     trustTier: r.trustTier,
-    condition: worded(t.conditionLabel, r.condition, t.conditionUnknownCode),
+    condition: worded(t.conditionLabel, shownCondition(r), t.conditionUnknownCode),
     identity: identityText(r.relation, r.decidedBy, j.rulesOnly),
     price: money(r.price),
     delivered: money(r.delivered),
@@ -436,22 +441,24 @@ function chipOf(live: LiveState, run: SearchRunResponse | null, ended: boolean):
   };
 }
 
-/** The reads by what came of them: those still going, those that ended, those that read a page. */
+/**
+ * The reads there are, and those of them still going. Not how many read a page (P2-F7-f3): one can end
+ * `failed` or `walled` with its page read, its price there not taken, and `no_price` with only the
+ * shop's own product data asked for.
+ */
 function countReads(reads: readonly Block<'store_read'>[]) {
-  const reading = reads.filter((r) => r.state === 'reading').length;
-  const read = reads.filter((r) => r.state === 'priced' || r.state === 'no_price').length;
-  return { reading, read, tried: reads.length - reading };
+  return { tried: reads.length, reading: reads.filter((r) => r.state === 'reading').length };
 }
 
 function progressOf(
   phase: Board['phase'],
   ended: string | null,
-  { reading, read, tried }: ReturnType<typeof countReads>,
+  { tried, reading }: ReturnType<typeof countReads>,
 ) {
   if (phase === 'starting') return s.progressStarting;
   if (phase === 'queued') return s.progressQueued;
   if (phase === 'ended') return worded(s.progressEnded, ended ?? '', s.failedUnknown).text;
-  return s.progressRunning(reading, read, tried);
+  return s.progressRunning(reading, tried - reading);
 }
 
 export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
@@ -500,7 +507,7 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
     status: statusCode === null ? null : worded(s.status, statusCode, t.statusUnknown),
     progress: progressOf(phase, statusCode, reads),
     queries: plan?.queries ?? [],
-    readsTitle: s.readsTitle(reads.read, reads.tried),
+    readsTitle: s.readsTitle(reads.tried),
     reads: live.blocks.flatMap(({ blockId, block: b }) => {
       if (b.type !== 'store_read') return [];
       const state =

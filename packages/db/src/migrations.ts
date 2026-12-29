@@ -1856,4 +1856,107 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 17,
+    name: '0017_restock_held_through',
+    sql: `-- 0017_restock_held_through: what the restock rule passed over while a listing was held for its
+-- condition (unit P2-C2, the fix round of PR 127's review). A watch by name sends no alert of a
+-- listing that says it is not new (S§5.8 "Goods that are not new"); a return to stock kept back so is
+-- not told once the hold ends. Working that out afterwards, from a title, a pin and a person's
+-- verdict that can each change, told some of them weeks late, so the rule records it when it happens.
+-- Hand-written in the conventions of 0001_initial.sql (its header); once released, this file never
+-- changes.
+--
+-- As in 0014, one nullable column with no rebuild. No row is filled: before 0017 nothing was held,
+-- so each return was told when it was read.
+
+-- S§4.2 watch_listing: the newest observation of the listing that the watch's restock rule passed
+-- over because the listing was held. A return to stock up to it counts as told, as one covered by
+-- restock_coverage does (0003), whose bound is an observation id as well. It only rises. NULL on a
+-- row nothing was ever held on. A bound to compare with, never followed to its row, which is kept
+-- forever (0001), so it is no foreign key and needs no index.
+ALTER TABLE watch_listing ADD COLUMN restock_held_through INTEGER CHECK (
+  restock_held_through BETWEEN 1 AND 9007199254740991
+);
+`,
+  },
+  {
+    version: 18,
+    name: '0018_listing_platform_product_id',
+    sql: `-- 0018_listing_platform_product_id: which product of the platform's a listing is (unit P2-S11). A
+-- shop can give a product's address to another product, or redirect it to one; only the platform's
+-- own product id tells the two apart beyond doubt, and nothing kept it (S§5.8 "Another product at the
+-- listing's address"). Hand-written in the conventions of 0001_initial.sql (its header); once
+-- released, this file never changes.
+--
+-- As in 0017, one nullable column with no rebuild. No row is filled: \`external_id\` is a variant's id
+-- on Shopify and a variation's on WooCommerce, and may have come from a page, so no row that exists
+-- states a product id. While the column is NULL nothing is judged by it and every read is taken as it
+-- was before 0018; a live listing gets it with its next own answer.
+
+-- S§4.1 listing: the platform's own id of the listing's product, as its product endpoint states it
+-- (Shopify's product id, a WooCommerce product's post id, a Magento product's entity id), written by
+-- the sweep from an answer at the listing's own address that is known to be the listing's. NULL where
+-- there has been none: a store on no such platform, a listing first answered from another address, a
+-- row from before 0018 until its next own answer. It is the shop's id, not one of this database's,
+-- and is read with its row, so it is no foreign key and needs no index.
+ALTER TABLE listing ADD COLUMN platform_product_id TEXT CHECK (
+  length(platform_product_id) BETWEEN 1 AND 64
+);
+`,
+  },
+  {
+    version: 19,
+    name: '0019_listing_other_product',
+    sql: `-- 0019_listing_other_product: a person can say that what a shop has at a listing's address now is
+-- still their product, and take it back (unit P2-S18). The sweep refuses an answer that states another
+-- product id than the listing's (0018; S§5.8 "Another product at the listing's address"), also where
+-- the shop only made the same product again, and nothing kept the id it refused. Hand-written in the
+-- conventions of 0001_initial.sql (its header); once released, this file never changes.
+--
+-- As in 0008, one nullable column that holds a JSON object, with no rebuild. No row is filled: a
+-- listing refused before 0019 gets it with its next refused read.
+
+-- S§4.1 listing: {"refused": {"id", "at"}, "taken": {"at", "before": {"id", "title", "sku",
+-- "externalId", "condition", "variant", "identifiers", "variantsSeen"}}, "apart": {"from", "to"}},
+-- each part only while it holds. \`refused\`: the product id the last read was refused for and that
+-- read's time, removed by any other read. \`taken\`: a person's word in force, when they gave it (the
+-- first, where they gave more than one) and what the listing was before. \`apart\`: once a word has
+-- ended, taken back or by itself, the time the listing was read as the other product: nothing read
+-- then speaks for it. NULL: none of them.
+ALTER TABLE listing ADD COLUMN other_product_json TEXT
+  CHECK (other_product_json IS NULL OR (json_valid(other_product_json) AND json_type(other_product_json) = 'object'));
+`,
+  },
+  {
+    version: 20,
+    name: '0020_delivery_unanswered',
+    sql: `-- 0020_delivery_unanswered: an alert that is sent and never answered comes to an end (unit P2-S21b).
+-- A receiver can take each message and not answer in time, or have its connection reset after it; the
+-- app cannot tell that from a loss and sends again (at least once, S§2.11), which had no end. The
+-- count makes one (S§5.11 "Retry policy"). Hand-written in the conventions of 0001_initial.sql (its
+-- header); once released, this file never changes.
+--
+-- As in 0018 and 0019, nullable columns with no rebuild. No row is filled: the tries before 0020
+-- were not told apart, so a pending delivery begins at none, and a failed one had been refused.
+
+-- S§4.4 delivery: how many of \`attempts\` connected and got no answer. NULL is none. It only rises.
+ALTER TABLE delivery ADD COLUMN unanswered INTEGER CHECK (unanswered BETWEEN 1 AND attempts);
+
+-- When a message that waited for want of an answer was last made due at once, because its channel had
+-- accepted another one. NULL is never. It bounds how often that is done.
+ALTER TABLE delivery ADD COLUMN woken_at TEXT CHECK (
+  woken_at IS NULL
+  OR (strftime('%Y-%m-%dT%H:%M:%fZ', woken_at) IS woken_at AND unanswered IS NOT NULL)
+);
+
+-- Why a failed delivery ended, where that is not the channel's refusal: \`unanswered\`, sent the most
+-- times the policy allows without an answer. The message may have arrived, and what the person reads
+-- of it says so. NULL on every other row. It names a column before it.
+ALTER TABLE delivery ADD COLUMN end_reason TEXT CHECK (
+  end_reason IS NULL
+  OR (end_reason = 'unanswered' AND state = 'failed' AND unanswered IS NOT NULL)
+);
+`,
+  },
 ];

@@ -139,7 +139,14 @@ describe.each([SUFFIX, PLAIN])('the rows of a search for $name', ({ name, titles
   });
 });
 
-describe("the judge's places", () => {
+/**
+ * The work: whole searches of up to 25 listings, each on a database of its own, migrated from
+ * nothing; the seeded tests run ten. All of it on the harness's fake clock, so nothing is waited for.
+ * Under a second a test on a quiet machine, past vitest's own 5 s on a starved one.
+ */
+const LIMIT = { timeout: 120_000 };
+
+describe("the judge's places", LIMIT, () => {
   it('18 opened rows read first do not push out the one row main would have judged', async () => {
     const { sent, row } = await search([...many(18, 'opened'), 'ordinary']);
     expect(sent).toEqual([18, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);

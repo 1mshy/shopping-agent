@@ -228,7 +228,9 @@ describe('price ties over random runs', () => {
     }
     // Ties are reached, headlines among them, and main's result moved with the reads.
     for (const n of Object.values(seen)) expect(n, JSON.stringify(seen)).toBeGreaterThan(40);
-  });
+    // The work: 1,500 runs, each ranked four times and more by both rankings and compared whole. A
+    // second or so on a quiet machine, past vitest's own 5 s on a starved one.
+  }, 120_000);
 
   it('is main’s result exactly where no two rows tie', () => {
     let compared = 0;
@@ -243,5 +245,6 @@ describe('price ties over random runs', () => {
     }
     expect(compared).toBeGreaterThan(1_000);
     expect(rowsCompared).toBeGreaterThan(2_000);
-  });
+    // The work: 6,000 runs, each ranked by both rankings and compared whole.
+  }, 120_000);
 });

@@ -1,4 +1,9 @@
-import type { ChatPriced, ChatRead, ChatSegment } from '@agentic-dasher/shared';
+import {
+  CHAT_REFERENCE_KINDS,
+  type ChatPriced,
+  type ChatRead,
+  type ChatSegment,
+} from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
 import { asGiven, ELEVEN, price, priced, TEN, words } from './fixtures.ts';
@@ -30,7 +35,14 @@ describe('a price and what it is a price of (requirement 3)', () => {
       lines: [
         { text: `Read on ${TEN}`, warn: false },
         { text: 'Condition a read stated: New', warn: false },
-        { text: 'In search #3: taken for the product that search looked for', warn: false },
+        {
+          text: 'In search #3: taken for the product that search looked for',
+          warn: false,
+          search: {
+            id: 3,
+            parts: ['In ', 'search #3', ': taken for the product that search looked for'],
+          },
+        },
       ],
     });
   });
@@ -68,7 +80,7 @@ describe('a price and what it is a price of (requirement 3)', () => {
     // Which offer a search put first is so with or without its price.
     const offer = priced({ read: null });
     const [first] = figures({ kind: 'headline', searchId: 3, offer, noneBecause: null });
-    expect([first?.lead, first?.none]).toEqual([c.headlineLead(3), c.noPriceRead]);
+    expect([first?.lead, first?.none]).toEqual([c.headlineLead(3).join(''), c.noPriceRead]);
   });
 
   it('has no title when none is known or none of it can be seen', () => {
@@ -105,10 +117,35 @@ describe('what a search made of it (requirement 4)', () => {
     });
     expect(lines(f).slice(2)).toEqual([
       'In search #12: another model than that search looked for',
-      'In search #12: its title says it is for parts or repair',
+      'In search #12: its title or an option says it is for parts or repair',
       'In search #12: shown apart, because its price is far under what other stores ask',
       'Search #12 did not judge the read shown here.',
     ]);
+  });
+
+  it('then each search that said otherwise, with the same words (P2-8d-f3)', () => {
+    const own = priced().judged as NonNullable<ChatPriced['judged']>;
+    const alsoJudged = [
+      { ...own, searchId: 9, relation: 'exact' as const, sameRead: false },
+      { ...own, searchId: 4, relation: 'accessory_or_part' as const, apart: 'outlier' as const },
+    ];
+    const other = { ...own, relation: 'other_model' as const };
+    const said = [
+      'In search #9: taken for the product that search looked for',
+      'Search #9 did not judge the read shown here.',
+      'In search #4: an accessory or a part, not the product that search looked for',
+      'In search #4: shown apart, because its price is far under what other stores ask',
+    ];
+    const f = figure({ judged: other, alsoJudged });
+    expect(lines(f).slice(2)).toEqual([
+      'In search #3: another model than that search looked for',
+      ...said,
+    ]);
+    // With no search in the pin, and beside a search's first offer.
+    expect(lines(figure({ judged: null, alsoJudged })).slice(2)).toEqual(said);
+    const offer = priced({ judged: own, alsoJudged });
+    const [first] = figures({ kind: 'headline', searchId: 3, offer, noneBecause: null });
+    expect(first && lines(first).slice(3)).toEqual(said);
   });
 
   it('says nothing of a null: no search, no reason, no class', () => {
@@ -121,8 +158,55 @@ describe('what a search made of it (requirement 4)', () => {
 
   it('speaks of the read shown only where one is', () => {
     const other = { ...(priced().judged as NonNullable<ChatPriced['judged']>), sameRead: false };
-    expect(lines(figure({ judged: other }))).toContain(c.otherRead(3));
-    expect(lines(figure({ judged: other, read: null }))).not.toContain(c.otherRead(3));
+    const said = 'Search #3 did not judge the read shown here.';
+    expect(lines(figure({ judged: other }))).toContain(said);
+    expect(lines(figure({ judged: other, read: null }))).not.toContain(said);
+  });
+
+  it('holds the name of a search apart where the box first names it, and nowhere else (P2-8d-f11)', () => {
+    const own = priced().judged as NonNullable<ChatPriced['judged']>;
+    const all = {
+      relation: 'other_model',
+      apart: 'outlier',
+      titleCondition: 'for_parts',
+      sameRead: false,
+    } as const;
+    const f = figure({
+      judged: { ...own, ...all, searchId: 12 },
+      alsoJudged: [{ ...own, ...all, searchId: 1 }],
+      now: { gone: true },
+    });
+    const named = f.lines.filter((l) => l.text.includes('#'));
+    // Four lines of each: a link to one page four times over is four stops for a keyboard.
+    const none = [undefined, undefined, undefined];
+    expect(named.map((l) => l.search?.id)).toEqual([12, ...none, 1, ...none]);
+    const links = named.filter((l) => l.search !== undefined);
+    expect(links.map((l) => l.search?.parts[1])).toEqual(['search #12', 'search #1']);
+    // The parts are the line, whole, and it warns as it did.
+    for (const l of links) expect(l.search?.parts.join('')).toBe(l.text);
+    const warns = [false, true, true, true];
+    expect(named.map((l) => l.warn)).toEqual([...warns, ...warns]);
+    expect(f.lines.filter((l) => l.search !== undefined)).toEqual(links);
+  });
+
+  it('holds it apart in every box anew, and in the head of a first offer (P2-8d-f11)', () => {
+    const own = priced().judged as NonNullable<ChatPriced['judged']>;
+    const offer = priced({ alsoJudged: [{ ...own, searchId: 9, sameRead: false }] });
+    const headline: ChatSegment = { kind: 'headline', searchId: 3, offer, noneBecause: null };
+    const ids = (f: FigureView) =>
+      [f.leadSearch, ...f.lines.map((l) => l.search)].flatMap((s) => (s ? [s.id] : []));
+    const shown = figures(headline, { kind: 'price', ...offer });
+    expect(shown.map(ids)).toEqual([
+      [3, 9],
+      [3, 9],
+    ]);
+    expect(shown[0]?.leadSearch).toEqual({ id: 3, parts: c.headlineLead(3) });
+    expect(shown[1]?.leadSearch).toBeUndefined();
+    // Also where no line of the box names it: nothing judged, or nothing kept.
+    for (const over of [{ judged: null }, { kept: false }] satisfies Partial<ChatPriced>[]) {
+      const [first] = figures({ ...headline, offer: priced(over) });
+      expect(first && ids(first)).toEqual([3]);
+    }
   });
 
   it('gives no "exact match" badge', () => {
@@ -179,9 +263,18 @@ describe('the other segments (requirement 1)', () => {
       figures({ kind: 'headline', searchId: 3, offer: priced(), noneBecause: null })[0]?.lead,
     ).toBe('The offer that search #3 put first');
     for (const why of ['no_listings', 'none_qualifies', 'no_result', 'not_kept'] as const) {
-      expect(none(why)).toEqual([{ kind: 'note', text: c.noOffer[why]?.(3) }]);
+      const parts = c.noOffer[why]?.(3);
+      expect(none(why)).toEqual([
+        { kind: 'note', text: parts?.join(''), search: { id: 3, parts } },
+      ]);
+      expect(parts?.[1]).toMatch(/^[Ss]earch #3$/);
     }
-    expect(none(null)).toEqual([{ kind: 'note', text: c.noOfferUnknown(3) }]);
+    const parts = c.noOfferUnknown(3);
+    expect(none(null)).toEqual([{ kind: 'note', text: parts.join(''), search: { id: 3, parts } }]);
+    expect(parts.join('')).toBe('Search #3 has no offer to show here.');
+    expect(c.noOffer.not_kept?.(3).join('')).toBe(
+      'What search #3 put first was not kept with this answer.',
+    );
   });
 
   it('every segment is shown, one for one and in order', () => {
@@ -218,8 +311,88 @@ describe('the other segments (requirement 1)', () => {
     ]);
   });
 
+  it('what a search looked for is shown as it is, and its counts with their noun (P2-8d)', () => {
+    const name = 'Acme ZX100';
+    const count = (of: 'shops' | 'qualified' | 'found', n: number, after = '') =>
+      segmentViews([{ kind: 'count', searchId: 1, of, count: n }, words(after)], asGiven).map(
+        (v) => ('text' in v ? v.text : v.kind),
+      );
+    expect(segmentViews([{ kind: 'asked', searchId: 1, name }], asGiven)).toEqual([
+      { kind: 'asked', name },
+    ]);
+    expect([count('shops', 5), count('qualified', 1), count('found', 0)]).toEqual([
+      ['5 shops', ''],
+      ['1 shop', ''],
+      ['0 listings', ''],
+    ]);
+    // The noun the assistant wrote too goes, whole and right after the count only.
+    expect(count('shops', 1, ' shops were read.')).toEqual(['1 shop', ' were read.']);
+    expect(count('shops', 5, '  shop')).toEqual(['5 shops', '']);
+    expect(count('qualified', 3, '\u00a0shops, and')).toEqual(['3 shops', ', and']);
+    expect(count('found', 2, ' listing')).toEqual(['2 listings', '']);
+    expect(count('found', 2, ' listing, all new')).toEqual(['2 listings', ', all new']);
+    // Its singular too, whatever follows: the model does not know the count as it writes.
+    expect(count('shops', 3, ' shop was read.')).toEqual(['3 shops', ' was read.']);
+    expect(count('shops', 0, ' shop qualified')).toEqual(['0 shops', ' qualified']);
+    expect(count('shops', 1, ' shop was read')).toEqual(['1 shop', ' was read']);
+    // Another word can be a verb there, and a capital begins something else.
+    for (const kept of [' offer free shipping.', ' results', ' list', ' Listings']) {
+      expect(count('found', 3, kept)).toEqual(['3 listings', kept]);
+    }
+    for (const kept of [
+      ' store credit',
+      ' stores',
+      ' Shops that qualified: ',
+      ' shopkeepers',
+      ' shop-worn',
+      ' qualifying shops',
+      ', shops',
+      ' listings',
+    ]) {
+      expect(count('shops', 4, kept)).toEqual(['4 shops', kept]);
+    }
+    expect(count('found', 4, ' shops')).toEqual(['4 listings', ' shops']);
+    // Words after anything else are never touched.
+    expect(segmentViews([words('a'), words(' shops')], asGiven)[1]).toEqual({
+      kind: 'words',
+      text: ' shops',
+    });
+  });
+
+  it.each([
+    ['Shops read: ', 'shops', 3, '\nShops that qualified: ', 'qualified', 1],
+    ['I checked ', 'shops', 3, '\n\nStores that qualified: ', 'qualified', 1],
+    ['Listings found: ', 'found', 3, '\nOffers that qualified: ', 'qualified', 1],
+    ['read: ', 'shops', 3, ' \nshops that qualified: ', 'qualified', 1],
+    ['read: ', 'shops', 3, ' \r\n shops that qualified: ', 'qualified', 1],
+    ['found: ', 'found', 3, '\u2028listings that qualified: ', 'qualified', 1],
+  ] as const)('nothing goes past a line break: %s{%s}, %i, %j', (lead, of, n, label, next, m) => {
+    const shown = segmentViews(
+      [
+        words(lead),
+        { kind: 'count', searchId: 1, of, count: n },
+        words(label),
+        { kind: 'count', searchId: 1, of: next, count: m },
+      ],
+      asGiven,
+    );
+    expect(shown.map((v) => ('text' in v ? v.text : v.kind))).toEqual([
+      ...[lead, of === 'found' ? '3 listings' : '3 shops', label, '1 shop'],
+    ]);
+  });
+
+  it('a name none of which can be seen, and a count of a newer kind, are said to be missing', () => {
+    expect(segmentViews([{ kind: 'asked', searchId: 1, name: '\u200b' }], asGiven)).toEqual([
+      { kind: 'note', text: c.missing.asked },
+    ]);
+    const newer = { kind: 'count', searchId: 1, of: 'toString', count: 2 };
+    expect(segmentViews([newer as unknown as ChatSegment], asGiven)).toEqual([
+      { kind: 'note', text: c.missingUnknown },
+    ]);
+  });
+
   it('something missing, or of a kind not known here, is said in its place', () => {
-    for (const of of ['listing', 'store', 'price', 'headline', 'watch', 'proposal'] as const) {
+    for (const of of CHAT_REFERENCE_KINDS) {
       expect(segmentViews([{ kind: 'missing', of, id: 1 }], asGiven)).toEqual([
         { kind: 'note', text: c.missing[of] },
       ]);

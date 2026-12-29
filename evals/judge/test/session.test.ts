@@ -322,6 +322,16 @@ describe('the manifest', () => {
     expect(seen).toMatchObject({ judged: [], closed: 1 });
   });
 
+  it('refuses a folder whose records have lost their manifest, before anything is contacted', async () => {
+    await start({ limit: 1 }).end;
+    rmSync(join(dir, 'manifest.json'));
+    const { seen, end } = start();
+    await expect(end).rejects.toThrow('no manifest.json');
+    expect(seen.opened).toBe(0);
+    // Nor is one written, or the next try would go on under this invocation's prompt.
+    expect(readdirSync(dir)).not.toContain('manifest.json');
+  });
+
   it('refuses another commit before anything is contacted', async () => {
     await start({ limit: 1 }).end;
     const { seen, end } = start({ capNanos: 400_000_000 });

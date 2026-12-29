@@ -479,8 +479,10 @@ const TRIGGERS = [
 // price_observation.origin; 0013 one, on llm_endpoint.record_meta_json; 0014 one, on
 // watch_listing.tracked_since. 0015 adds 21 (4 named): 2 on chat_conversation, 8 on chat_message,
 // 10 on chat_proposal and one on search_run.origin. 0016 adds 4 (one named): 2 on listing_title, 2 on
-// price_observation's new columns.
-const CHECK_COUNT = 274;
+// price_observation's new columns. 0017 adds one, on watch_listing.restock_held_through;
+// 0018 one, on listing.platform_product_id; 0019 one, on listing.other_product_json; 0020 three,
+// on delivery's new columns.
+const CHECK_COUNT = 280;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -572,15 +574,26 @@ describe('what only the SQL holds', () => {
         'lookup_generation',
       ],
       // 0014: when the watch began tracking the listing (S§5.2 "Currency steering").
-      watch_listing: ['tracked_since'],
+      // 0017: what the restock rule passed over while the listing was held (S§5.8).
+      watch_listing: ['tracked_since', 'restock_held_through'],
       job: ['retry_at'],
       job_run: ['reason', 'coalesced_slots', 'detail_json'],
       channel: ['name', 'created_at', 'disabled_at', 'removed_at'],
       // 0008: the pinned variant and the variants the last read saw (S§5.2); 0009 the
-      // identifiers the reads stated (S§5.8).
-      listing: ['variant_pin_json', 'variants_seen_json', 'identifiers_json'],
+      // identifiers the reads stated (S§5.8); 0018 the platform's id of its product (S§5.8); 0019
+      // another product id the shop answered with, and a person's word on it (S§5.8).
+      listing: [
+        'variant_pin_json',
+        'variants_seen_json',
+        'identifiers_json',
+        'platform_product_id',
+        'other_product_json',
+      ],
       // 0009: the gone reads since the page last answered, and a moved URL (S§5.8).
       listing_check: ['gone_since', 'gone_reason', 'gone_reads', 'moved_to'],
+      // 0020: the tries that got no answer, when their wait was last cut short, and why a failed one
+      // ended (S§5.11).
+      delivery: ['unanswered', 'woken_at', 'end_reason'],
       // 0010: the endpoint's wire, name, times, prices, probe time and circuit breaker (S§4.4,
       // S§5.7).
       llm_endpoint: [

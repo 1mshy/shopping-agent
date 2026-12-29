@@ -74,6 +74,11 @@ export interface RunDetail {
    */
   readonly reply_left_out?: string;
   /**
+   * What code took out of a chat run's reply before it passed: `search_total` (chat/search-total.ts).
+   * The run's last model call holds the reply as the model wrote it.
+   */
+  readonly reply_changed?: string;
+  /**
    * A health probe's endpoint, `<id>:<creation instant>` (llm/health-probe.ts), kept for the life of
    * the row: the probe's daily count reads it.
    */

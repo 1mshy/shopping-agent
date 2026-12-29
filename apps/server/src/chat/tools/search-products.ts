@@ -15,7 +15,9 @@ import {
 } from '../../search/types.ts';
 import { barcodeStated } from '../amount.ts';
 import { headlinePin, type Shown } from '../pins.ts';
+import { searchHandles } from '../slots.ts';
 import { rowsOf, type StoredListing } from '../stored.ts';
+import { rulesAlone } from '../unusual.ts';
 import {
   asOf,
   chatTool,
@@ -116,7 +118,7 @@ export function shownRow(row: ResultRow, listing: StoredListing | undefined) {
     title: quotedText('title', listing?.title ?? null),
     price: shownPrice(row.price),
     condition: row.condition,
-    // The class of condition word in a title of it, beside what its page states.
+    // The class of condition word in a title or an option of it, beside what its page states.
     title_condition: row.titleCondition ?? null,
     availability: row.availability ?? 'unknown',
     trust: row.trustTier,
@@ -155,7 +157,7 @@ function shownRanked(
     });
     return {
       ...head,
-      identity_checked_by_rules_only: stored.rulesOnly,
+      ...rulesAlone(topRow ? { match_decided_by: topRow.decidedBy } : null, kept.flat()),
       headline:
         headline === null
           ? { listing_id: null, none_because: noHeadline }
@@ -191,6 +193,7 @@ export function searchProducts(deps: ToolDeps) {
       partial: isPartial(view, reads.searchDeadlineMs(view.id) ?? SEARCH_DEADLINE_MS),
       as_of: asOf(scope),
       coverage: shownCoverage(view.coverage),
+      ...searchHandles(view, scope.userMessages),
     };
     const stored = view.result;
     if (stored?.kind === 'failed') {

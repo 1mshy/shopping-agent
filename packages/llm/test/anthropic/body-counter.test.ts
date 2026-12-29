@@ -22,6 +22,7 @@ import {
   type WireRequest,
   type WireResult,
 } from '../../src/index.ts';
+import { cpuMs } from '../thread-cpu.ts';
 
 const MiB = 1024 * 1024;
 const STREAM = { total: MAX_STREAM_BODY_BYTES, line: MAX_STREAM_LINE_BYTES };
@@ -152,11 +153,10 @@ describe('the byte counter, alone', () => {
       ['CR', Buffer.alloc(MiB, 0x0d)],
       ['CR LF', Buffer.from('\r\n'.repeat(MiB / 2))],
     ];
-    for (const [, flood] of floods) {
+    for (const [name, flood] of floods) {
       const count = bodyCounter(STREAM);
-      const started = performance.now();
-      expect(count(new Uint8Array(flood))).toBeNull();
-      expect(performance.now() - started).toBeLessThan(100);
+      const ms = cpuMs(() => expect(count(new Uint8Array(flood))).toBeNull(), 1);
+      expect(ms, name).toBeLessThan(100);
     }
   });
 

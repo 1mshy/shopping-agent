@@ -489,12 +489,16 @@ describe('JSON-LD: availability, condition, shipping', () => {
     });
   });
 
-  it('maps itemCondition; absent or ungraded used is unknown, never new', () => {
+  it('maps itemCondition; ungraded used is used (owner, 2026-12-28), damaged or absent unknown', () => {
     const cases: [string | undefined, string][] = [
       ['https://schema.org/NewCondition', 'new'],
       ['https://schema.org/RefurbishedCondition', 'refurbished'],
-      ['https://schema.org/UsedCondition', 'unknown'],
+      ['https://schema.org/UsedCondition', 'used'],
+      ['http://schema.org/UsedCondition', 'used'],
+      ['UsedCondition', 'used'],
       ['https://schema.org/DamagedCondition', 'unknown'],
+      // A word that is no schema.org term is none here, as "New" and "Refurbished" are none.
+      ...['New', 'Refurbished', 'Used', 'used'].map((c): [string, string] => [c, 'unknown']),
       [undefined, 'unknown'],
     ];
     for (const [itemCondition, expected] of cases) {

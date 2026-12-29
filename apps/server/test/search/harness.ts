@@ -192,9 +192,9 @@ export class World {
   };
 
   /** The real Catalog source and issuer, on a scripted door that reaches no network. */
-  catalog() {
+  catalog(now: () => number = this.clock.now) {
     return createCatalogSource({
-      now: this.clock.now,
+      now,
       monotonic: this.clock.now,
       door: {
         search: async (request) => {
@@ -254,11 +254,11 @@ export class World {
     return this.service;
   }
 
-  /** Lets time pass on the fake clock, firing timers as they come due. */
-  async advance(ms: number): Promise<void> {
+  /** Lets time pass on the fake clock, firing timers as they come due; `turns` as `flush` has it. */
+  async advance(ms: number, turns?: number): Promise<void> {
     const target = this.clock.ms + ms;
     for (;;) {
-      await flush();
+      await flush(turns);
       const next = this.timers.nextAt();
       if (next === undefined || next > target) break;
       this.clock.ms = Math.max(this.clock.ms, next);

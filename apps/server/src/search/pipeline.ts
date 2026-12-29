@@ -35,9 +35,12 @@
 // code: a lead gives the pipeline its `readUrl` (attribution already off) and that URL's host, in
 // memory, and nothing else is read from it; its progress block shows only the shop's origin; a
 // row, a candidate or a verdict exists for it only when the shop's own page answered that URL with
-// an observation (`saveRead`), and every field shown or stored is that read's. The coverage record counts the Catalog's
-// leads, as S§4.2 says it does: counts are the pipeline's facts, not payload. No log record carries
-// a URL, a title or an error's message (log.ts).
+// an observation (`saveRead`), and every field shown or stored is that read's, but for the listing's
+// stored title and a condition this read did not state, which are an earlier read's of the same page
+// (S§5.6 "The condition of a row"). The coverage record counts the Catalog's leads, as S§4.2 says it
+// does: counts are the pipeline's facts, not payload. No log record carries a URL, a title or an
+// error's message (log.ts).
+import { onMachineClock } from '@agentic-dasher/agent';
 import {
   attributeKey,
   CANDIDATE_HOSTS,
@@ -63,9 +66,8 @@ import {
   type SearchResult,
   type Storefront,
   startCoverage,
-  TITLE_CONDITIONS,
+  statedConditionOf,
   type TitleCondition,
-  titleConditionOf,
 } from '@agentic-dasher/core';
 import type { Database } from '@agentic-dasher/db';
 import {
@@ -156,6 +158,7 @@ const UNREPORTED: CoverageSourceRef = { kind: 'web_search', engine: 'web-search'
 
 export interface PipelineDeps {
   readonly db: Database;
+  /** The machine's clock: what a read is dated by, and what sources and the fetcher read. */
   readonly now: () => number;
   readonly timers: Timers;
   readonly webSearch: WebSearch | null;
@@ -171,6 +174,8 @@ export interface PipelineDeps {
 
 export interface RunInput {
   readonly id: number;
+  /** The search's own clock (service.ts "Time"), which its deadline is on. */
+  readonly now: () => number;
   readonly market: Market;
   readonly input: Extract<SearchInputDecision, { ok: true }>;
   /** A ready intent (a refined search): stage 1 is skipped, no interpret step. */
@@ -214,8 +219,9 @@ interface Entry {
   blockId: number | null;
   page: PageFacts | null;
   /**
-   * Its page was read, or an answer of the shop held the product, and no usable price came of it.
-   * Kept as it becomes known, so it stands for a read the deadline cut (P2-F7-f2).
+   * Its page was read, or an answer of the shop held the product (or was Magento's error for the
+   * product query, `noting`), and no usable price came of it. Kept as it becomes known, so it stands
+   * for a read the deadline cut (P2-F7-f2).
    */
   noPrice: boolean;
   saved: SavedRead | null;
@@ -238,15 +244,13 @@ interface HostState {
 }
 
 /**
- * What the titles say of the condition, beside what the page states: the one this run read and the
- * stored one (what a screen shows, and no read refreshes it) each can give a class, and of two the
- * first in `TITLE_CONDITIONS` counts. An address standing in for a title is none.
+ * What the titles and the options say of the condition, beside what the page states: the title this
+ * run read, the stored one (what a screen shows, and no read refreshes it) and the options of the
+ * variant this run read each can give a class. An address standing in for a title is none.
  */
-function titleSignal(read: string | null, stored: string, url: string): TitleCondition | null {
-  const classes = [read, stored].map((t) =>
-    t === null || t.trim() === url ? null : titleConditionOf(t),
-  );
-  return TITLE_CONDITIONS.find((c) => classes.includes(c)) ?? null;
+function titleSignal(page: PageFacts, stored: string, url: string): TitleCondition | null {
+  const titles = [page.title ?? '', stored].filter((t) => t.trim() !== url);
+  return statedConditionOf(titles, page.variant);
 }
 
 /** What one request of a read was answered, when, and what closed the host if that refused it. */
@@ -342,8 +346,9 @@ const forCurrency = (o: ReaderOutcome) => o.kind === 'no_read' && o.final === tr
 
 /**
  * The reader, saying when an answer to it held the product (P2-F7-f2). A reader refuses for a reason
- * other than a failed request only on such an answer, and makes a second request (for a currency, a
- * variation) only after one: known at once, so it holds for a read the deadline then cuts.
+ * other than a failed request only on such an answer, or on Magento's own error for the product query,
+ * which holds none and counts as one; and it makes a second request (for a currency, a variation) only
+ * after one: known at once, so it holds for a read the deadline then cuts.
  */
 function noting(reader: EndpointReader, held: () => void): EndpointReader {
   return {
@@ -413,13 +418,16 @@ function regional(url: string, market: Market): string {
 }
 
 /**
- * A link to read, or null. A host's trailing dot is dropped (`shop.example.` is the same name): no
- * block or coverage entry can hold it, so such a read left no record (P2-F7-f2).
+ * A link to read, or null. A host's trailing dot is dropped (`shop.example.` is the same name), and so
+ * are several, which no name has (P2-F7-f3): no block or coverage entry can hold them, so such a read
+ * left no record (P2-F7-f2). A host whose last part is a number is kept as it came when it is no address
+ * without its dots (`shop.1..`): what follows would stop on it.
  */
 function link(raw: string): string | null {
   const n = normaliseWatchInput(raw);
   if (!n.ok || n.kind !== 'product') return null;
-  return n.value.replace(/^(https?:\/\/[^/:]+)\.(?=[/:])/, '$1');
+  const bare = n.value.replace(/^(https?:\/\/[^/:]*[^/:.])\.+(?=[/:])/, '$1');
+  return URL.canParse(bare) ? bare : n.value;
 }
 
 /** A small FIFO limiter: at most `limit` tasks at once; none starts once the run is cut. */
@@ -459,6 +467,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   const searchRunId = id;
   const models = run.models ?? deps.models;
   const cutNow = () => deadline.cut() !== null;
+  /** The deadline for what reads the machine's clock: a source, a request (P2-S13a). */
+  const machineDeadline = () => onMachineClock(deadline.at, run, deps);
 
   // The coverage record, fed as things happen (packages/core search/coverage.ts).
   let state = startCoverage();
@@ -555,7 +565,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     e.blockId = blockId;
     const ask = bindReaderGet(fetcher, {
       pageKind: 'product',
-      deadline: deadline.at,
+      deadline: machineDeadline(),
       signal: deadline.signal,
       budget: createRequestBudget(CHECK_REQUEST_BUDGET),
     });
@@ -565,7 +575,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       get: async (request: ReaderGetRequest) => {
         const answer = await ask(request);
         const { outcome, robots, closedBy } = answer;
-        const at = now();
+        const at = run.now();
         answers.push({ outcome, at, closedBy });
         if (robots?.cached === false) answers.push({ outcome: robots.outcome, at });
         return answer;
@@ -596,7 +606,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       result?.kind === 'failed' &&
       result.fetch !== null &&
       ranOut(result.fetch, answers, deadline.at) &&
-      deadline.at - now() <= TIMER_SLACK_MS
+      deadline.at - run.now() <= TIMER_SLACK_MS
     ) {
       result = await deadline.race(new Promise<never>(() => {}));
     }
@@ -889,7 +899,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           trigger: 'user',
           searchRunId: String(id),
           runType: 'fast_search',
-          deadline: deadline.at,
+          deadline: machineDeadline(),
         });
       } catch (error) {
         log({
@@ -907,7 +917,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
             query,
             market,
             limit: CATALOG_SEARCH_LIMIT,
-            deadline: deadline.at - REPORT_MARGIN_MS,
+            deadline: machineDeadline() - REPORT_MARGIN_MS,
             signal: deadline.signal,
           },
           ticket,
@@ -1020,7 +1030,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
             { country: market.country, language: market.language },
             {
               purpose: { kind: 'user_search' },
-              deadline: deadline.at - REPORT_MARGIN_MS,
+              deadline: machineDeadline() - REPORT_MARGIN_MS,
               signal: deadline.signal,
             },
           ),
@@ -1098,7 +1108,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           },
         };
         const report = await deadline.race(
-          directory.search(store, q, market, deadline.signal, deadline.at, counted),
+          directory.search(store, q, market, deadline.signal, machineDeadline(), counted),
         );
         if (report === CUT) return;
         h.searching = false;
@@ -1262,7 +1272,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         link: e.link,
         channel: 'retail',
         condition: s.condition,
-        titleCondition: titleSignal(e.page.title, s.title, e.link),
+        titleCondition: titleSignal(e.page, s.title, e.link),
         trustTier: s.trustTier,
         verdict: verdicts.get(s.listingId) ?? null,
         // For the outlier rule: a model's doubt of an `exact` still contradicts a price (S§5.5).

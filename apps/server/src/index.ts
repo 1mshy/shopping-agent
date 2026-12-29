@@ -15,6 +15,8 @@ import { createDirectoryDiscovery } from './directory/discover.ts';
 import { createLlmRoutes, createLlmService } from './llm/index.ts';
 import { createChannelService, createNotifyRoutes } from './notify/index.ts';
 import { ownerOnlyDir, prepareDatabaseFile } from './ops/files.ts';
+import { createReviewRoutes } from './review/routes.ts';
+import { ReviewStore } from './review/store.ts';
 import { createSqliteRunStore } from './runs/index.ts';
 import { AVAILABLE_RUNGS, createRuntime } from './runtime.ts';
 import { createSearchRoutes } from './search/routes.ts';
@@ -120,6 +122,10 @@ function refresh(): { runId: number; joined: boolean } {
   return { runId, joined };
 }
 
+function logFailure(error: unknown, context: string): void {
+  console.error(`${context}: ${error instanceof Error ? error.message : String(error)}`);
+}
+
 const api = createApp({
   version: config.version,
   startedAt,
@@ -180,9 +186,11 @@ const api = createApp({
       chat,
       watches,
       profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
-      onError: (error, context) => {
-        console.error(`${context}: ${error instanceof Error ? error.message : String(error)}`);
-      },
+      onError: logFailure,
+    }),
+    review: createReviewRoutes({
+      store: new ReviewStore({ dataDir: config.dataDir, now }),
+      onError: logFailure,
     }),
   },
 });

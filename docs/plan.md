@@ -166,7 +166,7 @@ P4, P5 and P6 depend on P2 (and on P3 for their UI surfaces) but not on each oth
    - Chat run type with its seven tools (S§5.7). No fetch or browse tool. Watch changes go through the same service functions as the UI.
 9. **Evaluation**
    - Live search eval runner over the gold search set (3 countries, 3 trials).
-   - In-app review queue (50 listings per run, stratified by tier) feeding hand-review JSON.
+   - In-app review queue (50 listings per run, a simple random sample with an exact lower limit) feeding hand-review JSON.
 
 ### Exit criteria
 

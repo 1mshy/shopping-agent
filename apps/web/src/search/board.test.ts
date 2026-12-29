@@ -168,6 +168,20 @@ describe('the groups', () => {
     expect(b.groups[2]?.rows[0]?.condition.text).toBe('Used, good');
   });
 
+  // P2-C4: a page that says only "used", in the word its title has for it.
+  it.each([
+    ['used', undefined, 'Used'],
+    ['used', 'open_box', 'Open box'],
+    ['used', 'used', 'Used'],
+    ['used_good', 'open_box', 'Used, good'],
+    ['new', 'open_box', 'New'],
+    ['unknown', 'open_box', 'Not stated by the store'],
+  ])('a page that states %s with a title of %s reads "%s"', (condition, titleCondition, text) => {
+    const its = row(4, 19_999, { condition, titleCondition, group: 'used' });
+    const b = board({ run: run({ used: [its] }) });
+    expect(b.groups[0]?.rows[0]?.condition).toEqual({ text, code: null });
+  });
+
   it('leaves an empty group out and says when nothing was found', () => {
     const b = board({ run: run({ exact: [row(1, 39_999)] }) });
     expect(b.groups.map((g) => g.key)).toEqual(['exact']);
@@ -386,6 +400,7 @@ describe('what a price apart was compared with', () => {
     ['no price', { price: null }],
     ['out of stock, while others are not', { availability: 'out' }],
     ['another condition', { condition: 'refurbished' }],
+    ['a page that says only used', { condition: 'used' }],
     ['another variant', { relation: 'variant' }],
   ])('an offer that was not compared does not hide the doubt: %s', (_, over) => {
     expect(note(cheap(1), [exact(1, over)], [doubt(2)])).toBe(`${ONE} ${THAT}`);
@@ -403,6 +418,13 @@ describe('what a price apart was compared with', () => {
       false,
       { condition: 'refurbished', titleCondition: 'used' },
     ],
+    [
+      'its page says only used, and its title what the other is',
+      { titleCondition: 'open_box' },
+      false,
+      { condition: 'used', titleCondition: 'open_box' },
+    ],
+    ['both pages say only used', { condition: 'used' }, false, { condition: 'used' }],
     [
       'both titles name one the pages do not',
       { titleCondition: 'refurbished', condition: 'unknown' },
@@ -647,7 +669,7 @@ describe('while the search runs', () => {
     expect(b.groups).toEqual([]);
     expect(b.found.map((r) => r.listingId)).toEqual([2, 1]);
     expect(b.found[0]?.price).toBe('CA$500.00');
-    expect(b.progress).toBe('Searching: 1 page being read, 0 read so far.');
+    expect(b.progress).toBe('Searching: 1 page being read, 0 done so far.');
     expect(b.queries).toEqual(['Sony WH-1000XM5', 'Sony WH-1000XM5 Canada']);
     expect(b.reads[0]).toEqual({
       key: '2',
@@ -827,8 +849,10 @@ describe('P2-F7-f1: why a read failed', () => {
   });
 });
 
-// P2-F7-f2 L1: beside "The page you pasted could not be read", "Store pages read (1)" was false.
-describe('how many pages were read', () => {
+// P2-F7-f2 L1: beside "The page you pasted could not be read", "Store pages read (1)" was false. And
+// beside "found no price it could use for the page you pasted", so was "(0 of 1 tried)" (P2-F7-f3): how
+// a read ended does not tell whether the page was read, so no count of pages read is given.
+describe('how many pages were tried', () => {
   const at = (state: string, extra: object = {}) => ({
     ...reading('a.example.ca'),
     state,
@@ -841,14 +865,14 @@ describe('how many pages were read', () => {
     return [readsTitle, progress];
   };
 
-  it('counts those that were, and says how many were tried when that is more', () => {
+  it('counts every one, whatever came of it', () => {
     expect(heads(priced, at('no_price'))).toEqual([
-      'Store pages read (2)',
-      'Searching: 0 pages being read, 2 read so far.',
+      'Store pages tried (2)',
+      'Searching: 0 pages being read, 2 done so far.',
     ]);
     expect(heads(priced, at('no_price'), failed)).toEqual([
-      'Store pages read (2 of 3 tried)',
-      'Searching: 0 pages being read, 2 read so far, of 3 tried.',
+      'Store pages tried (3)',
+      'Searching: 0 pages being read, 3 done so far.',
     ]);
   });
 
@@ -857,21 +881,21 @@ describe('how many pages were read', () => {
     ['refused', at('failed', { failure: 'refused_by_policy' })],
     ['walled', at('walled')],
     ['cut', at('cut')],
-  ])('does not count one that was %s', (_, block) => {
+  ])('does not say of one that was %s that it was read, nor that it was not', (_, block) => {
     expect(heads(block)).toEqual([
-      'Store pages read (0 of 1 tried)',
-      'Searching: 0 pages being read, 0 read so far, of 1 tried.',
+      'Store pages tried (1)',
+      'Searching: 0 pages being read, 1 done so far.',
     ]);
   });
 
-  it('nor one still being read, which has not been tried yet', () => {
-    expect(heads(priced, at('reading'))).toEqual([
-      'Store pages read (1)',
-      'Searching: 1 page being read, 1 read so far.',
+  it('counts one still being read as tried, and not as done', () => {
+    expect(heads(at('reading'))).toEqual([
+      'Store pages tried (1)',
+      'Searching: 1 page being read, 0 done so far.',
     ]);
     expect(heads(priced, failed, at('reading'))).toEqual([
-      'Store pages read (1 of 2 tried)',
-      'Searching: 1 page being read, 1 read so far, of 2 tried.',
+      'Store pages tried (3)',
+      'Searching: 1 page being read, 2 done so far.',
     ]);
   });
 });

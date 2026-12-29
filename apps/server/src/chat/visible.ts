@@ -7,6 +7,8 @@ const NO_IDS: KnownIds = {
   search: new Set(),
   watch: new Set(),
   proposal: new Set(),
+  asked: new Set(),
+  counted: new Set(),
 };
 /**
  * Whether the reply check reads a character as nothing (reply.ts). Asked of the check itself, so that

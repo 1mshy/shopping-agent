@@ -132,6 +132,12 @@ export async function searchWoo(
   return { kind: 'results', candidates };
 }
 
+/**
+ * GraphQL's refusal of a field the shop's schema does not have, exactly as www.bmr.ca words it. The
+ * shop's text is only compared, never kept.
+ */
+const NO_SUCH_FIELD = /^Cannot query field "[A-Za-z_]\w{0,63}" on type "ProductInterface"\.$/;
+
 /** Magento Open Source 2 uses a public GraphQL GET. Rewrites provide the store's actual URL suffix. */
 export async function searchMagento(
   input: StoreSearch & { magentoGeneration: 1 | 2 | null },
@@ -149,7 +155,14 @@ export async function searchMagento(
   }).toString();
   const result = await readSearchJson(endpoint, context);
   if (result.kind !== 'json') return result;
-  if (asArray(getPath(result.data, 'errors'))?.length) return { kind: 'invalid_response' };
+  const errors = asArray(getPath(result.data, 'errors'));
+  if (errors?.length) {
+    // Asking again gets the same refusal: this search is not available at the shop.
+    const lacksField =
+      getPath(result.data, 'data') === undefined &&
+      errors.every((e) => NO_SUCH_FIELD.test(asString(getPath(e, 'message')) ?? ''));
+    return { kind: lacksField ? 'unsupported' : 'invalid_response' };
+  }
   const rows = asArray(getPath(result.data, 'data', 'products', 'items'));
   if (rows === null) return { kind: 'invalid_response' };
   const candidates: DirectoryCandidate[] = [];
