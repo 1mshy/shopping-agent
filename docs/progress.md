@@ -108,6 +108,23 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Known gaps:** the watch's page does not say that a drop was held back: it can show the reference 300 and the price 200, and no alert was sent. A fall of one cent in the goods' own condition is enough (new 100, used 200 four times, new 99.99). And the other half is as on main: new 200, used 100, new 150, three reads each, sends nothing for the 150.
 - Not verified: a real shop, and how often a page changes its condition.
 
+### 2026-12-29 · "The model is back" is said only when a model call worked (P2-H4, PR 115)
+
+- Taken in by the orchestrator's ruling of 2026-12-29, open to the owner.
+- **Why:** the health check said "is back" whenever a run found nothing against an endpoint. A server that answered 503 to every call gave down, back, down, back.
+- **Now** an endpoint told as down is back once a model call to it has worked: a person's, or one small probe of the check's own, sent only after a "down" and only where nothing else is found against the endpoint. Finding it down is as before and calls no model. Spec 5.7. A new run type, `health_probe`; no migration.
+- **What a probe can cost, in code:** one turn, one attempt, 30 s, 4,096 tokens in, 16 out, USD 0.05; one for an endpoint in a run of the check (every 15 minutes) and 96 in any 24 hours, counted from rows that are written before the call is sent. At Claude Haiku 5.5's prices an answered one is about USD 0.0000065, a failed one is booked at USD 0.00029.
+- No sweep, alert or delivery waits for the check or reads its result.
+- **Beside what main has learned since:**
+  - A clock set back (P2-S13a, P2-S13b): the check goes on in an outage, and a probe that is out ends within its limit. With the clock set back 6 hours in a long outage the probes stopped at 96 for 6 hours; before P2-S13b the check did not run at all in such hours.
+  - An alert without an answer (P2-S21a, P2-S21b): **a "down" that a push channel took without answering is sent again after the "back"**, and is then the last word on the phone (tried: back at minute 30, down at 31). Main's outbox does it with any two notices. Not mended here; it belongs to the next unit.
+- A run of the check that is cut ends at once by itself, also with a transport that ignores its signal (eight tests: both wires, the free request and the probe, no headers and no body). The race written for that is gone, and so is the test that expected otherwise, the one that failed on this pull request.
+- **The outage drill has four arms that count:** the server that answers its free record and refuses every call with 503 is now one of them, and each "back" needs a probe that the server heard.
+  Run on the merged tree (`904ef38c`): exit 0, 54 of 54 checks. "Down" at slot 2 (port closed, silent server) or 1 (where searches had opened the breakers), "back" at the first slot after the recovery in each arm; probes in the outage only at the 503 server, at slots 2, 3, 4, 6, 7 and 8. The same as before the merge.
+- 17 single breaks of the merged lines, 16 caught. The one left gives the check a run store of its own beside the process's: only the report of a failed heartbeat and the closing at shutdown differ, and a probe lasts 30 s.
+- **Known gaps:** two endpoints on one server still give two notices (the owner's ruling of 2026-12-23, one notice for an outage, is the next unit). An endpoint that answers the probe and fails real calls goes back and down for as long as that lasts. The drill plays no failed answer but the 503, and from its slot 6 on does not see a failure counted by the breaker.
+- Not verified: a real provider or a local server; how a provider bills a failed call; a real phone.
+
 ### 2026-12-25 · A push that waited no longer states a replaced price as the present one (P2-S24)
 
 - **Why:** a message is worded when it is sent, but only from the alert's own read. A push that waited out a failing channel for less than an hour said "Now CA$90.00" though the listing had since been read at 80, at 120 or out of stock; a restock said "In stock" in the same way.
