@@ -131,3 +131,22 @@ it('the secret is left out of the detail wherever the answer repeats it', async 
     }
   }
 });
+
+it('what is read of a long answer ends before a secret, wherever it would end inside one', async () => {
+  // The line feeds before it become one space. The last is begun and ended by the same words, so its own end looks like a beginning of it.
+  for (const secret of [SECRET, 's3cr€t-'.repeat(40), 'key-8c1e3b5d7f-key-']) {
+    const bytes = Buffer.byteLength(secret);
+    for (const inside of [1, 10, bytes - 1, bytes]) {
+      const outcome = await answered(
+        (_req, res) => {
+          res.writeHead(401);
+          res.end(`${'\n'.repeat(MAX_ANSWER_BYTES - inside)}${secret} and more`);
+        },
+        10_000,
+        secret,
+      );
+      expect(outcome.detail).toBe(inside === bytes ? 'HTTP 401:  [redacted]' : 'HTTP 401:');
+      server?.close();
+    }
+  }
+});
