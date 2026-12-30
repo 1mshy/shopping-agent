@@ -23,6 +23,14 @@ export const PARKED_AT = '9999-12-31T23:59:59.999Z';
  */
 export const REPLACED_AT = '9999-12-31T23:59:59.998Z';
 
+/**
+ * The next_attempt_at of a pending push of an alert that the person no longer wants: they marked its
+ * listing as a wrong match, stopped following it or archived the watch before any push channel had
+ * accepted it (`withdrawWaiting`). Never due, whatever they do next. An alert with one, and with no
+ * push accepted, counts for nothing in the rules on a repeat and on a restock (gating.ts).
+ */
+export const WITHDRAWN_AT = '9999-12-31T23:59:59.997Z';
+
 /** The S§4 timestamp form. */
 export function iso(ms: number): string {
   return new Date(Math.floor(ms)).toISOString();

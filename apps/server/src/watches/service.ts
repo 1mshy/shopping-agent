@@ -71,6 +71,7 @@ import { and, asc, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { deliveryStatus, gatingDeliveries, lastAcceptedAlert } from '../notify/gating.ts';
+import { withdrawWaiting } from '../notify/record.ts';
 import { storeWideGone } from '../sweep/check.ts';
 import { askOnFollow, askOnLeave, conditionHoldOf, shownConditionOf } from '../sweep/condition.ts';
 import { refreshReference } from '../sweep/evaluate.ts';
@@ -1591,6 +1592,7 @@ export function createWatchService(deps: WatchServiceDeps) {
      * A person's action on one listing of a watch (S§5.12): `exclude` stops following it, `track`
      * follows it again (a person's word confirms it), `wrong_match` excludes it, writes a person's
      * verdict to the cache (it overrides rules and models, S§4.1) and appends a `wrong_match` event.
+     * After either of the last two, an alert of the listing that still waits is not sent (P2-S32).
      */
     setListingRole(
       profileId: number,
@@ -1628,6 +1630,7 @@ export function createWatchService(deps: WatchServiceDeps) {
           )
           .where(eq(watchListing.id, linkRow.id))
           .run();
+        if (action !== 'track') withdrawWaiting(db, { watchId, listingId, now: nowIso });
         if (action !== 'exclude') {
           const l = o
             .select({
@@ -1790,6 +1793,7 @@ export function createWatchService(deps: WatchServiceDeps) {
           .set({ role: 'excluded', addedBy: 'user', asks: null })
           .where(eq(watchListing.id, linkRow.id))
           .run();
+        withdrawWaiting(db, { watchId, listingId, now: nowIso });
         rescheduleListing(next, nowIso);
         rescheduleListing(listingId, nowIso);
         // The reference is made of the listings the watch tracks: the old variant's no longer is.
@@ -2056,6 +2060,7 @@ export function createWatchService(deps: WatchServiceDeps) {
             })
             .where(eq(watch.id, id))
             .run();
+          withdrawWaiting(db, { watchId: id, listingId: null, now: nowIso });
           rescheduleWatchListings(id, nowIso);
         });
       }
