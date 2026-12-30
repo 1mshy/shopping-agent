@@ -142,7 +142,7 @@ export type PriceAlertDecision =
  *       watching (owner's ruling of 2026-11-23). Failed reads between the two are passed over when
  *       the later price is within 1% of the earlier (inclusive, exact); when it is not, the later
  *       read waits for the next one (settled by the orchestrator 2026-12-23, the owner may
- *       overrule; no case has a failed read between two low reads that meet the rule).
+ *       overrule; cases/confirmation.ts).
  *   Comparisons are exact (no rounding of B / 100).
  * - Repeat: with an accepted alert at price L, a price below L fires at once (`further_drop`);
  *   otherwise it fires only once `now − acceptedAt ≥ cooldownSeconds` and the price differs from L.

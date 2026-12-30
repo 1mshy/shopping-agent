@@ -35,6 +35,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The cost: on a day of several outages "back" comes hours late.
 - Not verified: anything on a real model or provider.
 
+### 2026-12-29 · A walk through the app in a browser, and the display defects it found (P2-W2)
+
+- Walked on the built app, with scripted shops and a scripted model on loopback, at 390 and 1280 px, light and dark: the wizard, a search and its board, cancel, "Watch this", the watch page in the states that could be scripted, alerts, Settings, the chat, the review queue. By keyboard only: the wizard, the review queue and a search as far as "Watch this". Not walked: a screen reader, a real phone, a browser other than Chrome, an OpenAI-compatible endpoint, a real webhook or ntfy receiver.
+- Mended: the answer to "Watch this" stands at its row and stays there (it stood at the top of the page, 1,090 px above the button on a phone); "Germany" is no longer cut to GE, Georgia, and a refused country, currency or language is told in plain words; radios beside their labels; a focus ring that is seen on a filled button; the channel form as one box; Diagnostics without words broken in the middle; no "unknown" in the chart's legend while no point is pointed at; "Log out" at the right edge on a wide page.
+- "USA" and "CAN" were cut to the right code by luck, and are now refused with those words. On a phone the last two columns of "Store fetches" need a sideways scroll.
+- **Found and not mended.** A push channel that refuses for good is told nowhere but by its Test button. A cancelled search says that it checked every store and that some timed out. The watch page does not say why a page that turned from new to refurbished raises no alert. The Watches list says "active" of a watch whose shop fails at every read, and neither it nor the head of the watch page tells that another product stands at the address. The drop rule cannot be switched off: emptied, it comes back as 5 % after "Rules saved.". About fifteen smaller ones are in the walk's report.
+
 ### 2026-12-25 · Under each answer: what its searches looked for, and whose words those are (P2-8d-f29)
 
 - The owner agreed that searches the chat chose itself are shown, labelled as its own. The page now says it, not the model: under each answer its searches by number (as before), the words in quotes, "(words you typed)" or "(the assistant’s wording, not exactly yours)" or no label where code cannot be certain, and what became of each. Spec 5.7 and 5.12. No migration; old conversations have it too.
@@ -65,6 +72,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Found, not mended: the rows of a carried search and of a carried watch list still say the other product's stock as of then; `get_listing`'s own answer has the same mix under `last_search`; and **with the clock set back after the word and before the next check, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product**, which touches watches and alerts.
 - Not verified: anything with a real model.
 
+### 2026-12-29 · A miscount in the coverage record costs the count, not the search (P2-V3-f1)
+
+- The review of P2-V3 found that a search whose Catalog counts do not add up never ends: its record is refused, so its end cannot be written. No search does this today; a later change that miscounts would.
+- Now each optional part of the record is checked before the end is written. One that is refused is left out, with an error in the log that names the part (`coverage_part_refused`), and the search ends as it would have. The same few lines cover all four such parts: the Catalog's counts, an engine's dropped hits, a shop's failed reads and the model steps lost. By reading the code, none of the other three can be refused today either.
+- Shown with a count broken on purpose (listings past two a shop not counted), on the review's 749 made-up searches. On main the first one does not end. Here all end, with the same requests, reads, rows, status, events and boards as unbroken main; 207 lose their counts, each with its line in the log. Unbroken, 0 of 749 differ from main, logs included.
+- What this does not cover: a miscount that still adds up is stored as before, and a refusal of what every record must hold (a source's own fields, more than 500 sources) still stops the end.
+- The missing test for offers past the most leads an answer gives (`over_cap`) is there; it fails when they are not counted.
+
 ### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
 
 - The question was whether to ask the Shopify Catalog for 50 products and not 20. **Asking for more brings nothing: without credentials Shopify now cuts every answer to 10 products and says so** (`pagination_limit_clamped`), in 157 of 157 answers, at 20 and at 50. Each says it has 20 and offers a second page, which the search does not ask for. On 2026-11-23 a limit of 20 brought 20.
@@ -89,6 +104,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - It bites: in a scratch copy a case changed in its wording alone, one removed and one skipped each fail the drill by name, tried on a new case and on a critical one (6 of 6). So does the product with a 13th try, and the untouched copy passes.
 - What the count does not hold is as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
 
+### 2026-12-29 · Corpus cases for a drop confirmed across a failed check (P2-G1-f8)
+
+- PR 135's rule (P2-S5) had no corpus case, and no case held the read path by itself: with either taken out of the product the corpus still passed. **13 cases added, 12 in `alert-price-rules` (`cases/confirmation.ts`) and 1 in `alert-restock`.** Each expectation is worked out from a sentence of spec 5.8 quoted beside it, one also from the entry of P2-S5; all 13 passed at the first run, and none was changed to fit the code. One is a reading of the spec and not its words, and says so: that the first of the two low reads must meet the rule too.
+- **Across failed checks (10):** passed over, one or three of them; exactly 1% apart confirms and one minor unit more waits, each both dearer and cheaper (the cheaper one that waits was added on the review: without it nothing held the limit on that side); the 1% is of the earlier price; a read that waited is confirmed by the next good one; a good read at the old price between them breaks the pair; a failed check confirms nothing by itself; two prices that agree are no drop where the first is short of the threshold.
+- **By another read path (2):** the same rung and another path does not confirm, with or without a failed check between.
+- **A restock (1)** after a failed check asks no agreement of the two prices.
+- **No case was added for a used price left out of the reference:** PR 202 had added two (`used-condition-is-left-out-beside-a-refurbished-one`, `only-used-condition-sets-no-reference`), so what P2-G1-f5 calls owed is paid. Both are about a listing whose condition is `used`, the owner's word. What was read of a listing while its page last said "used" is the orchestrator's ruling, open to the owner, and no case decides it.
+- It bites, one break of the product at a time: the rule from before PR 135, 5 new cases fail; the path alone not asked, 2; used prices let into the reference, the 2 of PR 202; the 1% not asked of a cheaper price, 1. Twelve more breaks each fail a case, and each new case is failed by at least one break.
+- No older case, helper or comparison changed. The contract of `alert-price-rules` said that no case has a failed read between two low reads; it names the new file now.
+- **The baseline is not written here:** it is taken once, after this, P2-V4 (PR 207) and P2-V6. The corpus drill passes on main before this merge and fails there from this merge until then, on one check, that files of `alert-price-rules` and `alert-restock` were edited; it names the 13 cases as outside the baseline, all passing. The test suite and CI do not run the drill.
+- Not held by a case: that the second read an outlier needs is found the same way, which the server decides, outside the functions these areas call.
+
 ### 2026-12-29 · The corpus baseline taken once more, after PRs 135, 115 and 147 (P2-G1-f7)
 
 - After PR 135 (P2-S5) the corpus drill failed on main `05caea86` on one check, as that pull request says: a file of `alert-price-rules` had been edited. All 1,022 cases of the baseline were there, unchanged and passing, and there was none beside them.
@@ -98,6 +125,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The new baseline holds all 1,022 cases of 31 areas, none outside and none pending. Critical cases before and after: 162 (currency 79, variant 14, stale 10, fabricated 59). On the committed baseline the drill passes, 1,022 of 1,022.
 - It bites: the contract's rule changed from 1% to 2%, a case changed in its wording alone, one removed and one skipped each fail the drill (4 of 4). So does the product where a read on another path or rung may confirm a drop (both conditions taken out, two cases fail; with the path alone taken out the drill passes, and a test of `packages/core` fails). The untouched tree passes.
 - What the count does not hold is otherwise as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
+
+### 2026-12-29 · A channel's secret stays with its server, answers are read up to a cap, plain text in notices, response headers (P2-X3)
+
+- **A channel's secret goes only to the server it was given for** (scheme, host and port). Move a channel to another address without typing a new secret and the stored one is cleared. The form says so while the address is typed, and the channel's card says after the Save that it has to be given again. Every sequence of up to three changes to an ntfy and a webhook channel (2,220): 0 secrets sent to another server, none missing where it belongs.
+- **Of a channel's answer the first 64 KiB are read**, the rest is dropped. `Retry-After` is honoured as before. The secret is taken out of an answer's text before that text is cut to length.
+- **A shop's text in a notice or an alert is plain text:** without the controls that open or close a text direction, and with a space for other control characters. Right-to-left titles keep their own marks. 200,000 generated messages without such characters are the same as before, byte for byte.
+- **Every answer of the server carries a content security policy** and three other headers (spec 5.15). The built app was walked in a browser on loopback against scripted shops and a scripted model: first setup, market and model steps, sign-in and out, watches, a watch's history chart, alerts, search with its live stream, the chat with its stream, the review queue with a download, settings with every form open, diagnostics. 0 violations; a script, a style and a picture put in on purpose were each refused and reported.
+- The walk found one on its first page: the schema library asks at start whether it may make code from text. It is now told not to, before any schema is made (`@agentic-dasher/shared/no-eval`, the first import of `main.tsx`); a test fails when that is not so.
+- Consequences: an alert that waits when a channel moves goes to the new address without the secret, and a receiver that refuses it (401) ends it there; the feed keeps it. http to https on the same host is another server too. The card's sentence is gone after a reload. The app cannot be shown in a frame of another site, a home dashboard for example. The development server of the web app (Vite) does not send the headers.
+- Not verified: a browser other than Chrome, and an install behind a proxy that sets headers of its own.
 
 ### 2026-12-29 · Which version of its page speaks for a link watch once none is followed (P2-C2-f2, PR 147, migration 0021)
 
