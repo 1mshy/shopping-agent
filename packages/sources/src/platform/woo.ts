@@ -48,6 +48,7 @@ import {
   selectorIsEmpty,
   selectorOptions,
   selectVariant,
+  textKey,
   thrownFailure,
   type VariantView,
   variantRecord,
@@ -154,7 +155,9 @@ function attributeKey(name: string): string {
 
 interface Term {
   readonly name: string;
-  readonly slug: string;
+  /** The slug, decoded, and the name as `sameText` compares them: every variation asks for them. */
+  readonly slugKey: string;
+  readonly nameKey: string;
 }
 
 interface ProductAttributes {
@@ -184,7 +187,9 @@ function productAttributes(product: JsonObject): ProductAttributes {
       const term = asObject(t);
       const termName = cleanText(asString(getField(term, 'name')), 200);
       const slug = cleanText(asString(getField(term, 'slug')), 200);
-      if (termName !== null && slug !== null) list.push({ name: decodeEntities(termName), slug });
+      if (termName === null || slug === null) continue;
+      const shown = decodeEntities(termName);
+      list.push({ name: shown, slugKey: textKey(decoded(slug)), nameKey: textKey(shown) });
     }
     terms.set(key, list);
   }
@@ -223,10 +228,10 @@ function variationEntries(product: JsonObject, attrs: ProductAttributes): Variat
 
 function valueMatches(have: string, wanted: string, terms: readonly Term[] | undefined): boolean {
   if (have === '') return true;
-  if (sameText(decoded(have), decoded(wanted))) return true;
-  return (terms ?? []).some(
-    (t) => sameText(decoded(t.slug), decoded(have)) && sameText(t.name, decoded(wanted)),
-  );
+  const haveKey = textKey(decoded(have));
+  const wantedKey = textKey(decoded(wanted));
+  if (haveKey === wantedKey) return true;
+  return (terms ?? []).some((t) => t.slugKey === haveKey && t.nameKey === wantedKey);
 }
 
 function variationView(entry: VariationEntry, attrs: ProductAttributes): VariantView {
@@ -258,9 +263,8 @@ function variationOptions(
       );
       value = asked?.[1] ?? null;
     } else {
-      const term = (attrs.terms.get(key) ?? []).find((t) =>
-        sameText(decoded(t.slug), decoded(have)),
-      );
+      const haveKey = textKey(decoded(have));
+      const term = (attrs.terms.get(key) ?? []).find((t) => t.slugKey === haveKey);
       value = term?.name ?? decoded(have);
     }
     if (value !== null) entries.push([name, value]);

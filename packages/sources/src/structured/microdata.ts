@@ -17,19 +17,28 @@ import { hasType, IdIndex, type Node, PRODUCT_TYPES, prop, scalars } from './nod
 import { type PageContext, pageContext } from './page.ts';
 import { type DocumentReading, readProducts } from './product.ts';
 import { parseUrl, samePage } from './urls.ts';
+import { PageRefusal } from './work.ts';
 
 /** Nested items deeper than this are not converted (their figures are not read). */
 const MAX_ITEM_DEPTH = 16;
 
-function toNode(item: MicroItem, depth: number): Node {
+/**
+ * An item and the items below it as nodes. An item that is the value of several properties
+ * (`itemprop="offers makesOffer"`) is converted once and shared, so the nodes are as many as the
+ * items: it has one enclosing item, hence one depth.
+ */
+function toNode(item: MicroItem, depth: number, done: Map<MicroItem, Node>): Node {
+  const before = done.get(item);
+  if (before !== undefined) return before;
   const node: Node = Object.create(null);
+  done.set(item, node);
   if (item.types.length > 0) node['@type'] = [...item.types];
   if (item.id !== null) node['@id'] = item.id;
   for (const name of Object.keys(item.props)) {
     const values: JsonValue[] = [];
     for (const v of item.props[name] ?? []) {
       if (typeof v === 'string') values.push(v);
-      else if (depth < MAX_ITEM_DEPTH) values.push(toNode(v, depth + 1));
+      else if (depth < MAX_ITEM_DEPTH) values.push(toNode(v, depth + 1, done));
     }
     if (values.length === 1) node[name] = values[0] as JsonValue;
     else if (values.length > 1) node[name] = values;
@@ -45,18 +54,21 @@ function pagesProduct(item: MicroItem, node: Node, ctx: PageContext): boolean {
   if (!hasType(node, ...PRODUCT_TYPES)) return false;
   if (item.orphanProps.some((p) => MAIN_PROPS.has(p.toLowerCase()))) return true;
   const here = [ctx.page.finalUrl, ctx.request.url];
-  return scalars(prop(node, 'url'), 5).some((raw) => {
+  return scalars(prop(node, 'url')).some((raw) => {
     const url = parseUrl(raw, ctx.page.finalUrl);
     return url !== null && here.some((h) => samePage(url, h));
   });
 }
 
 export function readMicrodata(request: ReadRequest, page: PageResponse): DocumentReading {
-  return guarded('microdata', () => {
+  return guarded('microdata', page, () => {
     const ctx = pageContext(request, page);
+    if (ctx.facts.itemsDropped > 0)
+      throw new PageRefusal('the page was not read: it has too many microdata items');
+    const done = new Map<MicroItem, Node>();
     const tops = ctx.facts.items
       .filter((i) => i.topLevel || i.orphanProps.length > 0)
-      .map((i) => ({ i, node: toNode(i, 0) }))
+      .map((i) => ({ i, node: toNode(i, 0, done) }))
       .filter(({ i, node }) => i.topLevel || pagesProduct(i, node, ctx))
       .map(({ node }) => node);
     if (tops.length === 0) return { outcome: { kind: 'not_applicable' }, unconfirmed: false };

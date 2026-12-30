@@ -77,8 +77,9 @@ import {
   term,
 } from './nodes.ts';
 import type { PageContext } from './page.ts';
-import { parseUrl, samePage, urlKey, urlNamesVariant, variantHints, within } from './urls.ts';
+import { parseUrl, samePage, urlKey, urlNamesVariant, variantHints, withinPage } from './urls.ts';
 import { availabilityOf, conditionOf } from './vocab.ts';
+import { spend } from './work.ts';
 
 /** A document reader's outcome, and whether a variant refusal only means "no variant data here". */
 export interface DocumentReading {
@@ -105,7 +106,15 @@ export const CONFIDENCE: Readonly<
 
 /** Candidates kept per method: price_observation keeps at most 20 (packages/shared). */
 export const MAX_CANDIDATES = 20;
-const MAX_UNITS = 1000;
+/**
+ * What a unit costs the read's budget (work.ts) beyond the values it is made of: units are built,
+ * keyed and kept, and references can make many of few nodes. No unit is left out: past the budget
+ * the page is not read.
+ */
+const UNIT_STEPS = 200;
+/** The same for an offer's figures: once, and for each figure and price specification it keeps. */
+const OFFER_STEPS = 100;
+const KEPT_STEPS = 12;
 const MAX_VALUE = 256;
 
 type StructuredMethod = 'json_ld' | 'microdata';
@@ -161,7 +170,7 @@ export interface ProductInput {
   readonly ctx: PageContext;
 }
 
-/** Reads the page's product from schema.org nodes. Never throws. */
+/** Reads the page's product from schema.org nodes. Throws only a refusal of the page (work.ts). */
 export function readProducts(input: ProductInput): DocumentReading {
   const { method, ctx } = input;
   const mains = mainProducts(input);
@@ -173,12 +182,9 @@ export function readProducts(input: ProductInput): DocumentReading {
     const pseudo: Node = Object.create(null);
     units = offerUnits(pseudo, bare, input, loose);
   } else {
-    for (const main of mains) {
-      if (units.length >= MAX_UNITS) break;
-      units.push(...unitsOf(main, input, loose));
-    }
+    units = mains.flatMap((main) => unitsOf(main, input, loose));
   }
-  units = dedupe(units).slice(0, MAX_UNITS);
+  units = dedupe(units);
 
   const fail = (reason: NoReadReason, detail: string, unconfirmed = false): DocumentReading => ({
     outcome: {
@@ -215,20 +221,20 @@ function isProduct(node: Node): boolean {
 
 /** Top-level products and the main entity of a WebPage, minus the variants of another product. */
 function mainProducts({ tops, index, ctx }: ProductInput): Node[] {
-  const found: Node[] = [];
+  const found = new Set<Node>();
   const add = (n: Node) => {
-    if (isProduct(n) && !found.includes(n)) found.push(n);
+    if (isProduct(n)) found.add(n);
   };
   for (const top of tops) {
     add(top);
     if (hasType(top, 'webpage', 'itempage'))
-      for (const e of index.nodes(prop(top, 'mainEntity'), 20)) add(e);
+      for (const e of index.nodes(prop(top, 'mainEntity'))) add(e);
   }
   const variants = new Set<Node>();
   for (const p of found) for (const v of index.nodes(prop(p, 'hasVariant'))) variants.add(v);
-  let mains = found.filter((p) => !variants.has(p));
+  let mains = [...found].filter((p) => !variants.has(p));
   if (mains.length > 1) {
-    const here = [ctx.page.finalUrl, ctx.request.url];
+    const here = [ctx.page.finalUrl, ctx.request.url].flatMap((u) => parseUrl(u, '') ?? []);
     const matched = mains.filter((m) =>
       identityUrls(m, index, ctx).some((u) => here.some((h) => samePage(u, h))),
     );
@@ -238,14 +244,23 @@ function mainProducts({ tops, index, ctx }: ProductInput): Node[] {
 }
 
 function identityUrls(node: Node, index: IdIndex, ctx: PageContext): URL[] {
-  const raw = [...scalars(prop(node, 'url'), 10), ...scalars(prop(node, '@id'), 2)];
-  for (const o of index.nodes(prop(node, 'offers'), 50)) raw.push(...scalars(prop(o, 'url'), 5));
-  const out: URL[] = [];
+  return distinctUrls(
+    [
+      ...scalars(prop(node, 'url')),
+      ...scalars(prop(node, '@id')),
+      ...index.nodes(prop(node, 'offers')).flatMap((o) => scalars(prop(o, 'url'))),
+    ],
+    ctx,
+  );
+}
+
+function distinctUrls(raw: readonly string[], ctx: PageContext): URL[] {
+  const out = new Map<string, URL>();
   for (const r of raw) {
     const u = parseUrl(r, ctx.page.finalUrl);
-    if (u !== null && !out.some((x) => x.href === u.href)) out.push(u);
+    if (u !== null && !out.has(u.href)) out.set(u.href, u);
   }
-  return out;
+  return [...out.values()];
 }
 
 function offersOf(node: Node, index: IdIndex): Node[] {
@@ -297,19 +312,19 @@ function offerUnits(
     if (nested.length > 0) {
       const facts = offerFacts(o, input);
       loose.push({ slots: [...facts.prices, ...facts.bounds], references: facts.references });
-      flat.push(...nested);
+      for (const n of nested) flat.push(n);
     } else {
       flat.push(o);
     }
   }
   const sole = flat.length === 1;
   return flat.map((o) => {
+    spend(UNIT_STEPS);
     const facts = offerFacts(o, input);
-    const item = input.index.nodes(prop(o, 'itemOffered'), 5).find((n) => n !== main) ?? null;
+    const item = input.index.nodes(prop(o, 'itemOffered')).find((n) => n !== main) ?? null;
     const urls = urlsOf([o, ...(item === null ? [] : [item])], input.ctx);
-    const skus = [...scalars(prop(o, 'sku')), ...(item === null ? [] : scalars(prop(item, 'sku')))];
-    if (sole) skus.push(...scalars(prop(main, 'sku')));
     const own = [o, ...(item === null ? [] : [item]), ...(sole ? [main] : [])];
+    const skus = own.flatMap((n) => scalars(prop(n, 'sku')));
     return {
       main,
       variant: null,
@@ -327,6 +342,7 @@ function offerUnits(
 }
 
 function variantUnit(main: Node, variant: Node, input: ProductInput, loose: Loose[]): Unit {
+  spend(UNIT_STEPS);
   const { index } = input;
   const offers: OfferFacts[] = [];
   const own = offersOf(variant, index);
@@ -365,7 +381,7 @@ function codesOf(nodes: readonly Node[]): string[] {
   const out: string[] = [];
   for (const n of nodes) {
     for (const k of CODE_PROPS) {
-      for (const v of scalars(prop(n, k), 5)) {
+      for (const v of scalars(prop(n, k))) {
         const code = identifier(v);
         if (code !== null) out.push(code);
       }
@@ -375,21 +391,17 @@ function codesOf(nodes: readonly Node[]): string[] {
 }
 
 function urlsOf(nodes: readonly Node[], ctx: PageContext): URL[] {
-  const out: URL[] = [];
-  for (const n of nodes) {
-    for (const r of [...scalars(prop(n, 'url'), 5), ...scalars(prop(n, '@id'), 2)]) {
-      const u = parseUrl(r, ctx.page.finalUrl);
-      if (u !== null && !out.some((x) => x.href === u.href)) out.push(u);
-    }
-  }
-  return out;
+  return distinctUrls(
+    nodes.flatMap((n) => [...scalars(prop(n, 'url')), ...scalars(prop(n, '@id'))]),
+    ctx,
+  );
 }
 
 function optionsOf(node: Node, main: Node): Record<string, string> {
-  const names = [...OPTION_PROPS];
-  for (const v of scalars(prop(main, 'variesBy'), 10)) {
+  const names = new Set(OPTION_PROPS);
+  for (const v of scalars(prop(main, 'variesBy'))) {
     const name = v.slice(Math.max(v.lastIndexOf('/'), v.lastIndexOf(':')) + 1);
-    if (/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) && !names.includes(name)) names.push(name);
+    if (/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name)) names.add(name);
   }
   const out: Record<string, string> = {};
   for (const name of names) {
@@ -406,7 +418,8 @@ function optionsOf(node: Node, main: Node): Record<string, string> {
 }
 
 function offerFacts(o: Node, input: ProductInput): OfferFacts {
-  const specs = input.index.nodes(prop(o, 'priceSpecification'), 20);
+  spend(OFFER_STEPS);
+  const specs = input.index.nodes(prop(o, 'priceSpecification'));
   const declared =
     single(prop(o, 'priceCurrency')) ??
     specs.map((s) => single(prop(s, 'priceCurrency'))).find((c) => c !== null) ??
@@ -416,14 +429,13 @@ function offerFacts(o: Node, input: ProductInput): OfferFacts {
   const references: Slot[] = [];
   // A price given as a list (microdata with two price props, `"price": [249, 299]`) is several
   // figures, one slot each, so they are compared and refused as several prices.
-  for (const raw of list(prop(o, 'price'), 20)) prices.push({ raw, declared });
+  for (const raw of list(prop(o, 'price'))) prices.push({ raw, declared });
   for (const spec of specs) {
     const type = single(prop(spec, 'priceType'));
     const kind = type === null ? null : term(type);
     const specDeclared = single(prop(spec, 'priceCurrency')) ?? declared;
     if (kind !== null && REFERENCE_PRICE_TYPES.has(kind)) {
-      for (const raw of list(prop(spec, 'price'), 20))
-        references.push({ raw, declared: specDeclared });
+      for (const raw of list(prop(spec, 'price'))) references.push({ raw, declared: specDeclared });
       continue;
     }
     // A minimum advertised or invoice price is not what the buyer pays; a price per reference
@@ -431,7 +443,7 @@ function offerFacts(o: Node, input: ProductInput): OfferFacts {
     if (kind !== null && IGNORED_PRICE_TYPES.has(kind)) continue;
     if (Object.hasOwn(spec, 'referenceQuantity')) continue;
     if (Object.hasOwn(spec, 'price')) {
-      for (const raw of list(prop(spec, 'price'), 20)) prices.push({ raw, declared: specDeclared });
+      for (const raw of list(prop(spec, 'price'))) prices.push({ raw, declared: specDeclared });
     } else {
       for (const k of ['minPrice', 'maxPrice']) {
         if (Object.hasOwn(spec, k)) prices.push({ raw: spec[k], declared: specDeclared });
@@ -450,6 +462,7 @@ function offerFacts(o: Node, input: ProductInput): OfferFacts {
       if (high !== undefined) bounds.push({ raw: high, declared });
     }
   }
+  spend(KEPT_STEPS * (prices.length + bounds.length + references.length + specs.length));
   return { node: o, prices, bounds, references, specs, declared, sellers: sellersOf(o, input) };
 }
 
@@ -461,13 +474,14 @@ function offerFacts(o: Node, input: ProductInput): OfferFacts {
  */
 function sellersOf(o: Node, input: ProductInput): string[] {
   const out: string[] = [];
-  for (const v of list(prop(o, 'seller'), 10)) {
+  for (const v of list(prop(o, 'seller'))) {
     const d = input.index.deref(v);
     const raw = isNode(d)
       ? (cleanText(single(prop(d, 'name')), 200) ??
         single(prop(d, 'url')) ??
         single(prop(d, '@id')))
       : scalar(d);
+    spend(raw?.length ?? 0);
     const key =
       raw
         ?.normalize('NFKC')
@@ -496,9 +510,15 @@ function distinct(values: readonly string[]): string[] {
 
 function unitKey(u: Unit): string {
   const figures = u.offers.map((o) =>
-    [...o.prices, ...o.bounds].map((s) => `${slotText(s)}|${s.declared ?? ''}`).join(','),
+    [...o.prices, ...o.bounds]
+      .map((s) => {
+        const text = `${slotText(s)}|${s.declared ?? ''}`;
+        spend(text.length >> 1);
+        return text;
+      })
+      .join(','),
   );
-  return JSON.stringify([
+  const key = JSON.stringify([
     [u.variant, u.itemOffered].map((n) => (n === null ? null : single(prop(n, 'name')))),
     u.urls.map(urlKey).sort(),
     [...u.skus].sort(),
@@ -508,6 +528,8 @@ function unitKey(u: Unit): string {
     figures,
     u.rangeOnly,
   ]);
+  spend(key.length >> 1);
+  return key;
 }
 
 function dedupe(units: readonly Unit[]): Unit[] {
@@ -594,18 +616,32 @@ function matchSelector(
   return matched ? 'match' : 'unknown';
 }
 
+/** True when one of the unit's skus or ids is a value the URL names a variant by. */
+function namedBy(u: Unit, hints: ReadonlySet<string>): boolean {
+  return u.skus.some((s) => hints.has(s)) || u.ids.some((id) => hints.has(id));
+}
+
+/** The units the URL itself selects (step 3 of the header). */
 function selectedByUrl(
-  u: Unit,
-  target: URL,
   units: readonly Unit[],
-  hints: readonly string[],
-): boolean {
-  for (const url of u.urls) {
-    if (!within(url, target)) continue;
-    const key = urlKey(url);
-    if (!units.some((o) => o !== u && o.urls.some((x) => urlKey(x) === key))) return true;
+  target: URL,
+  hints: ReadonlySet<string>,
+): readonly Unit[] {
+  // Each URL's one unit, or null when several units state it.
+  const owners = new Map<string, Unit | null>();
+  for (const u of units) {
+    for (const url of u.urls) {
+      const key = urlKey(url);
+      const owner = owners.get(key);
+      owners.set(key, owner === undefined || owner === u ? u : null);
+    }
   }
-  return hints.some((h) => u.skus.includes(h) || u.ids.includes(h));
+  const here = withinPage(target);
+  return units.filter(
+    (u) =>
+      !u.rangeOnly &&
+      (u.urls.some((url) => here(url) && owners.get(urlKey(url)) === u) || namedBy(u, hints)),
+  );
 }
 
 function choose(units: readonly Unit[], ctx: PageContext): Choice {
@@ -646,13 +682,13 @@ function choose(units: readonly Unit[], ctx: PageContext): Choice {
   }
 
   if (target !== null) {
-    const byUrl = units.filter((u) => !u.rangeOnly && selectedByUrl(u, target, units, hints));
+    const byUrl = selectedByUrl(units, target, new Set(hints));
     if (byUrl.length > 0) return { kind: 'chosen', units: byUrl, matchedId: null };
   }
   if (alone) {
     const u = units[0] as Unit;
     if (hints.length > 0) {
-      if (u.ids.length > 0 && !hints.some((h) => u.ids.includes(h) || u.skus.includes(h))) {
+      if (u.ids.length > 0 && !namedBy(u, new Set(hints))) {
         return {
           kind: 'refused',
           reason: 'variant_not_found',
@@ -751,7 +787,7 @@ function defaultChoice(units: readonly Unit[], ctx: PageContext, unselected: str
   );
   if (!cheapest.ok) return none(cheapest.detail);
   const unit = units[eligible[cheapest.index] as number] as Unit;
-  if (pinOf(unit, units) === null) {
+  if (new Pins(units).pinOf(unit) === null) {
     return none('the cheapest has no id, SKU, code or options of its own to track it by');
   }
   return { kind: 'chosen', units: [unit], matchedId: null, byDefault: true };
@@ -850,24 +886,82 @@ function unitPrice(u: Unit, ctx: PageContext): UnitPrice {
   return value === undefined ? { kind: 'none' } : { kind: 'price', ...value };
 }
 
-/**
- * A selector that matches `unit` and no other unit, as a later read would match it: a SKU, else a
- * variant id from its URLs, else another product code, else all of its options. Null when none does.
- */
-function pinOf(unit: Unit, units: readonly Unit[]): VariantSelector | null {
-  const tries: VariantSelector[] = [
-    ...unit.skus.map((sku) => ({ sku })),
-    ...unit.ids.map((variantId) => ({ variantId })),
-    ...unit.codes.map((code) => ({ code })),
-    ...(Object.keys(unit.options).length > 0 ? [{ options: unit.options }] : []),
-  ];
-  for (const sel of tries) {
-    const matching = units.filter(
-      (u) => !u.rangeOnly && matchSelector(u, sel, false, [], false) === 'match',
-    );
-    if (matching.length === 1 && matching[0] === unit) return sel;
+/** How many units state each of their values. */
+function unitCounts(
+  units: readonly Unit[],
+  values: (u: Unit) => readonly string[],
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const u of units) {
+    for (const v of new Set(values(u))) {
+      spend(2 + (v.length >> 2));
+      counts.set(v, (counts.get(v) ?? 0) + 1);
+    }
   }
-  return null;
+  return counts;
+}
+
+/**
+ * Names units of one product so that a later read selects exactly them. What the units state is
+ * counted once, as `matchSelector` compares it, instead of trying every selector on every unit.
+ */
+class Pins {
+  private readonly units: readonly Unit[];
+  private readonly skus: ReadonlyMap<string, number>;
+  private readonly ids: ReadonlyMap<string, number>;
+  private readonly codes: ReadonlyMap<string, number>;
+  /** Each unit's options, names and values as compared; the first of two names alike counts. */
+  private readonly options = new Map<Unit, ReadonlyMap<string, string>>();
+
+  /** `units` are the product's units, none of them only a range. */
+  constructor(units: readonly Unit[]) {
+    this.units = units;
+    this.skus = unitCounts(units, (u) => u.skus.map(lower));
+    this.ids = unitCounts(units, (u) => u.ids);
+    this.codes = unitCounts(units, (u) => u.codes.map(lower));
+    for (const u of units) {
+      const options = new Map<string, string>();
+      for (const [name, value] of Object.entries(u.options)) {
+        spend(2);
+        if (!options.has(lower(name))) options.set(lower(name), lower(value));
+      }
+      this.options.set(u, options);
+    }
+  }
+
+  /**
+   * A selector that matches `unit` and no other unit, as a later read would match it: a SKU, else
+   * a variant id from its URLs, else another product code, else all of its options. Null when none
+   * does.
+   */
+  pinOf(unit: Unit): VariantSelector | null {
+    const sku = unit.skus.find((s) => this.skus.get(lower(s)) === 1);
+    if (sku !== undefined) return { sku };
+    const variantId = unit.ids.find((id) => this.ids.get(id) === 1);
+    if (variantId !== undefined) return { variantId };
+    const code = unit.codes.find((c) => this.codes.get(lower(c)) === 1);
+    if (code !== undefined) return { code };
+    return this.optionsAreItsOwn(unit) ? { options: unit.options } : null;
+  }
+
+  /** True when the unit's options, all of them, match it and no other unit. */
+  private optionsAreItsOwn(unit: Unit): boolean {
+    const wanted = Object.entries(unit.options).map(([k, v]) => [lower(k), lower(v)] as const);
+    if (wanted.length === 0) return false;
+    let matching = 0;
+    for (const u of this.units) {
+      const options = this.options.get(u);
+      spend(2);
+      const all = wanted.every(([name, value]) => {
+        spend(1);
+        return options?.get(name) === value;
+      });
+      if (all) matching += 1;
+      else if (u === unit) return false;
+      if (matching > 1) return false;
+    }
+    return matching === 1;
+  }
 }
 
 /** How the store names a unit: its option values ("1TB"), else its own name. */
@@ -892,19 +986,26 @@ function variantsRead(units: readonly Unit[], choice: Choice): ReadVariants | un
   const real = units.filter((u) => !u.rangeOnly);
   if (real.length < 2 || new Set(real.map((u) => u.main)).size > 1) return undefined;
   const only = choice.units.length === 1 ? choice.units[0] : undefined;
+  const pins = new Pins(real);
   const labels = real.map(unitLabel);
   const seen: SeenVariant[] = [];
   let chosen: SeenVariant | null = null;
-  for (const u of real) {
+  for (const [i, u] of real.entries()) {
     const listed = seen.length < MAX_SEEN_VARIANTS;
     if (!listed && u !== only) continue;
-    const sel = pinOf(u, real);
-    const s = sel === null ? null : distinctNames([seenVariant(sel, unitLabel(u))], labels)[0];
-    if (s === null || s === undefined) continue;
+    const sel = pins.pinOf(u);
+    const s = sel === null ? null : seenVariant(sel, labels[i]);
+    if (s === null) continue;
     if (listed) seen.push(s);
     if (u === only) chosen = s;
   }
-  return { byDefault: choice.byDefault === true, chosen, seen };
+  // Which labels tell one variant from another is worked out once, for all that are reported.
+  const [named = null, ...rest] = distinctNames([chosen, ...seen], labels);
+  return {
+    byDefault: choice.byDefault === true,
+    chosen: named,
+    seen: rest.filter((s) => s !== null),
+  };
 }
 
 /**
@@ -1142,7 +1243,7 @@ function taxIncludedOf(offer: OfferFacts): boolean | null {
 
 function countriesOf(dest: Node): string[] {
   const out: string[] = [];
-  for (const c of list(prop(dest, 'addressCountry'), 300)) {
+  for (const c of list(prop(dest, 'addressCountry'))) {
     const code = isNode(c) ? (single(prop(c, 'identifier')) ?? single(prop(c, 'name'))) : scalar(c);
     if (code !== null) out.push(code.trim().toUpperCase());
   }
@@ -1166,10 +1267,10 @@ function shippingOf(
   const unknown = { amount: null, status: 'unknown' as const };
   if (currency === 'unknown') return unknown;
   const country = ctx.request.market.country.toUpperCase();
-  const details = list(prop(node, 'shippingDetails'), 50).filter(isNode);
+  const details = list(prop(node, 'shippingDetails')).filter(isNode);
   const matching: { detail: Node; restricted: boolean }[] = [];
   for (const d of details) {
-    const dests = list(prop(d, 'shippingDestination'), 50).filter(isNode);
+    const dests = list(prop(d, 'shippingDestination')).filter(isNode);
     const here = dests.filter((dest) => countriesOf(dest).includes(country));
     if (here.length === 0) continue;
     matching.push({
@@ -1183,7 +1284,7 @@ function shippingOf(
   const detail = (matching[0] as { detail: Node }).detail;
   const dns = prop(detail, 'doesNotShip');
   if (dns === true || dns === 'true') return unknown;
-  const rates = list(prop(detail, 'shippingRate'), 5).filter(isNode);
+  const rates = list(prop(detail, 'shippingRate')).filter(isNode);
   if (rates.length !== 1) return unknown;
   const rate = rates[0] as Node;
   const rateCurrency = single(prop(rate, 'currency'));
@@ -1215,11 +1316,13 @@ function candidates(
   for (const t of selected) push(t, c.selected);
   for (const u of units) {
     for (const o of u.offers) {
+      if (out.length >= MAX_CANDIDATES) return out;
       for (const s of [...o.prices, ...o.bounds]) push(slotText(s), c.other);
       for (const s of o.references) push(slotText(s), c.reference);
     }
   }
   for (const l of loose) {
+    if (out.length >= MAX_CANDIDATES) return out;
     for (const s of l.slots) push(slotText(s), c.other);
     for (const s of l.references) push(slotText(s), c.reference);
   }

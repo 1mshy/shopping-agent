@@ -353,6 +353,10 @@ export function leadsOf(
       continue;
     }
     const rows = asArray(getPath(product, 'variants'));
+    // Read once a product: its offers may be many, and its title and link long.
+    const title = asString(getPath(product, 'title'))?.trim();
+    const productUrl = asString(getPath(product, 'url'));
+    const productLink = linkOf(productUrl);
     for (const row of rows?.length ? rows : [null]) {
       if (row !== null && asObject(row) === null) {
         dropped.malformed += 1;
@@ -365,13 +369,13 @@ export function leadsOf(
         dropped.other_currency += 1;
         continue;
       }
-      const outbound = asString(getPath(row, 'url')) ?? asString(getPath(product, 'url'));
-      const link = linkOf(outbound);
+      const own = asString(getPath(row, 'url'));
+      const outbound = own ?? productUrl;
+      const link = own === null ? productLink : linkOf(own);
       if (outbound === null || link === null) {
         dropped.no_link += 1;
         continue;
       }
-      const title = asString(getPath(product, 'title'))?.trim();
       if (!title) {
         dropped.no_title += 1;
         continue;
