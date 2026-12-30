@@ -398,9 +398,11 @@ function amountSaid({ a, l, asked, options }: Sides): Say {
     for (const dim of new Set(want.map((w) => w.dim))) {
       const mine = want.filter((w) => w.dim === dim).map((w) => w.value);
       const theirs = options.flatMap((o) => {
-        // The wrists a band fits, beside a 46mm watch.
-        if (dim === 'length' && BAND_NAME_RE.test(o.name) && !BAND_NAME_RE.test(a.prepared))
-          return [];
+        // A band's option says its width (22mm) and the wrists it fits (140-190mm) too: only what can be
+        // a watch's case counts, and not where the asked size stands beside it ("44/45/46/49mm").
+        const band =
+          dim === 'length' && BAND_NAME_RE.test(o.name) && !BAND_NAME_RE.test(a.prepared);
+        if (band && o.tokens.some((t) => mine.includes(Number(t.key)))) return [];
         const optionRam = RAM_NAME_RE.test(o.name);
         const optionStorage = /\b(?:storage|ssd|speicher)\b/.test(o.name);
         if (dim === 'storage' && ram === true && optionStorage) return [];
@@ -414,6 +416,7 @@ function amountSaid({ a, l, asked, options }: Sides): Say {
         return [
           ...amounts(read)
             .filter((x) => sameDim(x.dim, dim))
+            .filter((x) => !band || (x.value >= 30 && x.value <= 60))
             // "330m" of a 1.75mm filament is no other diameter.
             .filter((x) => !(dim === 'length' && x.value >= 1000 && mine.every((v) => v < 10)))
             // "20,100mAh" is sold as the 20K.
