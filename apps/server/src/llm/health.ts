@@ -46,6 +46,7 @@ import {
   LATER_CHANGE_MS,
   type Member,
   noticeDue,
+  SLACK_MS,
 } from './health-notice.ts';
 import { healthProbe } from './health-probe.ts';
 import {
@@ -207,8 +208,11 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
       let state = after.health;
       // A clock set back to before it began: how long it has stood is not known. A "down" has waited
       // long enough, and is told now; a "back" begins now, or its wait would last as long again.
-      if (state !== null && Date.parse(state.since) > at) {
-        state = { ...state, since: iso(state.down ? at - LATER_CHANGE_MS : at) };
+      // Ahead by minutes at most (time sync, and the slot run again): it has only just begun.
+      const ahead = state === null ? 0 : Date.parse(state.since) - at;
+      if (state !== null && ahead > 0) {
+        const over = state.down && ahead > SLACK_MS;
+        state = { ...state, since: iso(over ? at - LATER_CHANGE_MS : at) };
       }
       if (after.workedAt !== workedAt || JSON.stringify(state) !== JSON.stringify(health)) {
         writes.set(id, { workedAt: after.workedAt, health: state });

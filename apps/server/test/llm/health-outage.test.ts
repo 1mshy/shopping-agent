@@ -528,6 +528,31 @@ describe('health notices that wait on a push channel', () => {
   });
 });
 
+it('a clock set back 3 s and the slot run again: a "down" that waits is not told before its hour', async () => {
+  await install('aa');
+  r.route = route;
+  broken.servers.clear();
+  broken.models.clear();
+  broken.models.add('planner-1').add('judge-1');
+  const job = health();
+  await fails('planner');
+  await job.handler(context());
+  r.clock.advance(15 * MINUTE);
+  await fails('judge');
+  await job.handler(context());
+  r.clock.advance(-3000);
+  await job.handler(context());
+  const said: string[] = [];
+  for (let quarter = 1; quarter <= 5; quarter += 1) {
+    r.clock.advance(15 * MINUTE);
+    const before = notices().length;
+    await job.handler(context());
+    for (const n of notices().slice(before)) said.push(`${quarter}: ${saidBy(n.key)}`);
+  }
+  expect(notices().map((n) => saidBy(n.key))).toEqual(['down 1', 'down 2']);
+  expect(said).toEqual(['4: down 2']);
+});
+
 it('a clock set back while a "down" waits for its hour: told at the next run', async () => {
   await install('aa');
   r.route = route;

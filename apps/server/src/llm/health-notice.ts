@@ -54,7 +54,7 @@ export function switchedOn(json: unknown, at: string) {
 export const LATER_CHANGE_MS = 3_600_000;
 const HOUR_MS = 3_600_000;
 /** Runs come a little early or late: a wait is over at the slot that ends it, not at the one after. */
-const SLACK_MS = 300_000;
+export const SLACK_MS = 300_000;
 
 /** An endpoint in use, as the job holds it. */
 export interface Member {
