@@ -332,7 +332,23 @@ export const PLAIN_CHOICE = set(`
 
 /** Words of a brand field that names whom a thing is made for, not who made it ("Canon Compatible"). */
 export const NOT_THE_MAKER_RE =
-  /\b(?:compatible|kompatib(?:el|le)|compatibel|replacement|ersatz\w*|generic|unbranded|aftermarket|third|clone|oem|and|or|other|style|type|like|for|für|non|not|nicht|by|von|refurb\w*|parts?|accessor(?:y|ies)|zubehör)\b/;
+  /\b(?:compatible|kompatib(?:el|le)|compatibel|replacement|ersatz\w*|generic|unbranded|aftermarket|third|clone|oem|and|or|other|style|type|like|for|für|non|not|nicht|by|von|alternativ\w*|replica|(?:spare)?parts?|spares?|accessor(?:y|ies)|zubehör)\b/;
+
+/**
+ * Words of a brand field that state a condition ("HP Remanufactured"): the phrases a title's condition
+ * is read by, and their other endings. The judge is told to leave a condition to code, and code reads
+ * none in the brand field, so such a field stays another brand.
+ */
+export const CONDITION_IN_FIELD_RE = new RegExp(
+  `(?<!\\p{L})(?:${[
+    ...Object.values(TITLE_CONDITION_PHRASES)
+      .flat()
+      .map((phrase) => phrase.replaceAll(' ', '[ -]?')),
+    ...['refurb', 'renew', 'remanufactur', 'recondition', 'rebuil', 'refill', 'recycl', 'recertif'],
+    ...['gebraucht', 'generalüberhol', 'generalueberhol', 'wiederaufbereit', 'aufbereit', 'defekt'],
+  ].join('|')})\\p{L}*`,
+  'u',
+);
 
 /** Words that mark an edition: a variant of the same product sold under its own part number. */
 export const EDITION_WORDS = set('business mac');

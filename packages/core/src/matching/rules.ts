@@ -30,6 +30,7 @@ import type { MatchAsked, MatchListing } from './types.ts';
 import {
   BUNDLE_RE,
   COLOURS,
+  CONDITION_IN_FIELD_RE,
   EDITION_WORDS,
   FILLER,
   GENERIC,
@@ -676,13 +677,14 @@ function fieldIsAsked(a: AskedView, field: string): boolean {
  * A brand field that opens with the asked brand and goes on in words ("Anker SOLIX" for Anker) can be
  * the same maker, or a line of its own. It is no other brand to the lenient reading when the title
  * names the asked brand, does not name what the field adds (a title that says SOLIX is of that line),
- * and the field does not say "made for". It does not confirm the brand.
+ * and the field does not say "made for" or a condition. It does not confirm the brand.
  */
 function fieldOpensWithBrand(a: AskedView, l: ListingView, field: string): boolean {
   if (!a.brandKnown || !brandInTokens(a.brand, l.ownForms, 'strict')) return false;
   const text = prepare(field);
   // Words only: "Anker / Unbranded", "Anker & Other" and "Anker 1" name more than a maker.
   if (!/^[\p{L}\s-]+$/u.test(text) || NOT_THE_MAKER_RE.test(text)) return false;
+  if (CONDITION_IN_FIELD_RE.test(text)) return false;
   const words = tokenise(text).map((t) => t.key);
   const added = words.slice(a.brand.length);
   return (

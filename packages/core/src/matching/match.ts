@@ -43,10 +43,11 @@ const decision = (
  * 3. an `exact` is then checked against the must-have attributes (a stated conflict is a
  *    `variant`), and, when no identifier confirmed it, against the page's own identifiers: two
  *    valid GTINs that differ, or another part number, leave it `unknown`.
+ * `apart`: a code the listing writes together is read as the asked name writes it (`writtenApart`).
  */
-function decideAs(input: MatchInput, reading: Reading): MatchDecision {
+function decideAs(input: MatchInput, reading: Reading, apart = false): MatchDecision {
   const { asked } = input;
-  const listing = reading === 'lenient' ? writtenApart(asked, input.listing) : input.listing;
+  const listing = apart ? writtenApart(asked, input.listing) : input.listing;
   const a = analyseAsked(asked, reading);
   const l = analyseListing(listing, reading);
   const title = applyRules(a, l, asked, listing);
@@ -101,6 +102,8 @@ const RESTRICTING: ReadonlySet<string> = new Set(['code_shorter', 'loosely_named
 export function decideMatch(input: MatchInput, options: MatchOptions = {}): MatchDecision {
   const strict = decideAs(input, 'strict');
   if (strict.relation === 'exact') {
+    // Not `apart`: read as "DCD 791D2", the "DCD791D2" a title mentions beside its own "DCD-791" would
+    // state the asked code in full, and the `exact` would stand, for a watch too.
     const { rule } = decideAs(input, 'lenient');
     return RESTRICTING.has(rule) ? decision('unknown', [], 'rules', rule) : strict;
   }
@@ -109,7 +112,7 @@ export function decideMatch(input: MatchInput, options: MatchOptions = {}): Matc
     strict.relation === 'other_line' ||
     strict.rule === 'combo';
   if (options.openRejections !== true || !rejected) return strict;
-  return decideAs(input, 'lenient').relation === 'exact'
+  return decideAs(input, 'lenient', true).relation === 'exact'
     ? decision('unknown', [], 'rules', 'lenient_only')
     : strict;
 }

@@ -137,12 +137,23 @@ describe('a brand field that goes on after the asked brand', () => {
     ['another word first', 'Super Acme'],
     ['made for it', 'Acme Compatible'],
     ['made for it, in German', 'Acme Ersatzteile'],
+    ['made for it, by another word', 'Acme Alternative'],
     ['two makers', 'Acme & Friends'],
     ['two names', 'Acme / Unbranded'],
     ['a number', 'Acme 1'],
     ['another brand', 'Nexo'],
   ])('%s is not: "%s"', (_, brand) => {
     expect(opens({ asked, listing: item(title, { brand }) })).toBe(false);
+  });
+
+  // The judge leaves a condition to code, and code reads none in the brand field (review of PR 207).
+  it.each([
+    ...['Renewed', 'Remanufactured', 'Refurbished', 'Reconditioned', 'Rebuilt', 'Recycled'],
+    ...['Refilled', 'Recertified', 'Used', 'Pre-Owned', 'Open Box', 'Like New', 'Demo Unit'],
+    ...['wiederaufbereitet', 'Generalüberholte', 'gebrauchte', 'Vorführgerät', 'B-Ware'],
+    ...['Reconditionné', 'remis à neuf', 'usagé'],
+  ])('that states a condition is not: "Acme %s"', (condition) => {
+    expect(opens({ asked, listing: item(title, { brand: `Acme ${condition}` }) })).toBe(false);
   });
 
   it.each([
@@ -200,6 +211,23 @@ describe('a code written together', () => {
     }
     expect(opened).toBeGreaterThanOrEqual(9);
   });
+
+  it.each([
+    ['DeWalt', 'DCD 791D2', 'Cordless Drill DeWalt, DCD-791 Bare Tool (body of the DCD791D2)'],
+    ['Breville', 'BES 870XL', 'Espresso Machine Breville, BES-870 (newer than BES870XL)'],
+  ])(
+    '%s %s, joined beside the shorter code the title sells, confirms nothing',
+    (brand, model, title) => {
+      const input = { asked: ask(`${brand} ${model}`, brand, model), listing: item(title) };
+      expect(opens(input)).toBe(false);
+      for (const options of [{}, SEARCH]) {
+        expect(decideMatch(input, options)).toMatchObject({
+          relation: 'unknown',
+          rule: 'code_shorter',
+        });
+      }
+    },
+  );
 
   const apart = (name: string, title: string) => writtenApart(ask(name, null, null), item(title));
   it.each([
