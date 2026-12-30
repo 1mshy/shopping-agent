@@ -1060,6 +1060,13 @@ describe('which version of its page speaks for a link watch', () => {
       ['the same on a tidied one', 'N', `${TWO}, gone R, stop R, stop R`, 'N R'],
       ['"Wrong match" on a tidied card', 'N', `${TWO}, gone R, stop R, wrong R`, 'N'],
       ['"Wrong match" on the only one', 'R', 'gone R, stop R, wrong R', 'R'],
+      // A known miss (S§5.8): no other version has a word, though the new one was left on a failing card.
+      [
+        '"Wrong match" on the one with the only word, the other left on a failing card',
+        'N',
+        `${TWO}, fails N, stop N, gone R, stop R, wrong R`,
+        'R',
+      ],
       ['a replacement asked for', 'N', `${TWO}, gone R, stop R, follow X`, 'N R'],
       ['and left', 'N', `${TWO}, gone R, stop R, follow X, stop X`, 'N R'],
       ['and called wrong', 'R', 'gone R, stop R, follow X, wrong X', 'R'],
