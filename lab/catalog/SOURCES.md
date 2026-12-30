@@ -38,6 +38,7 @@ Sources:
 - Context: [GC] "catalog.context•object  Buyer signals for relevance and localization (`address_country`, `address_region`, `postal_code`, `language`, `currency`, and `intent`)."
 - [UCP-CAT] Context: "`address_country` ... The country, as a 2-letter ISO 3166-1 alpha-2 code" and "`currency` ... Preferred currency (ISO 4217, e.g., 'EUR', 'USD'). Businesses determine presentment currency from context and authoritative signals; this hint MAY inform selection in multi-currency markets." Also: "Businesses determine market assignment—including currency—based on context signals." and "Platforms MAY geo-detect context from request headers."
 - Pagination: [GC] "Accepts `cursor` ... and `limit` (integer, min `1`, default `10`, max `50`)."
+  - **Seen live on 2026-12-29** (P2-V3): the maximum does not hold for a request without credentials. Asked for 20 or 50, the Catalog answers with 10 products, `has_next_page: true`, a cursor and the message `pagination_limit_clamped`: "Requested pagination.limit (50) exceeds the maximum (10) for anonymous requests; clamped to 10. Sign in for higher page limits." On 2026-11-23 a limit of 20 brought 20. The page read on 2026-11-17 did not say this; it was not read again.
 - Ships-to filter: [GC] "catalog.filters.ships\_to•object  Filter to products that ship to a given location. Accepts `country` (ISO 3166-1 alpha-2), `region`, and `postal_code`."
 - Profile reference: [GC] "The `/api/ucp/mcp` endpoint requires an agent profile. Every request must include a `meta.ucp-agent.profile` URL pointing to your agent's UCP profile." In the example it sits at `params.arguments.meta["ucp-agent"].profile`, beside `params.arguments.catalog`. [UCP-MCP]: "The meta["ucp-agent"] field is required on all requests to enable version compatibility checking and capability negotiation."
 
@@ -110,7 +111,7 @@ External offers (beta, opt-in via `catalog.sources`, enabled clients only) [EXT]
 | Optional field for the user's own Shopify client credentials | **Confirmed that credentials exist**; they are a Dev Dashboard client ID/secret exchanged for a 60-minute Bearer JWT, sent as a header, never in the profile | [AUTH]; [RL] |
 | (Plan) keyless access works | **Confirmed by the docs**, but: lowest tier, keyed per IP plus one shared pool, no increases, and "Don't use unauthenticated requests for production traffic" | [CAT]; [RL] |
 | (Plan) rate limiting keyed by IP or by profile | **Answered by the docs**: anonymous by IP plus a global pool; Token by API client (5 req/s). Profile is not named as a key | [RL] |
-| (S§5.6) Catalog limit 20 | **Allowed** (max 50) | [GC] |
+| (S§5.6) Catalog limit 20 | **Allowed** (max 50), but cut to 10 without credentials (seen live 2026-12-29, §2) | [GC] |
 
 ## 8. Contradictions and risks the spec does not account for
 
