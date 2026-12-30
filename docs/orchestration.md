@@ -3039,6 +3039,10 @@ At most five agents at a time, reviewers included. The owner's message carried t
 
 - **PR 205: the way back is ruled in for the next round (21:19).** The page of another product is remembered only where both sides state a SKU and they differ; no migration (`reports/p2-s31-way-back.md`, `ruling-p2-s31-unseen.md`, second part). Not built. The next round: merge main (`docs/spec.md`, "Alert rules"), build it, put the unseen result into the spec and the progress entry, then a new set that nobody has seen.
 
+- **PR 217 (P2-C2-f3) merged 21:28 as `51c8d8c0`,** head `034d3d79`: the four changes confirmed by its reviewer, each of the three new tests catches its break, CI green, my checks on its merge with main (217p all exit 0, 1,420 tests).
+
+- **PR 221 (P2-O2-f1, one backup copy a day) reviewed: merge;** 7,200 random starts in three time zones, never a start without a copy since the last slot. Waits for CI. **PRs 210, 216 and 218** have their second rounds pushed (`356cbcf9`, `4479abca`, `7d06ce46`) and are with their reviewers. PRs 210, 216, 217 and 221 were also tested merged together (combo4).
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
