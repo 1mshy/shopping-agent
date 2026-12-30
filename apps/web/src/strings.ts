@@ -7,8 +7,7 @@ export type NamesSearch = readonly [before: string, name: string, after: string]
 export const t = {
   appName: 'Agentic Dasher',
   loading: 'Loading…',
-  pageReplaced:
-    'Agentic Dasher was updated after this page was opened. Reload when it suits you: anything typed here and not sent or saved will be lost.',
+  pageReplaced: 'Agentic Dasher was updated. Reloading loses text not sent or saved.',
   pageReload: 'Reload',
   retry: 'Try again',
   serverUnreachable: 'The server cannot be reached.',

@@ -20,7 +20,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ### 2026-12-29 · A page left open over an update says so (P2-W4)
 
-- A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated after it was opened, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".
+- A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".
 - Lost at a reload: text typed and not sent or saved. The line says so; nothing is kept over the reload.
 - A search whose live view this page cannot read was called "interrupted", and could stand as running after it had ended. The page now says that it could not read all of the live view, and reads the search again at its end.
 - A cancel that failed is no longer told once the search has ended.
