@@ -514,7 +514,8 @@ function materialSaid(s: Sides): Say {
     lines(o.tokens).filter((w) => !colour(o) || titled.includes(w)),
   );
   const extra = spoken.find((w) => !lines(wanted).includes(w) && !a.words.has(w));
-  if (extra !== undefined) return say('variant', 'material', have.size > 0 || titled.includes(extra));
+  if (extra !== undefined)
+    return say('variant', 'material', have.size > 0 || titled.includes(extra));
   const missing = lines(wanted).find((w) => !lines(said).includes(w));
   if (missing === undefined || have.size === 0) return null;
   const plain = s.pieces.some((p) => materialsIn(p).size > 0 && !lines(p).includes(missing));
