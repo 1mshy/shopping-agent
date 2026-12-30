@@ -97,7 +97,6 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Tests changed: two pages that a depth or value limit stops now fail the read where they counted as "no markup here", and the fingerprint's test of an over-large home page uses a larger page, because its bound is now one on the parsed tree.
 - Not built here: reading a page in a worker thread.
 
-
 ### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
 
 - The question was whether to ask the Shopify Catalog for 50 products and not 20. **Asking for more brings nothing: without credentials Shopify now cuts every answer to 10 products and says so** (`pagination_limit_clamped`), in 157 of 157 answers, at 20 and at 50. Each says it has 20 and offers a second page, which the search does not ask for. On 2026-11-23 a limit of 20 brought 20.
