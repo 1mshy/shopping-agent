@@ -1,21 +1,40 @@
 // The results board's pieces (S§5.12): a result row, the headline, the chip, the coverage strip.
 // They lay out what search/board.ts says; every store and model text is rendered as text.
+import { useRef, useState } from 'react';
 import type { ChipView, HeadlineView, RowView } from '../../search/board.ts';
 import { t } from '../../strings.ts';
-import { ExternalLink, WordedText } from '../../ui.tsx';
+import { ExternalLink, Message, WordedText } from '../../ui.tsx';
 import { TrustBadge } from '../WatchDetail.tsx';
 
 const s = t.search;
+
+/** What a row's "Watch this" was answered. */
+export interface WatchSaid {
+  readonly kind: 'ok' | 'error';
+  readonly text: string;
+}
 
 export function RowCard({
   row,
   onWatch,
   busy,
+  said,
 }: {
   row: RowView;
-  onWatch: (url: string) => void;
+  /** Settles once the press is answered. */
+  onWatch: (listingId: RowView['listingId'], url: string) => Promise<void>;
   busy: boolean;
+  /** The answer to this row's own last press; null before one, and while one waits. */
+  said: WatchSaid | null;
 }) {
+  const answer = useRef<HTMLDivElement>(null);
+  // While a second press waits, the first answer's room is kept: no row below moves under a finger.
+  const [room, setRoom] = useState(0);
+  async function press(link: string) {
+    setRoom(answer.current?.getBoundingClientRect().height ?? 0);
+    await onWatch(row.listingId, link);
+    setRoom(0);
+  }
   const url = row.url;
   return (
     <article className="card result">
@@ -99,11 +118,17 @@ export function RowCard({
         </p>
       )}
       {url !== null && (
-        <div className="actions">
-          <button type="button" disabled={busy} onClick={() => onWatch(url)}>
-            {s.watch}
-          </button>
-        </div>
+        <>
+          <div className="actions">
+            <button type="button" disabled={busy} onClick={() => press(url)}>
+              {s.watch}
+            </button>
+          </div>
+          <div ref={answer} className="answer" style={{ minHeight: room }}>
+            <Message kind="error" text={said?.kind === 'error' ? said.text : null} />
+            <Message kind="ok" text={said?.kind === 'ok' ? said.text : null} />
+          </div>
+        </>
       )}
     </article>
   );

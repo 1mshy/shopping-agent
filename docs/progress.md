@@ -18,6 +18,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-29 · A walk through the app in a browser, and the display defects it found (P2-W2)
+
+- Walked on the built app, with scripted shops and a scripted model on loopback, at 390 and 1280 px, light and dark: the wizard, a search and its board, cancel, "Watch this", the watch page in the states that could be scripted, alerts, Settings, the chat, the review queue. By keyboard only: the wizard, the review queue and a search as far as "Watch this". Not walked: a screen reader, a real phone, a browser other than Chrome, an OpenAI-compatible endpoint, a real webhook or ntfy receiver.
+- Mended: the answer to "Watch this" stands at its row and stays there (it stood at the top of the page, 1,090 px above the button on a phone); "Germany" is no longer cut to GE, Georgia, and a refused country, currency or language is told in plain words; radios beside their labels; a focus ring that is seen on a filled button; the channel form as one box; Diagnostics without words broken in the middle; no "unknown" in the chart's legend while no point is pointed at; "Log out" at the right edge on a wide page.
+- "USA" and "CAN" were cut to the right code by luck, and are now refused with those words. On a phone the last two columns of "Store fetches" need a sideways scroll.
+- **Found and not mended.** A push channel that refuses for good is told nowhere but by its Test button. A cancelled search says that it checked every store and that some timed out. The watch page does not say why a page that turned from new to refurbished raises no alert. The Watches list says "active" of a watch whose shop fails at every read, and neither it nor the head of the watch page tells that another product stands at the address. The drop rule cannot be switched off: emptied, it comes back as 5 % after "Rules saved.". About fifteen smaller ones are in the walk's report.
+
 ### 2026-12-25 · Under each answer: what its searches looked for, and whose words those are (P2-8d-f29)
 
 - The owner agreed that searches the chat chose itself are shown, labelled as its own. The page now says it, not the model: under each answer its searches by number (as before), the words in quotes, "(words you typed)" or "(the assistant’s wording, not exactly yours)" or no label where code cannot be certain, and what became of each. Spec 5.7 and 5.12. No migration; old conversations have it too.
