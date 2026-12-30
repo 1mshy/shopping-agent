@@ -41,7 +41,13 @@ export {
   type RediscoveryAdmission,
   type RediscoveryLedger,
 } from './purpose.ts';
-export { createWebSearch, MAX_HITS, type WebSearch, type WebSearchDeps } from './search.ts';
+export {
+  createWebSearch,
+  MAX_HITS,
+  MAX_UNLISTED_ENGINES,
+  type WebSearch,
+  type WebSearchDeps,
+} from './search.ts';
 export {
   createSearxngProvider,
   SEARXNG_ADDON_URL,

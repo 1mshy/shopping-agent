@@ -63,6 +63,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - What this does not cover: a miscount that still adds up is stored as before, and a refusal of what every record must hold (a source's own fields, more than 500 sources) still stops the end.
 - The missing test for offers past the most leads an answer gives (`over_cap`) is there; it fails when they are not counted.
 
+### 2026-12-29 · A refused source costs that source, not the search (P2-V3-f2)
+
+- Two ways were left for a search never to end: a source refused for a field every source has (no code does this today), and more than 500 sources. The second could be reached: an external SearXNG that named 495 engines on one hit, an answer of 6.6 kB, held the search open for ever, and at 520 the shops had no place in the record.
+- A refused source is now left out whole. Past 500, engine names go, the last first, and never a shop or a marketplace while an engine name is left. The record says how many sources are missing (`sourcesLeftOut`, a new optional field in the stored JSON, no migration), and the log has one line with that number and no name.
+- Of the engines an answer names that its provider does not list, at most 50 are reported and cached. At most 50 hits are kept from an answer and each is credited to one engine, so no kept hit loses its engine. By the limits in the code a search then has at most 283 sources (100 such engines, 4 others, 171 shops, the Catalog and 7 marketplaces), so no shop is left out for number; a test fills every arm.
+- A person is told. "What was checked" says that an error in this app left sources out and that the counts can be too low; the chat gives no counts of such a search and calls it partial.
+- The log no longer blames an optional part when the fault was elsewhere in its source.
+- Shown on 749 made-up searches, each also run on main. Unbroken, 0 differ, logs included. With a required field broken on purpose in nine ways (of the Catalog, a shop, every shop, an engine, a marketplace; a shop named twice), all end; each loses the broken source and nothing else, has its one line in the log, and says so on the page. With 495, 520 and 5,000 engine names on one hit, from a scripted instance on this machine, both searches end; on main none does.
+- Not covered: a page open since before the update does not know the new field. In that rare case it stops its live view and shows the stored search, without the line about the counts.
+
 ### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
 
 - The question was whether to ask the Shopify Catalog for 50 products and not 20. **Asking for more brings nothing: without credentials Shopify now cuts every answer to 10 products and says so** (`pagination_limit_clamped`), in 157 of 157 answers, at 20 and at 50. Each says it has 20 and offers a second page, which the search does not ask for. On 2026-11-23 a limit of 20 brought 20.
