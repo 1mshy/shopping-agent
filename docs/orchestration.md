@@ -4,7 +4,7 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-12-25, 19:51 (end of the fifteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; 23 pull requests merged in it; open: PRs 194 and 193 (each waiting for a review), 178, 147, 157, 135, 115 and 148 (each waiting for the owner)). Before that: 2026-12-25, 02:12 (end of the fourteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; PRs 166, 168, 169 and 170 merged in it; open: PRs 172, 173, 171 and 161 (each waiting for a review or a small round), 165 (waiting for the live run to be read), 147, 157, 135, 115 and 148 (each waiting for the owner)). Before that: 2026-12-23, 22:37 (end of the eleventh Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 129, 130, 131, 134, 136 and 137 merged in it; open: PRs 128 and 133 (the chat, waiting for the live run), 132, 138, 139 and 140 (each waiting for a review), 135 and 115 (each waiting for the owner), and the timing tests on a local branch that is not pushed; the tenth session's handoff stands before this session's log). Before that: 2026-12-22, 23:52 (end of the ninth Phase 2 session, stopped on a word of the owner's relayed by an agent; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112 and 108 107, 114, 113 and 111 merged in it, P2-J1's run done, four gates drilled; open: PRs 115, 116, 117 and 118; the eighth session's handoff stands before this session's log).
+Last updated 2026-12-29, 22:03 (end of the sixteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; 30 pull requests merged in it; open: PRs 205 and 207 (each with its next step ruled) and 198 (waiting for the owner)). Before that: 2026-12-25, 19:51 (end of the fifteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; 23 pull requests merged in it; open: PRs 194 and 193 (each waiting for a review), 178, 147, 157, 135, 115 and 148 (each waiting for the owner)). Before that: 2026-12-25, 02:12 (end of the fourteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; PRs 166, 168, 169 and 170 merged in it; open: PRs 172, 173, 171 and 161 (each waiting for a review or a small round), 165 (waiting for the live run to be read), 147, 157, 135, 115 and 148 (each waiting for the owner)). Before that: 2026-12-23, 22:37 (end of the eleventh Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 129, 130, 131, 134, 136 and 137 merged in it; open: PRs 128 and 133 (the chat, waiting for the live run), 132, 138, 139 and 140 (each waiting for a review), 135 and 115 (each waiting for the owner), and the timing tests on a local branch that is not pushed; the tenth session's handoff stands before this session's log). Before that: 2026-12-22, 23:52 (end of the ninth Phase 2 session, stopped on a word of the owner's relayed by an agent; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112 and 108 107, 114, 113 and 111 merged in it, P2-J1's run done, four gates drilled; open: PRs 115, 116, 117 and 118; the eighth session's handoff stands before this session's log).
 
 ## Phase 2: Fast search and the harness
 
@@ -3051,7 +3051,72 @@ At most five agents at a time, reviewers included. The owner's message carried t
 
 - **PR 218 (P2-V6) merged 21:38,** head `7d06ce46`: confirmed by its reviewer (5 of the 6 silent name watches alert again; the sixth, PLA for PLA+, is the known loss; own right pairs lost 902 > 112 of 8,840; nothing worse than main), my checks 218p (6,308 tests) and combo5 (7,435) all exit 0. CI green on the second attempt: the first failed on a 5 s limit in `apps/server/test/notify/cut-by-us.test.ts`, which this change does not touch and which had run over on PR 210 too. **Owed: that test needs its own time limit.** Follow-up P2-V6-f1 (a watch's band size read as its case size, as on main) is with its builder. PR 207 merges second and must change the helper of two tests in `lenient-forms.test.ts`.
 
+- **PR 210 (P2-H7) merged 21:52 as `9fdef5ec`,** head `60e3b48f`, migration 0022. Its reviewer found that a clock set back by seconds told a waiting "down" too early (46 notices in 150 sequences); mended with a named test, 150 of 150 equal now, the 600 sequences unchanged. Sequence 1310 is explained (a clock set back by hours, the job could not have known) and is a written limit. CI green, my checks on its merge with main (210q all exit 0, 4,462 tests). The auto-mode check refused the builder a merge of main into the branch; not done another way.
+
+- **PR 222 (P2-V6-f1) merged 21:55 as `c89779c4`,** head `93580454`: a band option's case size counts, a strap's width or length does not. The review stopped the first form, which lost 13 of 40 right pairs; 2 are still lost and named in the spec. CI green, my checks 222q all exit 0 (6,351 tests). Low, owed: three breaks that no test catches (`reports/review-222.md`).
+
+- **All agents had handed back by 21:48. The whole suite on the final main `c89779c4`: 15,042 tests in 575 files, lint, typecheck and build exit 0 (`mainfinal`, 21:57).** The search run was stopped at 22:03.
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
+
+### Handoff, 2026-12-29, 22:03 EST, end of the sixteenth Phase 2 session (owner, 20:31: "By 11pm, stop all agents and run a kill command on claude and zed applications.")
+
+Written for an orchestrator who starts with no memory of this session. The entries above have every figure and its source; this is the state and the order of work. **Start new agents and point them at files; do not count on resuming one of this session.** Reports, briefs, rulings and check logs are in `lab/out/session-13/` (gitignored, in the main checkout; used since the thirteenth session). `brief-environment.md` there is what every agent reads first. The owner's cap is 12 agents at once, reviewers included; about USD 200 of model credits may be used until 2027-01-11, then USD 100 a month, Claude Haiku 5.5 only.
+
+#### State at the stop
+
+- **Merged in this session, 30:** PRs 178, 193 (migration 0020), 194 to 197, 199, 200, 202 to 204, 206, 208, 209, 211 to 221, and on the owner's yes 115, 135 and 147 (migration 0021), and 210 (migration 0022) and 222. PRs 148 and 157 are closed.
+- **Main:** the last code commit is `c89779c4` (PR 222), on which the whole suite passed here at 21:57 (15,042 tests in 575 files; lint, typecheck and build exit 0; `mainfinal`); everything after it is this ledger.
+- **Gates:** none moved to "holds" in this session but the corpus baseline, taken again up to PR 204. It is taken again **once** after PR 207, since PR 218 and its follow-up change verdicts.
+- **No agent is running.** The search run is stopped, not finished (below).
+
+#### Open pull requests, in the order to take them
+
+| PR | Unit | Head | What it has | What it still needs |
+|---|---|---|---|---|
+| [205](https://github.com/1mshy/shopping-agent/pull/205) (draft) | P2-S31: another product's page on a watched listing | `c10dbf18` | No fault found in its code; false alerts after a naming 649 > 0; drops told MISSED in one kind (65 > 23) | **The next round as ruled:** remember the page only where both sides state a SKU and they differ (`reports/p2-s31-way-back.md`; `ruling-p2-s31-unseen.md`, second part). Merge main (`docs/spec.md`, "Alert rules"), the unseen result into spec and progress entry, tests for finding F5 of its review, then a new set from an independent reviewer that nobody has seen |
+| [207](https://github.com/1mshy/shopping-agent/pull/207) | P2-V4: three more forms of the asked product go to the judge | `6aedeaf0` | Reviewed; frozen for its blind reading | **The whole search run, then the blind reading** (below). Then main merged in: `docs/progress.md`; the helper `opens()` in `packages/core/test/matching/lenient-forms.test.ts` must accept `option_other` and `option_open`; the matcher's version becomes `matcher-t12.6` with PR 218's suffix |
+| [198](https://github.com/1mshy/shopping-agent/pull/198) (draft) | P2-8d-f27: each chat search says who started it | `94600253` | Second trial whole: nine lines met, **one MISSED** (2 of 1,866 replies say "started by the person"); wrong makers 215 of 852 on main, 2 with it | **The owner's yes or no.** Yes: main merged in, that line counted again, a last review, the result in the texts, merge. No: close it |
+
+Every merge is one plain call with nothing chained: `rtk gh pr merge N --squash --match-head-commit <full sha>`. My checks since 20:17 on 2026-12-29: `lab/out/session-13/orchestrator-checks/orch-part.sh oc-171b <full sha> <tag> "<folders>"` after a `git fetch` of the pull request (`orch-part-progress.sh` where only `docs/progress.md` conflicts): the merge with main, lint, typecheck, build and the touched folders; the whole suite is CI's. **Name each folder** (`packages/sources`, not `packages`: the bare word matches no file).
+
+#### The search run, stopped and to be resumed
+
+`dev-20261229-t1`, in `.claude/worktrees/eval-run` (detached at `9d829211`; nobody edits it): 55 of 117 searches done, about USD 0.001 each, cap 1.00. It was stopped cleanly at 22:02 and wrote `report.json`, `report.txt` and `review.json` over the 55; these are interim, nobody reads them as gate figures, and the samples in `review.json` are drawn from the part only. The runner is made to go on with the same command and the same `--run` id, one search every six minutes, about 6.5 hours for the rest; going on after a report was written has not been tried by me, so look at the first new line and at `review.json` before you leave it alone:
+
+```
+cd .claude/worktrees/eval-run && export PATH=~/.nvm/versions/node/v26.2.0/bin:$PATH SEARXNG_URL=http://127.0.0.1:18888 && caffeinate -i node --env-file=<main checkout>/.env --max-old-space-size=2048 evals/search/run.ts --run dev-20261229-t1 --model claude-haiku-5-5 --trials 1 --max-searches 117 --pace-ms 360000 --identity-sample 50 --price-sample 167 --cap-usd 1.00 >> evals/out/search/dev-20261229-t1.log 2>&1
+```
+
+It needs the container project `dasher-eval`, which is left up (SearXNG on port 18888). When it is whole:
+
+1. PR 207's blind reading: `.claude/worktrees/pin-9d829211/lab/out/session-13/p2-v4-files/blind-reading.sh <full path of eval-run>/evals/out/search/dev-20261229-t1`. Give the reader a copy of `sheet.md` in a neutral place; the bar is in `ruling-p2-v4.md`; exit 4 means that the replay is to be mended first. No figures of it in a commit title until the last reader has handed back.
+2. P2-V2's rerun: `p2-v2-files/run-all.sh run-full out-full`. Then the gate rows for price, stores and speed.
+3. `docker compose -p dasher-eval … down -v`. Keep `pin-9d829211` and `eval-run` until then.
+
+#### Next units
+
+1. **P2-O3:** the memory of a search (593 MB measured against a line of 400). First a V8 heap limit, and two searches at once.
+2. **P2-W3**, now that P2-C2-f3 and P2-S32 are in, and P2-H7 too: what the app does not say yet. A push channel that fails; what a cancelled search counts; "active" on a watch whose shops all fail; no reason shown for a refurbished or another product; the drop rule cannot be switched off; an own cause for a page refused for the work it asks.
+3. **P2-V5** after PR 205. **P2-8d-f22** after the owner's word on PR 198.
+4. **The model outage drill once more on main,** then its gate row: PR 210 changed the rule to one notice per outage. Its builder's run on `8b2a2bc5` passed in all four arms; none was made on the merged head.
+5. **Small and owed:** an own time limit for `apps/server/test/notify/cut-by-us.test.ts` ("a queue that a slow receiver does not finish in 5 min loses none": 1.3 s here, over 5 s on CI twice on 2026-12-29; it makes other pull requests fail); the description of `search_products` ("partial (cut short, or a source missing)"); PR 219's three tests and the build's name; PR 218: "Color: Silk Silver" under a plain PLA title is `exact` (my ruling on colour words allows it; "silk" could be taken out of it); three breaks of PR 222 that no test catches; PR 217: the end of a word where a page came back without the version (its "Known misses").
+6. Larger, not started: page reads in a worker thread; a record of a check before its read. Old worktrees can go (`rev-*`, `review-*`), but not `agent-a249c7a7aa59f3714`, `pin-9d829211`, `eval-run`, `oc-171b` and those of the open pull requests.
+
+#### For the owner
+
+- **PR 198: merge it with its one missed line, or close it?**
+- Verified stores stay near 2.5 against the gate's 6; Shopify credentials or the Catalog's second page would help. **No further measurement on Shopify's Catalog without the owner's word** (159 live requests went against the lab notes, told the same day).
+- Phase 3's four questions (`lab/out/session-13/reports/`, the P3-0 note).
+- Rulings I took in the owner's place in the last hours, each may be overruled: PR 205 not merged for its missed line; PR 217's line on unasked alerts accepted in substance and left written as MISSED; PR 210: "working" means last found working by the job, with 13 namings in 900 sequences left as a limit; accepted misses of PRs 214 (8 against 54 before) and 216 (one input grows by 2.57 for a doubling); a wrong `SEARXNG_URL` stops the start.
+- Still open from before: what "exact" means for an ask by name alone; the used-price half-ruling; one slow try during the sign-in lockout (not recommended).
+
+#### What went wrong, so that it is not repeated
+
+- **My check of PR 216 first ran none of the packages' tests** (the bare word `packages`), and said exit 0. The count of files gave it away. Read the number of files, not only the exit code.
+- **The scratchpad is shared by all agents.** Two agents overwrote each other's files there, and PR 218 carried another pull request's text for some minutes. Agents' files get the unit's name.
+- **A process list on this machine can show values from the shell's environment,** the owner's keys among them. No agent lists processes with their environment or full command line.
+- **Refused by the auto-mode check and not done another way:** three small tests for PR 219; the merge of main into PR 210's branch (GitHub merges it cleanly, and my checks ran on the merge).
 
 ### Phase 2 exit gates
 
