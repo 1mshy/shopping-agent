@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { schema } from '@agentic-dasher/db';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ChannelError,
@@ -251,6 +251,118 @@ describe('secrets never leave secret_enc', () => {
     });
     expect(result.failed).toBe(1);
     expect(JSON.stringify([result, seen.map(String), seen])).not.toContain(TOKEN);
+  });
+});
+
+describe('a stored secret belongs to the server it was given for', () => {
+  const NEW = 'tk_another_secret_0a1b2c3d';
+  const kinds = {
+    ntfy: {
+      at: (url: string, path = '') => ({ serverUrl: `${url}${path}`, topic: 'dasher' }),
+      sent: (s: FakeServer) => s.received.at(-1)?.headers.authorization?.replace('Bearer ', ''),
+    },
+    webhook: {
+      at: (url: string, path = '/hook') => ({ url: `${url}${path}` }),
+      sent: (s: FakeServer) => s.received.at(-1)?.headers['x-agentic-dasher-secret'],
+    },
+  } as const;
+
+  for (const type of ['ntfy', 'webhook'] as const) {
+    const { at, sent } = kinds[type];
+    const saved = async () => {
+      const [first, second] = [await server(), await server()];
+      const config = at(first.url);
+      const { id } = channels.create(PROFILE, { type, name: 'c', config, secret: TOKEN });
+      return { first, second, id };
+    };
+
+    it(`${type}: is cleared when the address moves to another one, and that is said`, async () => {
+      const { first, second, id } = await saved();
+      const moved = channels.update(PROFILE, id, { config: at(second.url) });
+      expect(moved).toMatchObject({ hasSecret: false, secretCleared: true });
+      await channels.test(PROFILE, id);
+      expect(second.received).toHaveLength(1);
+      expect(sent(second)).toBeUndefined();
+      // Gone, not put aside: the way back does not bring it back either.
+      const back = channels.update(PROFILE, id, { config: at(first.url) });
+      expect(back.hasSecret).toBe(false);
+      expect(back).not.toHaveProperty('secretCleared');
+      expect(channels.get(PROFILE, id)).not.toHaveProperty('secretCleared');
+      await channels.test(PROFILE, id);
+      expect(sent(first)).toBeUndefined();
+    });
+
+    it(`${type}: one given with the new address is stored for it`, async () => {
+      const { second, id } = await saved();
+      const moved = channels.update(PROFILE, id, { config: at(second.url), secret: NEW });
+      expect(moved.hasSecret).toBe(true);
+      expect(moved).not.toHaveProperty('secretCleared');
+      await channels.test(PROFILE, id);
+      expect(sent(second)).toBe(NEW);
+    });
+
+    it(`${type}: stays through every change on the same server`, async () => {
+      const { first, id } = await saved();
+      for (const change of [
+        { name: 'Other name' },
+        { config: at(first.url, '/another/path') },
+        { config: at(first.url.toUpperCase().replace('HTTP', 'http')) },
+        { name: 'Both', config: at(first.url) },
+      ]) {
+        const kept = channels.update(PROFILE, id, change);
+        expect(kept.hasSecret, JSON.stringify(change)).toBe(true);
+        expect(kept).not.toHaveProperty('secretCleared');
+      }
+      await channels.test(PROFILE, id);
+      expect(sent(first)).toBe(TOKEN);
+    });
+  }
+
+  it('another scheme, host or port is another server', () => {
+    const from = 'https://ntfy.example.org';
+    for (const to of [
+      'http://ntfy.example.org',
+      'https://ntfy.example.org:8443',
+      'https://ntfy.example.org.example.net',
+      'https://other.example.org',
+    ]) {
+      const config = { serverUrl: from, topic: 'x' };
+      const { id } = channels.create(PROFILE, { type: 'ntfy', name: 'c', config, secret: TOKEN });
+      const moved = channels.update(PROFILE, id, { config: { serverUrl: to, topic: 'x' } });
+      expect(moved.hasSecret, to).toBe(false);
+    }
+    const config = { serverUrl: `${from}:443/a`, topic: 'x' };
+    const { id } = channels.create(PROFILE, { type: 'ntfy', name: 'c', config, secret: TOKEN });
+    const same = channels.update(PROFILE, id, { config: { serverUrl: from, topic: 'x' } });
+    expect(same.hasSecret).toBe(true);
+  });
+
+  it('a channel without one, or whose own is cleared by hand, moves without a word', () => {
+    const config = (n: number) => ({ url: `http://127.0.0.1:${n}` });
+    const { id } = channels.create(PROFILE, { type: 'webhook', name: 'c', config: config(1) });
+    expect(channels.update(PROFILE, id, { config: config(2) })).not.toHaveProperty('secretCleared');
+    channels.update(PROFILE, id, { secret: TOKEN });
+    const both = channels.update(PROFILE, id, { config: config(3), secret: null });
+    expect(both.hasSecret).toBe(false);
+    expect(both).not.toHaveProperty('secretCleared');
+  });
+
+  it('is cleared where the address it was given for cannot be told any more', () => {
+    const config = { url: 'http://127.0.0.1:1' };
+    const { id } = channels.create(PROFILE, { type: 'webhook', name: 'c', config, secret: TOKEN });
+    tmp.db.orm.update(schema.channel).set({ config: {} }).where(eq(schema.channel.id, id)).run();
+    expect(channels.update(PROFILE, id, { config }).hasSecret).toBe(false);
+  });
+
+  it('the answer to the change says it', async () => {
+    const config = { url: 'http://127.0.0.1:1' };
+    const { id } = channels.create(PROFILE, { type: 'webhook', name: 'c', config, secret: TOKEN });
+    const res = await createNotifyRoutes({ channels }).request(`/channels/${id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ config: { url: 'http://127.0.0.1:2' } }),
+    });
+    expect(await res.json()).toMatchObject({ channel: { hasSecret: false, secretCleared: true } });
   });
 });
 
