@@ -4,21 +4,20 @@
 // with the final name is always a complete database: a crash or a full disk mid-backup leaves a
 // `.partial`, which the next run removes. Only files this app named are ever deleted.
 //
-// A start makes a copy only when the newest is 20 hours old: restarts would otherwise push the older
-// copies out. Not 24: a machine that is off at the daily slot and started a little earlier than the
-// day before would go a day without one. The copies made before an upgrade have names and a number
-// of their own (upgrade.ts).
+// A start makes a copy only when a slot of the job's cron has passed since the newest: restarts would
+// otherwise push the older copies out. An age does not do: 24 hours leave a day out where a machine
+// is off at the slot and started a little earlier each day, and 20 make two copies a day where it is
+// started in the evening and still on at the slot. The copies made before an upgrade have names and
+// a number of their own (upgrade.ts).
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Database } from '@agentic-dasher/db';
-import type { JobDefinition } from '../scheduler/index.ts';
+import { cronGrid, type JobDefinition } from '../scheduler/index.ts';
 import { ownerOnlyDir, ownerOnlyFile } from './files.ts';
 
 /** `agentic-dasher-20261125T031500Z.db`: the UTC second the backup started. */
 const BACKUP_NAME = /^agentic-dasher-\d{8}T\d{6}Z\.db$/;
 const PARTIAL_NAME = /^agentic-dasher-(?:level-\d+-before-upgrade-)?\d{8}T\d{6}Z\.db\.partial$/;
-/** A start makes no copy when the newest is younger than this. */
-const START_COPY_AFTER_MS = 20 * 60 * 60_000;
 
 /** Inside the data directory. */
 export const BACKUPS_DIR = 'backups';
@@ -56,6 +55,12 @@ export function stampOf(ms: number): string {
 
 const backupName = (ms: number): string => `agentic-dasher-${stampOf(ms)}.db`;
 
+/** When the backup of that name was started, to the second. */
+function startedAt(name: string): number {
+  const stamp = name.slice('agentic-dasher-'.length, -'.db'.length);
+  return Date.parse(stamp.replace(/^(....)(..)(..T..)(..)(..Z)$/, '$1-$2-$3:$4:$5'));
+}
+
 /** Removes what an interrupted copy left behind. */
 export function removePartials(dir: string): void {
   for (const name of readdirSync(dir)) {
@@ -63,14 +68,19 @@ export function removePartials(dir: string): void {
   }
 }
 
-/** The newest backup young enough that a start makes none; a name ahead of the clock says nothing. */
-function madeLately(dir: string, now: number): string | undefined {
+/**
+ * The newest backup, when no slot of `cron` has passed since it was started: a start then makes
+ * none. One named ahead of the clock says nothing.
+ */
+function madeSinceSlot(dir: string, now: number, cron: string): string | undefined {
   if (!existsSync(dir)) return undefined;
-  const [after, upTo] = [backupName(now - START_COPY_AFTER_MS), backupName(now)];
-  return readdirSync(dir)
-    .filter((name) => BACKUP_NAME.test(name) && name > after && name <= upTo)
+  const newest = readdirSync(dir)
+    .filter((name) => BACKUP_NAME.test(name) && startedAt(name) <= now)
     .sort()
     .at(-1);
+  if (newest === undefined) return undefined;
+  const made = startedAt(newest);
+  return cronGrid(cron, made).firstAfter(made) > now ? newest : undefined;
 }
 
 /** Writes one backup of the live database and prunes old ones. Safe while the app is running. */
@@ -115,7 +125,7 @@ export interface BackupJobOptions extends BackupOptions {
 
 /**
  * The backup as a scheduler job. It needs no network, so it has no DNS gate. The daily slot always
- * writes; a start only when there is no copy of the last 20 hours.
+ * writes; a start only when there is no copy since the last slot.
  */
 export function backupJob(options: BackupJobOptions): JobDefinition {
   const { cron = '15 3 * * *', deadlineMs = 10 * 60_000, ...backup } = options;
@@ -126,7 +136,7 @@ export function backupJob(options: BackupJobOptions): JobDefinition {
     networkGate: false,
     handler: async ({ reason }) => {
       if (reason === 'boot') {
-        const newest = madeLately(backup.dir, backup.now());
+        const newest = madeSinceSlot(backup.dir, backup.now(), cron);
         if (newest !== undefined) return { written: false, newest };
       }
       const result = runBackup(backup);
