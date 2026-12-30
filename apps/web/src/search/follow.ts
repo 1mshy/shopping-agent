@@ -1,10 +1,11 @@
 // How the board follows a run's stream (S§5.6, S§5.12; P2-7a fix round 1), as plain decisions.
-// The source is closed only on `end`, on a message the reducer refuses, on unmount, when the
+// The source is closed only on `end`, on unmount, when the
 // browser was refused a reconnect (a 204, a 404, a 429: the source is then CLOSED), or after
 // errors in a row with no message between them, at least ERRORS_BEFORE_GIVING_UP of them spanning
 // at least GIVE_UP_AFTER_MS since the first (P2-7a-f1: the server's `retry` is 3 s, and a restart
 // can take longer than five of them). An error on a run that has ended lets the browser
-// reconnect, so a replay goes on from its last id.
+// reconnect, so a replay goes on from its last id. After a message the reducer refuses nothing more is
+// taken from the stream but its `end`, at which the run is read again (P2-W4).
 import type { CancelSearchResponse, SearchRunResponse } from '@agentic-dasher/shared';
 import type { Worded } from '../strings.ts';
 import { ENDED } from './board.ts';

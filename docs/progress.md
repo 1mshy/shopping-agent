@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-29 · A page left open over an update says so (P2-W4)
+
+- A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated after it was opened, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".
+- Lost at a reload: text typed and not sent or saved. The line says so; nothing is kept over the reload.
+- A search whose live view this page cannot read was called "interrupted", and could stand as running after it had ended. The page now says that it could not read all of the live view, and reads the search again at its end.
+- A cancel that failed is no longer told once the search has ended.
+- Not covered: a page from before this change has no name and says nothing, and neither does a new page after a rollback to a server from before it. In the chat, an answer whose stream the page cannot read is still left to "Follow the answer again".
+
 ### 2026-12-29 · A walk through the app in a browser, and the display defects it found (P2-W2)
 
 - Walked on the built app, with scripted shops and a scripted model on loopback, at 390 and 1280 px, light and dark: the wizard, a search and its board, cancel, "Watch this", the watch page in the states that could be scripted, alerts, Settings, the chat, the review queue. By keyboard only: the wizard, the review queue and a search as far as "Watch this". Not walked: a screen reader, a real phone, a browser other than Chrome, an OpenAI-compatible endpoint, a real webhook or ntfy receiver.

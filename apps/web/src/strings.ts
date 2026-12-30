@@ -7,6 +7,9 @@ export type NamesSearch = readonly [before: string, name: string, after: string]
 export const t = {
   appName: 'Agentic Dasher',
   loading: 'Loading…',
+  pageReplaced:
+    'Agentic Dasher was updated after this page was opened. Reload when it suits you: anything typed here and not sent or saved will be lost.',
+  pageReload: 'Reload',
   retry: 'Try again',
   serverUnreachable: 'The server cannot be reached.',
   sessionEnded: 'Your session ended. Sign in again.',
@@ -566,6 +569,7 @@ export const t = {
     progressQueued: 'Waiting: another search runs first.',
     progressRunning: (reading: number, done: number) =>
       `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${done} done so far.`,
+    progressUnfollowed: 'The search is running, but this page does not follow it live.',
     progressEnded: {
       completed: 'Search finished.',
       cancelled: 'Search cancelled: what it found before it stopped is below.',
@@ -581,6 +585,8 @@ export const t = {
       cut: 'cut off by the time limit or a cancel',
       failed: 'the page could not be fetched',
     } as Record<string, string>,
+    /** Of a read that was going on when the page lost the live view. */
+    readUnfollowed: 'not known: this page did not follow it to its end',
     /** Why a read failed, by its reason (packages/shared `STORE_READ_FAILURES`). */
     readFailed: {
       timed_out: 'failed: the store’s answer did not arrive in time',
@@ -744,7 +750,9 @@ export const t = {
     chipOption: (offers: number, stores: number, median: string) =>
       `${offers} offer${offers === 1 ? '' : 's'} at ${stores} store${stores === 1 ? '' : 's'}, median ${median}`,
     chipDefault: 'Showing all, grouped (the default). Pick one to search again for it alone.',
-    interrupted: 'The live view was interrupted; this shows the search as the server stored it.',
+    /** A message of the stream that this page cannot read: nothing was wrong with the search. */
+    unreadable:
+      'This page could not read all of this search’s live view, so some of what was streamed is missing here.',
     leftOut: (n: number) => `${n} listing${n === 1 ? '' : 's'} could not be placed in the result.`,
     notStarted: 'The search ended before it read anything.',
     failed: {

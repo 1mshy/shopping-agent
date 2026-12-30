@@ -687,11 +687,19 @@ describe('while the search runs', () => {
     expect(board({}).phase).toBe('starting');
   });
 
-  it('says when the live view was interrupted', () => {
-    const broken: LiveState = { ...EMPTY_LIVE, broken: 'malformed' };
-    expect(board({ live: broken }).notes).toContain(
-      'The live view was interrupted; this shows the search as the server stored it.',
-    );
+  it('says of a live view it could not read no more than that (P2-W4)', () => {
+    const at = live([plan, reading('a.example.ca')], null);
+    const broken: LiveState = { ...at, broken: 'malformed' };
+    const b = board({ live: broken });
+    expect(b.notes).toEqual([
+      'This page could not read all of this search’s live view, so some of what was streamed is missing here.',
+    ]);
+    // Neither a count nor a state of when it stopped is told as of now.
+    expect(b.progress).toBe('The search is running, but this page does not follow it live.');
+    expect(b.reads.map((r) => r.state.text)).toEqual([
+      'not known: this page did not follow it to its end',
+    ]);
+    expect(board({ live: at }).reads.map((r) => r.state.text)).toEqual(['reading…']);
   });
 });
 

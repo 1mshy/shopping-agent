@@ -50,6 +50,35 @@ main {
   padding: 0 1rem 3rem;
 }
 
+/* "The app was updated" (PageReplaced): at the window's lower edge over a long page, after a short one. */
+.replaced {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 1rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--card);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+
+.replaced > [role="status"] {
+  flex: 1 1 16rem;
+}
+
+.replaced p {
+  margin: 0;
+}
+
+/* What the keyboard goes to is not left under it. */
+:root:has(.replaced) {
+  scroll-padding-bottom: 8rem;
+}
+
 header.bar {
   display: flex;
   flex-wrap: wrap;

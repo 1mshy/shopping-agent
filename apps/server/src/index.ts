@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { ensureDefaultProfile, migrate, openDatabase } from '@agentic-dasher/db';
 import { serve } from '@hono/node-server';
@@ -23,6 +23,7 @@ import { createSearchRoutes } from './search/routes.ts';
 import { createSecretBox, KEY_FILE_NAME, loadOrCreateKey } from './secrets/index.ts';
 import { createSettingsService, userMarket } from './settings/index.ts';
 import { createWatchRoutes, createWatchService, watchLookupJob } from './watches/index.ts';
+import { openWebPage } from './web-page.ts';
 
 const startedAt = Date.now();
 const config = loadConfig();
@@ -126,6 +127,10 @@ function logFailure(error: unknown, context: string): void {
   console.error(`${context}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
+// The static SPA (production image). In development Vite serves the UI and proxies /api here.
+const indexHtml = join(config.webRoot, 'index.html');
+const webPage = existsSync(indexHtml) ? openWebPage(indexHtml) : null;
+
 const api = createApp({
   version: config.version,
   startedAt,
@@ -133,6 +138,7 @@ const api = createApp({
   dbOk: () => db.ping(),
   rssBytes: () => process.memoryUsage.rss(),
   now,
+  webBuild: () => webPage?.build() ?? null,
   rungs: AVAILABLE_RUNGS,
   allowedHosts: config.allowedHosts,
   jobs: () =>
@@ -198,11 +204,9 @@ const api = createApp({
 const app = new Hono().route('/', api);
 
 // Static SPA (production image). In development Vite serves the UI and proxies /api here.
-const indexHtml = join(config.webRoot, 'index.html');
-if (existsSync(indexHtml)) {
-  const html = readFileSync(indexHtml, 'utf8');
+if (webPage !== null) {
   app.use('/*', serveStatic({ root: relative(process.cwd(), config.webRoot) }));
-  app.get('*', (c) => (c.req.path.startsWith('/api/') ? c.notFound() : c.html(html)));
+  app.get('*', (c) => (c.req.path.startsWith('/api/') ? c.notFound() : c.html(webPage.html())));
 }
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
