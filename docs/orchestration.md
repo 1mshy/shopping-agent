@@ -3014,7 +3014,9 @@ At most five agents at a time, reviewers included. The owner's message carried t
 - PR 209 is confirmed at `99275a46` and waits for CI. **In review since 20:33 to 20:39:** PR 205 at `e1f46c10` on its unseen set, PR 214, PR 216 (P2-X2, `be09cadc`). Open, not yet handed back: PRs 215 (P2-O2), 219 (P2-W4).
 - **P2-X2 is in (20:39): PR 216,** head `be09cadc`, CI green: 4,452 results over 513 kept pages are the same as main's to the byte. One line is **MISSED** in one case (one doubling of a long price text costs 2.57 times for a bar of 2.5), accepted by me. `MATCHER_VERSION` is not raised if the reviewer confirms that no verdict within the limits changes. A page refused for its size of work says "showed no price", which is inexact: its own cause goes into P2-W3. Half pages for later: page reads in a worker thread; a record of a check before its read.
 - **P2-V6 is in (20:40): PR 218,** head `c1772385`, CI green, in review: a last check on an `exact`, for every caller, that can only take it away. On made-up pairs 56,130 wrong ones on main become 0 and none of 68,977 right ones is lost; 0 of 867 dev rows and 0 of 123 kept listings change, so **no real row shows the gain.**
-- **Next as places come free:** the review of PR 217; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
+- **P2-8d-f27's second trial has run whole (20:43):** four rounds, exit 0, USD 3.79 of 7.50 booked, all 37 fixed files unchanged. The sheets are made; the blind readers read, two since 20:44, the other five as places come free. No figure of the replies is known to anybody yet.
+- **PR 205 (P2-S31):** the ruled timetable was built and does not hold in three points (more requests than the limit allows, one kind's drops, one kind worse than main). Ruled at 20:40 on the builder's figures alone, before any of the unseen set: after such a page the next check comes after 30 minutes, then after an hour. The verdict is on that head.
+- **Next as places come free:** the readers; the review of PR 217; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
 
