@@ -189,6 +189,22 @@ block('a charge near the thousand', { name: 'Acme Bank 20K', model: 'Bank 20K' }
 block('a band beside the watch', { name: 'Acme Watch 9 46mm', model: 'Watch 9' }, [
   ['Acme Watch 9 46mm', { 'Band Size': 'S/M - fits 140-190mm wrists' }, 'exact'],
   ['Acme Watch 9 46mm', { 'Case Size': '42mm' }, VARIANT],
+  ['Acme Watch 9 (42mm / 46mm)', { 'Case & Band Size': '42mm S/M' }, VARIANT],
+  ['Acme Watch 9 (42mm / 46mm)', { 'Band Size': '42mm - fits 130-180mm wrists' }, VARIANT],
+  ['Acme Watch 9 (42mm / 46mm)', { 'Case & Band Size': '46mm M/L' }, 'exact'],
+  ['Acme Watch 9 46mm', { 'Band Size': '46mm - fits 140-190mm wrists' }, 'exact'],
+  ['Acme Watch 9 46mm', { 'Band Size': 'M/L' }, 'exact'],
+  ['Acme Watch 9 46mm', { 'Band Width': '22mm' }, 'exact'],
+  ['Acme Watch 9 46mm', { 'Strap Length': '14-19 cm' }, 'exact'],
+  ['Acme Watch 9 46mm', { 'Band Size': '44/45/46/49mm' }, 'exact'],
+  ['Acme Watch 9 (42mm / 46mm)', { Strap: '42mm Sport Loop' }, OPEN],
+]);
+block('a strap 30mm wide and more', { name: 'Acme Watch 9 42mm', model: 'Watch 9' }, [
+  ['Acme Watch 9 42mm', { 'Strap Width': '32mm' }, 'exact'],
+  ['Acme Watch 9 42mm', { 'Strap Length': '115/60mm' }, 'exact'],
+]);
+block('a strap with a lens', { name: 'Acme Lens 50mm F1.8', model: 'Lens 50mm F1.8' }, [
+  ['Acme Lens 50mm F1.8', { Strap: '38mm wide' }, 'exact'],
 ]);
 block('a length beside the diameter', { name: 'Acme PLA 1.75mm 1kg', model: 'PLA' }, [
   ['Acme PLA 1.75mm 1kg', { Length: '330m' }, 'exact'],

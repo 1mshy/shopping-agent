@@ -6,4 +6,4 @@ import { MATCHER_VERSION as RULES_VERSION } from './match.ts';
  * `match.ts` when anything else does. Two parts, so that a change of each can merge in any order and
  * no two matchers share a version.
  */
-export const MATCHER_VERSION = `${RULES_VERSION}.o1`;
+export const MATCHER_VERSION = `${RULES_VERSION}.o2`;

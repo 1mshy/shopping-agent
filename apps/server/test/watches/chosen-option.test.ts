@@ -87,6 +87,8 @@ describe('a watch on the P1S Combo, and a page that sells both', () => {
 
 describe('a found listing of the asked product still alerts, however its shop writes the option', () => {
   const POWER_BANK = 'Anker Prime Power Bank 20K 220W';
+  const WATCH = 'Apple Watch Series 10 46mm';
+  const WATCH_PAGE = 'Apple Watch Series 10 (42mm / 46mm)';
   it.each([
     ['Overture PETG 1kg', 'Overture PETG Filament 1.75mm 1kg', { Color: 'Rock White' }],
     ['Overture PETG 1kg', 'Overture PETG Filament 1.75mm 1kg', { Color: 'Galaxy Black' }],
@@ -97,6 +99,7 @@ describe('a found listing of the asked product still alerts, however its shop wr
     ['Breville BES500', 'Breville Bambino Plus Espresso BES500', { Model: 'BES500BSS' }],
     ['DeWalt DCD796', 'DeWalt DCD796 20V MAX Hammer Drill', { Model: 'DCD796B' }],
     ['Sony WH-1000XM5', 'Sony WH-1000XM5 Wireless Headphones', { Color: 'Black' }],
+    [WATCH, WATCH_PAGE, { 'Case & Band Size': '46mm M/L' }],
     [
       'Samsung Galaxy S25 Ultra',
       'Samsung Galaxy S25 Ultra 256GB',
@@ -108,6 +111,14 @@ describe('a found listing of the asked product still alerts, however its shop wr
     expect(role).toBe('tracked');
     await sweep(listingId, variant as Record<string, string>);
     expect(eventsOf(tmp.db)).toMatchObject([{ listingId, kind: 'price_drop' }]);
+  });
+
+  it('but not a 46mm watch whose page has the 42mm chosen', async () => {
+    title = WATCH_PAGE;
+    const { listingId, role } = await watchOn(WATCH);
+    expect(role).toBe('tracked');
+    await sweep(listingId, { 'Case & Band Size': '42mm S/M' });
+    expect(eventsOf(tmp.db)).toHaveLength(0);
   });
 
   it('but not a PLA+ whose option says PLA: a shop with both writes the same (known loss)', async () => {
