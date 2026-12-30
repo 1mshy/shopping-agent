@@ -388,6 +388,25 @@ describe('empty', () => {
   });
 });
 
+describe('a redirect to /blocked', () => {
+  const at = (path: string) => findWall(page({ finalUrl: `https://shop.example${path}` }));
+
+  it('is a wall with or without trailing slashes, and only as the whole path', () => {
+    for (const path of ['/blocked', '/blocked/', '/blocked///']) {
+      expect(at(path)).toMatchObject({ kind: 'wall', mode: 'challenge' });
+    }
+    for (const path of ['/blocked/x', '/p/blocked', '/blockedx/', '/blocked//x/']) {
+      expect(at(path)).toBeNull();
+    }
+  });
+
+  it('is told in time proportional to the path', () => {
+    const started = performance.now();
+    expect(at(`/p${'/'.repeat(60_000)}x`)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
 describe('hostile evidence', () => {
   it('never throws and always answers a valid outcome', () => {
     const odd: PageEvidence[] = [

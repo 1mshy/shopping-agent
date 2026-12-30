@@ -481,6 +481,27 @@ describe('robots.txt through the fetcher', () => {
     expect(result.robots).toMatchObject({ state: 'failed', verdict: 'unknown' });
   });
 
+  it('a parsed robots.txt with no verdict for a URL: respect refuses it, report goes ahead', async () => {
+    const long = `https://shop.test/${'a'.repeat(7000)}`;
+    const replies = {
+      'https://shop.test/robots.txt': robotsTxt(
+        `User-agent: *\nDisallow: /*${'a*'.repeat(20_000)}b\n`,
+      ),
+      [long]: ok(),
+      'https://shop.test/p': ok(),
+    };
+    const respecting = setup({ mode: 'respect', replies });
+    const refused = await respecting.get(long);
+    expect(refused.outcome).toEqual({ kind: 'refused_by_policy', rung: 'http', reason: 'robots' });
+    expect(refused.robots).toMatchObject({ state: 'parsed', verdict: 'unknown' });
+    expect((await respecting.get('https://shop.test/p')).outcome.kind).toBe('ok');
+
+    const reporting = setup({ mode: 'report', replies });
+    const read = await reporting.get(long);
+    expect(read.outcome.kind).toBe('ok');
+    expect(read.robots).toMatchObject({ state: 'parsed', verdict: 'unknown' });
+  });
+
   it('asks the setting on every request', async () => {
     const s = setup({
       replies: { 'https://shop.test/robots.txt': robotsTxt(RULES), 'https://shop.test/cart': ok() },
