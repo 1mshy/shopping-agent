@@ -322,6 +322,34 @@ export const QUALIFIERS = set(`
 export const BUNDLE_RE =
   /\b(?:bundle|bundel|starter (?:pack|kit|set)|basic kit|essentials kit|gift (?:set|box)|value pack|combo ?kit|comboset|combipack|kombo|werkzeugsatz|dealset|toolkit|komplettpaket|complete package)\b/;
 
+/**
+ * What an option's value may say beside the asked model and still be the model alone ("A1 mini Base
+ * Package"). Not `GENERIC`: "A1 mini and Filament" is more than the printer.
+ */
+export const PLAIN_CHOICE = set(`
+  base basic standard only single solo alone package 3d printer drucker 3ddrucker machine model version
+`);
+
+/** Words of a brand field that names whom a thing is made for, not who made it ("Canon Compatible"). */
+export const NOT_THE_MAKER_RE =
+  /\b(?:compatible|kompatib(?:el|le)|compatibel|replacement|ersatz\w*|generic|unbranded|aftermarket|third|clone|oem|and|or|other|style|type|like|for|für|non|not|nicht|by|von|alternativ\w*|replica|(?:spare)?parts?|spares?|accessor(?:y|ies)|zubehör)\b/;
+
+/**
+ * Words of a brand field that state a condition ("HP Remanufactured"): the phrases a title's condition
+ * is read by, and their other endings. The judge is told to leave a condition to code, and code reads
+ * none in the brand field, so such a field stays another brand.
+ */
+export const CONDITION_IN_FIELD_RE = new RegExp(
+  `(?<!\\p{L})(?:${[
+    ...Object.values(TITLE_CONDITION_PHRASES)
+      .flat()
+      .map((phrase) => phrase.replaceAll(' ', '[ -]?')),
+    ...['refurb', 'renew', 'remanufactur', 'recondition', 'rebuil', 'refill', 'recycl', 'recertif'],
+    ...['gebraucht', 'generalüberhol', 'generalueberhol', 'wiederaufbereit', 'aufbereit', 'defekt'],
+  ].join('|')})\\p{L}*`,
+  'u',
+);
+
 /** Words that mark an edition: a variant of the same product sold under its own part number. */
 export const EDITION_WORDS = set('business mac');
 

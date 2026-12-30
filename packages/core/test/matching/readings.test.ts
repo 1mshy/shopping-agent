@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { brandFieldMatches } from '../../src/matching/identifiers.ts';
 import { decideMatch, matchListing } from '../../src/matching/match.ts';
 import type { MatchAsked, MatchListing } from '../../src/matching/types.ts';
-import { type Checked, checkReadings, generatedPairs } from './readings.ts';
+import { type Checked, checkReadings, generatedPairs, joinedCodes } from './readings.ts';
 
 function ask(name: string, more: Partial<MatchAsked> = {}): MatchAsked {
   return {
@@ -26,7 +26,7 @@ function item(title: string, more: Partial<Omit<MatchListing, 'title'>> = {}): M
 
 describe('the properties over generated pairs', () => {
   it('hold for every pair, and every family is reached', { timeout: 120_000 }, () => {
-    const pairs = generatedPairs();
+    const pairs = [...generatedPairs(), ...joinedCodes()];
     const broken: string[] = [];
     const tally = new Map<string, { pairs: number; opened: number; takenBack: number }>();
     for (const { family, input } of pairs) {
@@ -42,7 +42,7 @@ describe('the properties over generated pairs', () => {
     expect(pairs.length).toBeGreaterThan(40_000);
     // Not vacuous: the lenient reading says exact where main rejects, in every family.
     for (const [family, t] of tally) expect(t.opened, family).toBeGreaterThan(0);
-    for (const family of ['drives', 'identifiers']) {
+    for (const family of ['drives', 'identifiers', 'joined codes']) {
       expect(tally.get(family)?.takenBack, family).toBeGreaterThan(0);
     }
   });

@@ -1,15 +1,17 @@
-// The properties of the two readings (S§5.4, P2-M1), as one check of one pair against main's frozen
-// matcher (main/), and the generated pairs they are run over. evals/gold/test/readings.test.ts runs
+// The properties of the two readings (S§5.4, P2-M1), as one check of one pair against the frozen
+// matchers before the readings (main/) and before P2-V4 (main-t12.5/), and the generated pairs they are
+// run over. evals/gold/test/readings.test.ts runs
 // the same check over the gold set's dev rows, the corpus and the live titles.
 import { decideMatch } from '../../src/matching/match.ts';
 import type { MatchAsked, MatchDecision, MatchInput } from '../../src/matching/types.ts';
 import { decideMatch as mainDecides } from './main/match.ts';
+import { decideMatch as t125Decides } from './main-t12.5/match.ts';
 
 const RESTRICTING = ['code_shorter', 'loosely_named'];
 const same = (a: MatchDecision, b: MatchDecision) => JSON.stringify(a) === JSON.stringify(b);
 
 export interface Checked {
-  /** What the pair breaks: P1 to P3 by name. P4 is P1 and P3 over pairs with identifiers. */
+  /** What the pair breaks, by name. P4 is P1 and P3 over pairs with identifiers. */
   readonly broken: readonly string[];
   readonly main: MatchDecision;
   /** The verdict of every caller but the search. */
@@ -33,14 +35,20 @@ export function checkReadings(input: MatchInput): Checked {
   const takenBack =
     main.relation === 'exact' && plain.relation === 'unknown' && RESTRICTING.includes(plain.rule);
   if (!same(plain, main) && !takenBack) broken.push('P2');
-  // P3: with it, the same, but for a rejection opened under its own name.
+  // P3: with it, the same, but for a rejection, or a Combo (P2-V4), opened under its own name.
   const opened =
-    ['other_model', 'other_line'].includes(plain.relation) &&
+    (['other_model', 'other_line'].includes(plain.relation) || plain.rule === 'combo') &&
     search.relation === 'unknown' &&
     search.rule === 'lenient_only' &&
     search.decidedBy === 'rules' &&
     search.differingAttrs.length === 0;
   if (!same(search, plain) && !opened) broken.push('P3');
+  // P5: what the matcher before P2-V4 took back stays taken back. P1 cannot see it, as the matcher
+  // before the readings said exact there: code calls exact, for whoever asks, only what t12.5 did.
+  const before = t125Decides(input);
+  if (before.relation !== 'exact' && [plain, search].some((d) => d.relation === 'exact')) {
+    broken.push('P5');
+  }
   return { broken, main, plain, search, takenBack, opened };
 }
 
@@ -224,6 +232,37 @@ function* askedWordFields(): Generator<Pair> {
     for (const tail of ['', ' 12GB', ' Black', ', New']) {
       for (const f of [field, field.toUpperCase(), brand, null, 'Generic']) {
         yield pair('fields of asked words', asked(name, brand, model), title + tail, f);
+      }
+    }
+  }
+}
+
+/**
+ * The asked code written apart, and titles that write it together, alone or beside a shorter one
+ * (P2-V4). Not among `generatedPairs`, over which the search's judge is compared with the matcher
+ * before P2-V4: a search opens some of these.
+ */
+export function* joinedCodes(): Generator<Pair> {
+  for (const [brand, word, code, short, kind] of [
+    ['Acme', 'DCX', '791D2', '791', 'Drill'],
+    ['Nexo', 'BEX', '870XL', '870', 'Espresso Machine'],
+    ['Zentro', 'WH', '1000XM5', '1000', 'Headphones'],
+  ] as const) {
+    const joined = `${word}${code}`;
+    for (const s of [`${word}-${short}`, `${word} ${short}`, `${word}${short}`]) {
+      for (const title of [
+        `${brand} ${joined}`,
+        `${brand} ${joined} ${kind}`,
+        `${kind} ${brand}, ${s} (body of the ${joined})`,
+        `${kind} ${brand}, ${s}, ${joined}`,
+        `${brand} ${s} and ${joined}`,
+        `${s} ${brand} ${kind} for ${joined}`,
+      ]) {
+        for (const name of [`${brand} ${word} ${code}`, `${brand} ${word} ${code} ${kind}`]) {
+          for (const field of [null, brand, `${brand} Pro`, `${brand} Tools`]) {
+            yield pair('joined codes', asked(name, brand, `${word} ${code}`), title, field);
+          }
+        }
       }
     }
   }

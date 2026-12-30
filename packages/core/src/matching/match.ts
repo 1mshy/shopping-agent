@@ -3,6 +3,7 @@
 // listing goes to the model judge (tier 3) or stays "unconfirmed".
 import type { MatchRelation } from '@agentic-dasher/shared';
 import { analyseAsked, analyseListing } from './analyse.ts';
+import { writtenApart } from './apart.ts';
 import { mpnConflict, tier1 } from './identifiers.ts';
 import { attributeKey, checkMustHave } from './must-have.ts';
 import { applyRules } from './rules.ts';
@@ -20,7 +21,7 @@ const REJECTIONS: ReadonlySet<MatchRelation> = new Set([
  * Bumped whenever a rule, a word class or the precedence changes, so that cached verdicts made
  * by an older matcher are not reused (S§5.4 verdict cache key).
  */
-export const MATCHER_VERSION = 'matcher-t12.5';
+export const MATCHER_VERSION = 'matcher-t12.6';
 
 const decision = (
   relation: MatchRelation,
@@ -42,9 +43,11 @@ const decision = (
  * 3. an `exact` is then checked against the must-have attributes (a stated conflict is a
  *    `variant`), and, when no identifier confirmed it, against the page's own identifiers: two
  *    valid GTINs that differ, or another part number, leave it `unknown`.
+ * `apart`: a code the listing writes together is read as the asked name writes it (`writtenApart`).
  */
-function decideAs(input: MatchInput, reading: Reading): MatchDecision {
-  const { asked, listing } = input;
+function decideAs(input: MatchInput, reading: Reading, apart = false): MatchDecision {
+  const { asked } = input;
+  const listing = apart ? writtenApart(asked, input.listing) : input.listing;
   const a = analyseAsked(asked, reading);
   const l = analyseListing(listing, reading);
   const title = applyRules(a, l, asked, listing);
@@ -90,8 +93,8 @@ const RESTRICTING: ReadonlySet<string> = new Set(['code_shorter', 'loosely_named
  * The matcher's decision (S§5.4 tiers 1-2): the strict pass's, with two exceptions.
  * - An `exact` whose code is shorter than the asked one, or is not the asked one letter for letter
  *   where only a lenient reading names the product, is `unknown`. For every caller.
- * - With `openRejections`, another model or line that the lenient pass takes for the product is
- *   `unknown` (`lenient_only`).
+ * - With `openRejections`, another model or line, or a Combo (rule `combo`), that the lenient pass
+ *   takes for the product is `unknown` (`lenient_only`).
  * So no lenient reading ever makes a listing `exact`: the lenient pass can only move a verdict to
  * `unknown`. The two passes meet here and not in the title rules, because an equal MPN or GTIN
  * turns a title's `unknown` into `exact` (`decideAs`), and would do so with an opened rejection.
@@ -99,12 +102,17 @@ const RESTRICTING: ReadonlySet<string> = new Set(['code_shorter', 'loosely_named
 export function decideMatch(input: MatchInput, options: MatchOptions = {}): MatchDecision {
   const strict = decideAs(input, 'strict');
   if (strict.relation === 'exact') {
+    // Not `apart`: read as "DCD 791D2", the "DCD791D2" a title mentions beside its own "DCD-791" would
+    // state the asked code in full, and the `exact` would stand, for a watch too.
     const { rule } = decideAs(input, 'lenient');
     return RESTRICTING.has(rule) ? decision('unknown', [], 'rules', rule) : strict;
   }
-  const rejected = strict.relation === 'other_model' || strict.relation === 'other_line';
+  const rejected =
+    strict.relation === 'other_model' ||
+    strict.relation === 'other_line' ||
+    strict.rule === 'combo';
   if (options.openRejections !== true || !rejected) return strict;
-  return decideAs(input, 'lenient').relation === 'exact'
+  return decideAs(input, 'lenient', true).relation === 'exact'
     ? decision('unknown', [], 'rules', 'lenient_only')
     : strict;
 }
