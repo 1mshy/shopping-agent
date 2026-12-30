@@ -110,7 +110,7 @@ function useSearchRun(id: number) {
       stream.close();
       setFollowing(false);
     };
-    // Closed only on `end`, a refused message, unmount, a refused reconnect or errors in a row
+    // Closed only on `end`, unmount, a refused reconnect or errors in a row
     // past search/follow.ts's limits; otherwise the browser reconnects with Last-Event-ID.
     const stream = openEventStream(
       eventsPath(),
@@ -118,13 +118,15 @@ function useSearchRun(id: number) {
       (message) => {
         if (stopped) return;
         errors = NO_ERRORS;
+        const wasBroken = liveRef.current.broken !== null;
         const next = applyMessage(liveRef.current, message);
         liveRef.current = next;
         setLive(next);
-        if (next.end !== null || next.broken !== null) {
-          stop();
-          void readRun();
-        }
+        const over = next.end !== null || message.event === 'end';
+        if (over) stop();
+        // No longer followed, but still heard for its `end`: only the server knows when that is.
+        else if (next.broken !== null) setFollowing(false);
+        if (over || (next.broken !== null && !wasBroken)) void readRun();
       },
       (closed) => {
         if (stopped) return;
@@ -190,7 +192,7 @@ export function RunView({
     refollow,
   } = useSearchRun(id);
   // An action's refusal (cancel, refine); a watch's answer stands at its row. The read's and the stream's errors are apart.
-  const [error, setError] = useState<Worded | null>(null);
+  const [failed, setFailed] = useState<{ cancel: boolean; words: Worded } | null>(null);
   const [nowMs, setNowMs] = useState(Date.now);
   const [busyWith, setBusyWith] = useState<'cancel' | 'other' | null>(null);
   const busy = busyWith !== null;
@@ -213,11 +215,11 @@ export function RunView({
 
   async function act(action: () => Promise<void>, what: 'cancel' | 'other' = 'other') {
     setBusyWith(what);
-    setError(null);
+    setFailed(null);
     try {
       await action();
     } catch (err) {
-      setError(failureWords(err));
+      setFailed({ cancel: what === 'cancel', words: failureWords(err) });
       if (err instanceof ApiFailure && err.code === 'market_not_set') onMarketNotSet();
     } finally {
       setBusyWith(null);
@@ -266,6 +268,8 @@ export function RunView({
   }
 
   const running = board.phase !== 'ended';
+  // A cancel that failed is over with the search it was for.
+  const error = failed === null || (failed.cancel && !running) ? null : failed.words;
   const hasResult = board.groups.length > 0 || board.apart.length > 0;
   const back = (
     <button type="button" onClick={onBack}>

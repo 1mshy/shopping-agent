@@ -94,6 +94,8 @@ export interface HarnessOptions {
   readonly definitions?: SettingDefinitions;
   /** Host names the app answers for besides addresses and local names (ALLOWED_HOSTS). */
   readonly allowedHosts?: readonly string[];
+  /** The web build served (web-page.ts); by default none is named. */
+  readonly webBuild?: () => string | null;
   /** The search routes; by default on a service with no source (it asks no network). */
   readonly search?: (deps: {
     readonly db: Database;
@@ -124,6 +126,7 @@ export function harness(options: HarnessOptions = {}): Harness {
     dbOk: options.dbOk ?? (() => db.ping()),
     rssBytes: () => 42,
     ...(options.allowedHosts ? { allowedHosts: options.allowedHosts } : {}),
+    ...(options.webBuild ? { webBuild: options.webBuild } : {}),
     auth,
     settings,
     routes: {

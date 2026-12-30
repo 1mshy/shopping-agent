@@ -25,7 +25,8 @@
 // A hit from one of the provider's own engines that was not asked (it held no token, or was backing
 // off) is dropped: an instance that ignores `engines=` cannot spend past the buckets, and the report
 // that the engine was not asked stays true. A hit from an engine the provider does not list at all
-// is kept and reported (an external instance may run engines of its own).
+// is kept and reported (an external instance may run engines of its own), at most 50 such engines an
+// answer (P2-V3-f2).
 import {
   type BucketPolicy,
   type BucketStore,
@@ -67,6 +68,14 @@ import {
 
 /** At most this many hits are kept from one answer. */
 export const MAX_HITS = 50;
+/**
+ * At most this many engines that the provider does not list are reported from one answer (P2-V3-f2).
+ * The names are the instance's own text, and each is a source of the search's coverage record, which
+ * holds 500: unbounded, a few kilobytes of names on one hit left no room there for the shops. An
+ * instance that heeds `engines=` names none, and each hit kept is credited to one engine, so with as
+ * many as there are hits kept none loses its engine.
+ */
+export const MAX_UNLISTED_ENGINES = MAX_HITS;
 const MAX_TITLE = 300;
 const MAX_SNIPPET = 500;
 const MAX_URL = 2_048;
@@ -133,6 +142,26 @@ function cleanHits(hits: readonly unknown[], allowed: (engine: string) => boolea
     });
   }
   return out;
+}
+
+/**
+ * `names` in their order, with at most 50 of those the provider does not list: the ones a kept hit is
+ * credited to first, then the first named.
+ */
+function boundedEngines(
+  names: readonly string[],
+  listed: readonly string[],
+  hits: readonly StoredHit[],
+): readonly string[] {
+  const unlisted = names.filter((name) => !listed.includes(name));
+  if (unlisted.length <= MAX_UNLISTED_ENGINES) return names;
+  const credited = new Set(hits.map((h) => h.engine));
+  const byUse = [
+    ...unlisted.filter((name) => credited.has(name)),
+    ...unlisted.filter((name) => !credited.has(name)),
+  ];
+  const kept = new Set(byUse.slice(0, MAX_UNLISTED_ENGINES));
+  return names.filter((name) => listed.includes(name) || kept.has(name));
 }
 
 function iso(ms: number): string {
@@ -359,7 +388,7 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
       }
       const cachedHits = cached === null ? [] : cleanHits(cached.hits, () => true);
       if (cached !== null && cachedHits.length > 0) {
-        for (const engine of cached.engines) {
+        for (const engine of boundedEngines(cached.engines, provider.engines, cachedHits)) {
           const count = cachedHits.filter((h) => h.engine === engine).length;
           engines.push(report(id, engine, 'cached', { hits: count }));
         }
@@ -498,17 +527,17 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
         };
         engines.push(reportOf(engine, e));
       }
-      for (const [engine, e] of byEngine) {
-        if (!provider.engines.includes(engine) && e.status === 'answered') {
-          engines.push(reportOf(engine, e));
-        }
-      }
-
       // A hit from one of this provider's engines that was not asked is not used, nor cached.
       const hits = cleanHits(
         answer.hits,
         (engine) => admitted.includes(engine) || !provider.engines.includes(engine),
       );
+      const unlisted = [...byEngine.values()].filter(
+        (e) => !provider.engines.includes(e.engine) && e.status === 'answered',
+      );
+      const names = unlisted.map((e) => e.engine);
+      const reported = new Set(boundedEngines(names, provider.engines, hits));
+      for (const e of unlisted) if (reported.has(e.engine)) engines.push(reportOf(e.engine, e));
       if (hits.length > 0) {
         try {
           deps.cache.put(cacheKey, { hits, engines: answered, fetchedAt: at });

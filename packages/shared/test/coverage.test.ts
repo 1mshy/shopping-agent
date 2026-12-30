@@ -106,6 +106,13 @@ describe('CoverageRecord (S§2.8)', () => {
     expectRefused(CoverageRecord, one(idle), 'sources.0.readFailures');
   });
 
+  it('says how many sources it leaves out, when it does', () => {
+    expectValid(CoverageRecord, { ...record, sourcesLeftOut: 1 });
+    for (const n of [0, -1, 1.5, '1', null]) {
+      expectRefused(CoverageRecord, { ...record, sourcesLeftOut: n }, 'sourcesLeftOut');
+    }
+  });
+
   it('names the model steps that gave no answer, each once', () => {
     const record = (modelSteps: unknown) => ({ sources: [], modelSteps });
     const cut = { step: 'judge', ended: 'cut' };
