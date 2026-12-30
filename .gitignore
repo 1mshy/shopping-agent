@@ -10,8 +10,9 @@ coverage/
 *.tsbuildinfo
 .vite/
 
-# Local data (SQLite files, backups)
+# Local data (SQLite files, backups and the key copied beside them: docs/restore.md)
 data/
+agentic-dasher-backups/
 *.db
 *.db-wal
 *.db-shm
