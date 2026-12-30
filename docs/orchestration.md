@@ -3023,6 +3023,16 @@ At most five agents at a time, reviewers included. The owner's message carried t
 - **PR 214 (P2-S32) reviewed: merge after four small changes.** The line "0 deals told nowhere that main tells" held on the builder's short histories and is **MISSED** on the reviewer's long ones: with two or three channels 8 deals of 4,586 are told only on main and 54 only on the head, with one channel 1 against 10. Accepted by me, open to the owner: the gain outweighs the loss and no small mend was found.
 - **PR 218 (P2-V6) reviewed: not yet.** Right listings with a colour or a size written another way lose `exact`, and 6 of 11 name watches that alert today fell silent in the reviewer's sweep. Three narrow changes ruled, one form left as a known loss.
 - PR 205's head with the ruled timetable is `c10dbf18`, since 20:58 on the unseen set.
+- **PR 214 (P2-S32) merged 21:09 as `e95c0a23`,** head `9a964231`: the four changes confirmed by the reviewer, CI green, my checks on its merge with main (214p all exit 0, 1,970 tests).
+- **PR 219 (P2-W4) reviewed: merge** once its new head `bb1ffee8` is confirmed (the notice lies over the chat's price boxes; the page is asked for anew after an update); my checks 219p all exit 0. **PR 220 (P2-V3-f2) reviewed: merge as it is,** 15 breaks of 749 searches each all end; my checks run. **PR 216 (P2-X2) reviewed: merge after four small changes;** 0 of 12,814 readings of 803 kept pages differ. PRs 205 and 217 in review; PRs 210, 215 and 218 with their builders' second rounds.
+- **PR 220 (P2-V3-f2) merged 21:13 as `015e79fc`,** head `df3adeef`: reviewed as it is, CI green, my checks on its merge with main (220p all exit 0). Owed: the words "partial (cut short, or a source missing)" in the description of `search_products`.
+
+- **PR 205 (P2-S31) not merged (21:15).** On 700 histories that the builder had never seen: false alerts after the shop named another product 649 > 0, met in all 19 kinds; reads of the own goods refused, met. **MISSED:** drops told where the shop makes the goods again at a new address under a new number, 65 > 23, and 2 of 20 returns there; one drop past the line in a second kind (54 > 52); all false alerts in four kinds, what is left came before any naming. The lines were fixed before the run, so no exception (`ruling-p2-s31-unseen.md`; open to the owner). It stays open as a draft; the builder writes the result into it and a one-page note on a way back. A later form needs histories nobody has seen.
+
+- **PR 217 (P2-C2-f3) reviewed: merge after text changes and one test;** the code stays. Owed alerts lost 2,977 > 414 over 600 histories; the price is more alerts to persons who had settled on the new version without the presses showing it (687 > 2,278, with 35 % such persons assumed). The line on unasked alerts stays written as MISSED by its judge and is accepted in substance, open to the owner.
+
+- My checks of PR 215 (P2-O2) at `7f422581`: 215p all exit 0, 5,705 tests; its reviewer is confirming the head.
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates

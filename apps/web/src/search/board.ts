@@ -210,8 +210,8 @@ export function summaryText(segments: readonly SummarySegment[]): string {
 }
 
 /**
- * The coverage strip: the record's entries counted (S§2.8 totals are derived, never stored), then
- * each model step that was due and gave no answer.
+ * The coverage strip: the record's entries counted (S§2.8 totals are derived, never stored), with a
+ * line when some are missing from it, then each model step that was due and gave no answer.
  */
 export function coverageItems(record: CoverageRecord): string[] {
   const stores = record.sources.filter((x) => x.kind === 'store');
@@ -224,6 +224,7 @@ export function coverageItems(record: CoverageRecord): string[] {
     s.coverageUnverified(stores.reduce((n, x) => n + x.foundUnverified, 0)),
     s.coverageTimedOut(late.length),
   ];
+  if (record.sourcesLeftOut !== undefined) items.push(s.coverageLeftOut(record.sourcesLeftOut));
   for (const x of late) {
     if (x.kind === 'web_search') items.push(s.coverageEngineLate(x.engine));
     if (x.kind === 'marketplace') items.push(s.coverageMarketplaceLate(x.adapterId));
