@@ -3045,6 +3045,10 @@ At most five agents at a time, reviewers included. The owner's message carried t
 
 - **PR 221 (P2-O2-f1) merged 21:29 as `be569900`,** head `565765e0`: CI green, my checks 221p all exit 0 (157 tests) and combo4 with PRs 210, 216 and 217 (7,445 tests). A start makes a backup only when none was made since the last daily slot.
 
+- **PR 216 (P2-X2) merged 21:36,** head `4479abca`: the four small changes confirmed by its reviewer, 0 of 12,814 readings of 803 kept pages differ from main, CI green, my checks 216q and 216r all exit 0 (my first run, 216p, had left the packages' folders out) and combo5 with PRs 210, 218 and 221 (7,435 tests). `MATCHER_VERSION` stays.
+
+- **PR 210 (P2-H7) back from its builder,** head `356cbcf9`, CI green, my checks 210p all exit 0 (3,975 tests). Ruled: a working endpoint is one that the job had last found working; that line is met. By the server's truth 13 namings are left in 900 sequences, written as a limit (`ruling-p2-h7.md`, last part; open to the owner). One of them, sequence 1310, is not explained; the reviewer traces it before a merge.
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
