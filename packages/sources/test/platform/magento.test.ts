@@ -319,27 +319,30 @@ describe('magentoReader.read: configurable products', () => {
   });
 
   it.each([
-    ['named by its SKU', { sku: 'V-1999' }],
-    ['named by its options', { options: { [`${'é'.repeat(90)}31`]: 'v1999' } }],
-  ])('compares the options of 2,000 variants once each, one %s', async (_, variant) => {
+    ['the place of each option', 2_000, 32, { sku: 'V-1999' }, 'read'],
+    ['the option an asked name stands for', 60_000, 0, { options: { Fit: 'v1' } }, 'no_read'],
+  ])('looks up %s once for all the variants', async (_, count, attributes, variant, kind) => {
     const body = JSON.parse(TEE);
     const item = body.data.products.items[0];
     const template = item.variants[0];
-    const code = (i: number) => `${'é'.repeat(90)}${i}`;
+    const code = (i: number) => `${'e\u0301'.repeat(45)}${i}`;
     item.configurable_options = Array.from({ length: 32 }, (_, i) => ({
       attribute_code: code(i),
       label: null,
     }));
-    item.variants = Array.from({ length: 2_000 }, (_, i) => ({
-      attributes: Array.from({ length: 32 }, (_, k) => ({ code: code(31 - k), label: `v${i}` })),
-      product: { ...template.product, id: 20_000 + i, sku: `V-${i}` },
+    item.variants = Array.from({ length: count }, (_, i) => ({
+      attributes: Array.from({ length: attributes }, (_, k) => ({
+        code: code(31 - k),
+        label: `v${i}`,
+      })),
+      product: attributes === 0 ? {} : { ...template.product, id: 20_000 + i, sku: `V-${i}` },
     }));
     const { context } = fakeContext({ [TEE_URL]: ok(JSON.stringify(body)) });
     const spent = process.threadCpuUsage();
     const outcome = await magentoReader.read(magento(`${SHOP}/gym-tee.html`, { variant }), context);
     const { user, system } = process.threadCpuUsage(spent);
     expect((user + system) / 1_000).toBeLessThan(1_000);
-    expect(['read', 'no_read']).toContain(outcome.kind);
+    expect(outcome.kind).toBe(kind);
   });
 });
 
