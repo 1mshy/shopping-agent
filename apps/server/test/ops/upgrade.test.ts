@@ -24,7 +24,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runBackup } from '../../src/ops/backup.ts';
-import { UpgradeCopyError, upgradeDatabase } from '../../src/ops/upgrade.ts';
+import { UpgradeCopyError, UpgradeFailedError, upgradeDatabase } from '../../src/ops/upgrade.ts';
 
 const latest = MIGRATIONS.at(-1)?.version ?? 0;
 const T0 = Date.parse('2026-11-25T10:00:00.000Z');
@@ -175,6 +175,110 @@ describe('a copy that cannot be made', () => {
     }
     expect(readdirSync(backups)).toEqual([old]);
     expect(migrationLevel(db)).toBe(17);
+  });
+});
+
+describe('what the copy failed on decides the advice', () => {
+  const failing = (code: string) => {
+    at(17);
+    const copyTo = () => {
+      throw Object.assign(new Error('refused'), { code });
+    };
+    try {
+      upgradeDatabase({ db, file, backupsDir: backups, now: () => T0, copyTo });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    throw new Error('the upgrade went on');
+  };
+
+  it('a damaged database is not told to make room', () => {
+    at(17);
+    setSetting('CA');
+    const root = db.orm.get<{ page: number }>(
+      sql`select rootpage as page from sqlite_schema where name = 'setting'`,
+    )?.page as number;
+    const size = db.orm.get<{ page_size: number }>(sql`pragma page_size`)?.page_size as number;
+    db.close();
+    const bytes = readFileSync(file);
+    bytes.fill(0, (root - 1) * size, root * size);
+    writeFileSync(file, bytes);
+    db = openDatabase(file);
+    let message = '';
+    try {
+      upgrade();
+    } catch (error) {
+      expect(error).toBeInstanceOf(UpgradeCopyError);
+      message = (error as Error).message;
+    }
+    expect(message).toContain('SQLITE_CORRUPT');
+    expect(message).toContain('is damaged');
+    expect(message).toContain('docs/restore.md');
+    expect(message).not.toMatch(/room|write to that folder/);
+    expect(readFileSync(file).equals(bytes)).toBe(true);
+    expect(readdirSync(backups)).toEqual([]);
+  });
+
+  it('a full disk is told to make room, and what it means where there is room', () => {
+    const message = failing('SQLITE_FULL');
+    expect(message).toContain('Make room');
+    expect(message).toMatch(/has room .* damaged/);
+    expect(message).not.toContain('write to that folder');
+  });
+
+  it('anything else keeps the advice on the folder', () => {
+    expect(failing('EACCES')).toContain('write to that folder');
+  });
+});
+
+describe('a migration that fails after its copy', () => {
+  const broken: Migration = {
+    version: latest + 1,
+    name: 'broken',
+    sql: 'DELETE FROM setting; SELECT * FROM nowhere;',
+  };
+  const fail = (migrations: readonly Migration[]) => {
+    try {
+      upgrade(T0, migrations);
+    } catch (error) {
+      return error as Error;
+    }
+    throw new Error('the upgrade went on');
+  };
+
+  it('says that nothing was changed, the level, the copy and the way back', () => {
+    at(17);
+    setSetting('CA');
+    const before = contents(db);
+    const error = fail([...MIGRATIONS, broken]);
+    expect(error).toBeInstanceOf(UpgradeFailedError);
+    expect(error.message).toContain('nowhere');
+    expect(error.message).toContain('Nothing was changed: it is still at level 17');
+    expect(error.message).toContain(
+      join(backups, 'agentic-dasher-level-17-before-upgrade-20261125T100000Z.db'),
+    );
+    expect(error.message).toContain('Go back to the version before an upgrade');
+    expect(contents(db)).toEqual(before);
+  });
+
+  it('does not say so where the database is not as it was', () => {
+    at(17);
+    // Its own COMMIT, which no released migration has: what ran before it stays.
+    const halfway = {
+      version: 18,
+      name: 'halfway',
+      sql: "INSERT INTO schema_migration VALUES (18, 'halfway', 'x', '2026-11-25T10:00:00.000Z'); COMMIT; SELECT * FROM nowhere;",
+    };
+    const { message } = fail([...MIGRATIONS.slice(0, 17), halfway]);
+    expect(migrationLevel(db)).toBe(18);
+    expect(message).not.toContain('Nothing was changed');
+    expect(message).toContain('may have been changed');
+    expect(message).toContain('level-17-before-upgrade-20261125T100000Z.db');
+  });
+
+  it('leaves the errors that come before any copy as they are', () => {
+    at(latest);
+    expect(fail(MIGRATIONS.slice(0, 17))).toMatchObject({ name: 'MigrationError', code: 'ahead' });
   });
 });
 

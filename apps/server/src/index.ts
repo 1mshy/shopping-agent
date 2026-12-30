@@ -8,13 +8,13 @@ import { createConversationRoutes } from './chat/conversation-routes.ts';
 import { createChatRoutes } from './chat/routes.ts';
 import { createChatRuns } from './chat/run.ts';
 import { createChatStore } from './chat/store.ts';
-import { loadConfig } from './config.ts';
+import { type Config, ConfigError, loadConfig } from './config.ts';
 import { createDirectoryDiscovery } from './directory/discover.ts';
 import { createLlmRoutes, createLlmService } from './llm/index.ts';
 import { createChannelService, createNotifyRoutes } from './notify/index.ts';
 import { BACKUPS_DIR } from './ops/backup.ts';
 import { ownerOnlyDir, prepareDatabaseFile } from './ops/files.ts';
-import { UpgradeCopyError, type UpgradeReport, upgradeDatabase } from './ops/upgrade.ts';
+import { UpgradeError, type UpgradeReport, upgradeDatabase } from './ops/upgrade.ts';
 import { createReviewRoutes } from './review/routes.ts';
 import { ReviewStore } from './review/store.ts';
 import { createSqliteRunStore } from './runs/index.ts';
@@ -26,7 +26,18 @@ import { createSite } from './site.ts';
 import { createWatchRoutes, createWatchService, watchLookupJob } from './watches/index.ts';
 
 const startedAt = Date.now();
-const config = loadConfig();
+/** Ends a start that a person can mend, with what to do and no stack. */
+function stopStart(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+let config: Config;
+try {
+  config = loadConfig();
+} catch (error) {
+  if (error instanceof ConfigError) stopStart(error.message);
+  throw error;
+}
 if (config.rejectedAllowedHosts.length > 0) {
   console.warn(
     `ALLOWED_HOSTS: ${config.rejectedAllowedHosts.length} entr${config.rejectedAllowedHosts.length === 1 ? 'y is' : 'ies are'} not a host name and ignored: ${config.rejectedAllowedHosts.map((e) => JSON.stringify(e.slice(0, 80))).join(', ')}`,
@@ -49,7 +60,7 @@ if (!prepareDatabaseFile(databaseFile)) {
 const db = openDatabase(databaseFile);
 // Migrations run at start-up (S§5.14). A database written by a newer build, or one whose recorded
 // migrations differ from this build's, stops the start with the runner's error; one that cannot be
-// copied first stops it with what to do about that.
+// copied first, or whose migrations fail after the copy, stops it with what to do about that.
 let migration: UpgradeReport;
 try {
   migration = upgradeDatabase({
@@ -58,9 +69,8 @@ try {
     backupsDir: join(config.dataDir, BACKUPS_DIR),
   });
 } catch (error) {
-  if (!(error instanceof UpgradeCopyError)) throw error;
-  console.error(error.message);
-  process.exit(1);
+  if (error instanceof UpgradeError) stopStart(error.message);
+  throw error;
 }
 ensureDefaultProfile(db);
 if (migration.copy !== null) {

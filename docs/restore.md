@@ -4,11 +4,11 @@ Agentic Dasher keeps everything in one SQLite file on the `data` volume (`/data/
 
 ## What the app backs up
 
-Once a day (03:15 UTC), the app writes a complete copy of the database with SQLite's `VACUUM INTO`, while it keeps running. The copies land in `/data/backups/` as `agentic-dasher-<UTC date>T<UTC time>Z.db`, and the seven newest are kept. A start makes one too when the newest is more than a day old, so restarts do not push older copies out. A copy is written under a `.partial` name and renamed when it is complete, so a file with the final name is always a whole database.
+Once a day (03:15 UTC), the app writes a complete copy of the database with SQLite's `VACUUM INTO`, while it keeps running. The copies land in `/data/backups/` as `agentic-dasher-<UTC date>T<UTC time>Z.db`, and the seven newest are kept. A start makes one too when the newest is 20 hours old or more, so restarts do not push older copies out. A copy is written under a `.partial` name and renamed when it is complete, so a file with the final name is always a whole database.
 
-Before an upgrade changes the database, the app writes one more copy, named after the schema level it holds: `agentic-dasher-level-17-before-upgrade-20261125T100000Z.db` is the database as the version with level 17 left it. The last two of these are kept, apart from the seven. If the upgrade fails and the container starts over and over, the copy is not made again. The app deletes only copies that it named itself; a file you put there under another name stays.
+Before an upgrade changes the database, the app writes one more copy, named after the schema level it holds: `agentic-dasher-level-17-before-upgrade-20261125T100000Z.db` is the database as the version with level 17 left it. The last two of these are kept, apart from the seven. If the upgrade fails after its copy, the log says `The database was not upgraded`, what failed, whether anything was changed, and the name of the copy. The container then starts over and over, and the copy is not made again. The app deletes only copies that it named itself; a file you put there under another name stays.
 
-If that copy cannot be written (the disk is full, or the folder does not allow it), the upgrade does not run and the app does not start. The log then begins `The database was not upgraded.` and says what to do. Nothing was changed: make room or put the rights in order and start again, or go back to the version you had.
+If that copy cannot be written, the upgrade does not run, nothing is changed and the app does not start. The log then begins `The database was not upgraded.` and says what to do: make room, put the rights of the folder in order, or restore a backup where the database file is damaged. With no room left at all, where `/data` itself cannot be written, or where the database file is too damaged to be opened, the app stops before it comes to the upgrade: the log then shows only the error of the database (`disk I/O error`, `attempt to write a readonly database`, `database disk image is malformed`). The same remedies hold.
 
 These copies protect you from a bad write or a failed upgrade. They sit on the same volume as the live database, so they do not protect you from losing the volume. Copy them somewhere else on your own schedule:
 
@@ -109,7 +109,7 @@ The folder `/data/before-restore` can stay: it only takes space. The next restor
 
 ### Go back to the version before an upgrade
 
-An older version refuses a database that a newer one has upgraded. To go back, stop the app, check out and build the version you had (`git checkout <commit>`, `docker compose build`), and restore the `-before-upgrade-` copy with the steps above. What was recorded since the upgrade is not in it. With the newer version still installed the same copy is only upgraded again.
+An older version refuses a database that a newer one has upgraded. To go back, stop the app, check out and build the version you had (`git checkout <commit>`, `docker compose build`), and restore the `-before-upgrade-` copy with the steps above. Where the log said that nothing was changed, there is nothing to restore: build the version you had and start it. What was recorded since the upgrade is not in it. With the newer version still installed the same copy is only upgraded again.
 
 ## When a table takes no more rows
 

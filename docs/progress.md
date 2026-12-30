@@ -137,7 +137,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - From the drill on the built image (P2-O1): the web search add-on ran and was never asked, since Compose dropped `SEARXNG_URL`; seven restarts pushed every older backup out; no copy was made before an upgrade's migrations.
 - **Compose** passes eleven settings where it passed two. A test holds what the server reads against the Compose file, so a new setting is passed or left out with a reason. Left out: `PORT`, `HOST`, `DATA_DIR`, `WEB_ROOT`, `APP_VERSION` (the image's own) and `SECRET_KEY` (a common name: another program's key would stop the start or make the stored secrets unreadable).
 - **No `name:` in the root `compose.yaml`:** the project and its volume are named after the folder, so any fixed name parts existing installs from their data. The README says so.
-- **Backups:** a start copies only when the newest is more than a day old. Pending migrations run only after a copy named after the level it holds, made inside their write lock; the last two are kept, apart from the seven. No copy, no migration. A start that would write the same copy again keeps the one there is.
+- **Backups:** a start copies only when the newest is 20 hours old or more (24 left a day out on a machine that is off at night). Pending migrations run only after a copy named after the level it holds, made inside their write lock; the last two are kept, apart from the seven. No copy, no migration. A start that would write the same copy again keeps the one there is. A failed copy says what to do by what it failed on, and a migration that fails after its copy names the copy and the way back. A `SEARXNG_URL` that cannot be used stops the start as before, now by its name and without its value.
 - Run on the built image, arm64, scripted shops, no outside host:
   - The README's two lines in `.env` and a scripted engine in the add-on's place: 2 rows. With the real add-on, which had no way out, the core asked all its three engines. Without the lines: no web search, as before.
   - Level 9 and level 17 to 21: the copies hold every row of the old databases (53 and 77), and the versions that wrote them start on them.
@@ -146,7 +146,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - Image and rest as before: 96.7 of 110 MB pulled, 304.4 of 320 unpacked, 125 to 131 of 150 at rest, 360 to 710 ms to healthy.
 - `cut-by-us.test.ts` had timed out at 5 s in CI twice. It read the whole delivery table for each of 40 deliveries in every virtual second; now once a second (1.5 s to 0.3 s alone). It waited on nothing, and the product is not slow there.
 - **Not held: a search's memory** (budget 400 MB by process, not checked in CI). See the unit's report; no product change here.
-- Not verified: amd64, a Linux host, a real proxy, a real search engine, a database larger than 0.5 MB on the image, and a migration that fails after its copy on the image (a test holds it).
+- Not verified: amd64, a Linux host, a real proxy, a real search engine, a database larger than 0.5 MB on the image, and the log texts changed after the review on the image (tests start the server itself for them). Left as they are: a killed copy can leave a small `.partial-journal` file, and copies named ahead of the clock hold their places until that date.
 
 ### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
 

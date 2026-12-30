@@ -4,8 +4,9 @@
 // with the final name is always a complete database: a crash or a full disk mid-backup leaves a
 // `.partial`, which the next run removes. Only files this app named are ever deleted.
 //
-// A start makes a copy only when the newest is a day old: restarts would otherwise push the older
-// copies out. The copies made before an upgrade have names and a number of their own (upgrade.ts).
+// A start makes a copy only when the newest is 20 hours old: restarts would otherwise push the older
+// copies out. Not 24: a machine that is off at the daily slot and started a little earlier than the
+// day before would go a day without one. The copies made before an upgrade have names and a number of their own (upgrade.ts).
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Database } from '@agentic-dasher/db';
@@ -16,7 +17,7 @@ import { ownerOnlyDir, ownerOnlyFile } from './files.ts';
 const BACKUP_NAME = /^agentic-dasher-\d{8}T\d{6}Z\.db$/;
 const PARTIAL_NAME = /^agentic-dasher-(?:level-\d+-before-upgrade-)?\d{8}T\d{6}Z\.db\.partial$/;
 /** A start makes no copy when the newest is younger than this. */
-const START_COPY_AFTER_MS = 24 * 60 * 60_000;
+const START_COPY_AFTER_MS = 20 * 60 * 60_000;
 
 /** Inside the data directory. */
 export const BACKUPS_DIR = 'backups';
@@ -61,8 +62,8 @@ export function removePartials(dir: string): void {
   }
 }
 
-/** The newest backup made in the day before `now`; a name ahead of the clock says nothing. */
-function madeToday(dir: string, now: number): string | undefined {
+/** The newest backup young enough that a start makes none; a name ahead of the clock says nothing. */
+function madeLately(dir: string, now: number): string | undefined {
   if (!existsSync(dir)) return undefined;
   const [after, upTo] = [backupName(now - START_COPY_AFTER_MS), backupName(now)];
   return readdirSync(dir)
@@ -113,7 +114,7 @@ export interface BackupJobOptions extends BackupOptions {
 
 /**
  * The backup as a scheduler job. It needs no network, so it has no DNS gate. The daily slot always
- * writes; a start only when there is no copy of the last day.
+ * writes; a start only when there is no copy of the last 20 hours.
  */
 export function backupJob(options: BackupJobOptions): JobDefinition {
   const { cron = '15 3 * * *', deadlineMs = 10 * 60_000, ...backup } = options;
@@ -124,7 +125,7 @@ export function backupJob(options: BackupJobOptions): JobDefinition {
     networkGate: false,
     handler: async ({ reason }) => {
       if (reason === 'boot') {
-        const newest = madeToday(backup.dir, backup.now());
+        const newest = madeLately(backup.dir, backup.now());
         if (newest !== undefined) return { written: false, newest };
       }
       const result = runBackup(backup);

@@ -741,8 +741,8 @@ As built (P2-7b and its fix round 1, the orchestrator's to overrule): `GET /api/
   | Browser add-on, Chrome stopped | ~20 MB |
   | Browser add-on, page open | 0.7-1.2 GB |
 
-- **Backup and restore:** online SQLite backup (`VACUUM INTO`) daily, the seven newest kept, plus documented restore. A start makes one only when the newest is more than a day old, so restarts push nothing out (P2-O2). Only files the app named are deleted. A host-side `sqlite3` must never open the live DB; the docs say so.
-- **Upgrades:** migrations run at start-up, after a copy of the database whose name says the level it holds (P2-O2). The copy is made inside the migrations' write lock, so it is the state they change; the last two are kept, apart from the daily ones, and a start that would write the same copy again keeps the one there is. Where the copy fails, no migration runs, the start ends and the log says what to do. The build version and migration level are in health. An update check is optional and off by default (§9).
+- **Backup and restore:** online SQLite backup (`VACUUM INTO`) daily, the seven newest kept, plus documented restore. A start makes one only when the newest is 20 hours old or more, so restarts push nothing out (P2-O2). Only files the app named are deleted. A host-side `sqlite3` must never open the live DB; the docs say so.
+- **Upgrades:** migrations run at start-up, after a copy of the database whose name says the level it holds (P2-O2). The copy is made inside the migrations' write lock, so it is the state they change; the last two are kept, apart from the daily ones, and a start that would write the same copy again keeps the one there is. Where the copy or a migration after it fails, nothing is changed, the start ends and the log says what to do. The build version and migration level are in health. An update check is optional and off by default (§9).
 - **Retention:** bounded evidence excerpts, run payloads for 14 days, and price observations, with the titles they stated, kept forever (they are small).
 
 ### 5.15 Security

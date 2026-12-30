@@ -24,6 +24,7 @@ import {
   type Migration,
   type MigrationReport,
   migrate,
+  migrationLevel,
   openDatabase,
 } from '@agentic-dasher/db';
 import { removePartials, stampOf } from './backup.ts';
@@ -47,17 +48,70 @@ export interface UpgradeReport extends MigrationReport {
   readonly copy: UpgradeCopy | null;
 }
 
-/** The copy could not be made, so no migration ran. The message is for the person who reads the log. */
-export class UpgradeCopyError extends Error {
+/** An upgrade that did not happen. The message is for the person who reads the log. */
+export abstract class UpgradeError extends Error {}
+
+const reasonOf = (cause: unknown): string => {
+  const { code, message } = cause as NodeJS.ErrnoException;
+  return `${code ?? 'error'}: ${message}`;
+};
+
+/** What to do about a copy that failed, by what it failed on. */
+function adviceOn(code: string): string {
+  if (code.startsWith('SQLITE_CORRUPT') || code === 'SQLITE_NOTADB') {
+    return (
+      'The database file itself is damaged. Keep it, and restore the newest backup from before the ' +
+      'damage (docs/restore.md, "Restore"). The version you ran before may still open the damaged one.'
+    );
+  }
+  if (code === 'SQLITE_FULL' || code === 'ENOSPC') {
+    return (
+      'Make room on the disk for one more copy of the database (move older copies elsewhere), then ' +
+      'start the app again. If the disk has room enough, the database file is probably damaged: ' +
+      'restore the newest backup from before that (docs/restore.md, "Restore"). Until then the ' +
+      'version you ran before can still be used.'
+    );
+  }
+  return (
+    'Make sure that the user this app runs as can write to that folder and that the disk has room for ' +
+    'one more copy of the database (to free room, move older copies elsewhere), then start the app ' +
+    'again. Until then the version you ran before still opens it.'
+  );
+}
+
+/** The copy could not be made, so no migration ran. */
+export class UpgradeCopyError extends UpgradeError {
   override name = 'UpgradeCopyError';
   constructor(level: number, dir: string, cause: unknown) {
-    const { code, message } = cause as NodeJS.ErrnoException;
     super(
       `The database was not upgraded. It is copied first, and the copy could not be written to ${dir} ` +
-        `(${code ?? 'error'}: ${message}). Nothing was changed: it is still at level ${level}. Make ` +
-        'sure that the disk has room for one more copy of the database and that the user this app runs ' +
-        'as can write to that folder (to free room, move older copies elsewhere), then start the app ' +
-        'again. Until then the version you ran before still opens it.',
+        `(${reasonOf(cause)}). Nothing was changed: it is still at level ${level}. ` +
+        adviceOn((cause as NodeJS.ErrnoException).code ?? ''),
+      { cause },
+    );
+  }
+}
+
+/** A migration failed after the copy was made. */
+export class UpgradeFailedError extends UpgradeError {
+  override name = 'UpgradeFailedError';
+  /** `unchanged`: the file was read again after the failure and is at the level it had. */
+  constructor(
+    plan: { readonly level: number; readonly pending: readonly number[] },
+    copy: string,
+    unchanged: boolean,
+    cause: unknown,
+  ) {
+    const goBack = 'docs/restore.md, "Go back to the version before an upgrade"';
+    super(
+      `The database was not upgraded: migrations ${plan.pending.join(', ')} failed ` +
+        `(${reasonOf(cause)}). ` +
+        (unchanged
+          ? `Nothing was changed: it is still at level ${plan.level}, and the version you ran before ` +
+            `still opens it (${goBack}). A copy from before the upgrade is in ${copy}. `
+          : `The database may have been changed. As it was before, at level ${plan.level}, it is in ` +
+            `${copy}: go back to the version you ran before and restore that copy (${goBack}). `) +
+        'Starting this version again helps only where the reason above can be mended, such as a full disk.',
       { cause },
     );
   }
@@ -77,17 +131,43 @@ export interface UpgradeOptions {
 
 /** Runs the pending migrations, after a copy of the database when there is one to upgrade. */
 export function upgradeDatabase(options: UpgradeOptions): UpgradeReport {
-  let copy: UpgradeCopy | null = null;
-  const report = migrate(options.db, options.migrations ?? MIGRATIONS, {
-    beforeApplying: ({ level }) => {
-      try {
-        copy = copyBeforeUpgrade(options, level);
-      } catch (error) {
-        throw new UpgradeCopyError(level, options.backupsDir, error);
-      }
-    },
-  });
-  return { ...report, copy };
+  const made: { copy: UpgradeCopy; pending: readonly number[] }[] = [];
+  try {
+    const report = migrate(options.db, options.migrations ?? MIGRATIONS, {
+      beforeApplying: ({ level, pending }) => {
+        try {
+          made.push({ copy: copyBeforeUpgrade(options, level), pending });
+        } catch (error) {
+          throw new UpgradeCopyError(level, options.backupsDir, error);
+        }
+      },
+    });
+    return { ...report, copy: made[0]?.copy ?? null };
+  } catch (error) {
+    // Without a copy no migration had started: the runner's own refusal, or the copy's.
+    if (made[0] === undefined) throw error;
+    const { copy, pending } = made[0];
+    throw new UpgradeFailedError(
+      { level: copy.level, pending },
+      join(options.backupsDir, copy.file),
+      levelOnDisk(options.file) === copy.level,
+      error,
+    );
+  }
+}
+
+/** Through a connection of its own, which sees only what was committed; null where it cannot be read. */
+function levelOnDisk(file: string): number | null {
+  try {
+    const db = openDatabase(file);
+    try {
+      return migrationLevel(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 function copyBeforeUpgrade(options: UpgradeOptions, level: number): UpgradeCopy {

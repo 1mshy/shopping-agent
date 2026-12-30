@@ -81,3 +81,26 @@ it('an empty setting is no setting', () => {
   expect(empty).toEqual(loadConfig({}));
   expect(empty.searxngUrl).toBeNull();
 });
+
+it.each([
+  'my-searx:8080',
+  'http://someone:hunter2@searxng:8080',
+  'http://searxng:8080/?key=hunter2',
+  'somewhere else',
+])('a SEARXNG_URL that cannot be used stops the start by its name alone (%s)', (value) => {
+  let message = '';
+  try {
+    loadConfig({ SEARXNG_URL: value });
+  } catch (error) {
+    message = (error as Error).message;
+  }
+  expect(message).toContain('SEARXNG_URL');
+  expect(message).not.toContain(value);
+  expect(message).not.toContain('hunter2');
+});
+
+it('takes the add-on and an instance of one’s own', () => {
+  for (const url of ['http://searxng:8080', 'https://search.example.org/searx']) {
+    expect(loadConfig({ SEARXNG_URL: ` ${url} ` }).searxngUrl).toBe(url);
+  }
+});

@@ -103,7 +103,8 @@ describe('runBackup', () => {
   });
 
   describe('at a start', () => {
-    const DAY = 24 * 3_600_000;
+    const HOUR = 3_600_000;
+    const DAY = 24 * HOUR;
     const T0 = Date.parse('2026-11-25T10:00:00.000Z');
     const run = (ms: number, reason: 'boot' | 'slot') =>
       backupJob({ db, dir: backups, now: () => ms }).handler({ reason } as JobContext);
@@ -130,12 +131,21 @@ describe('runBackup', () => {
       expect(readdirSync(backups).sort()).toEqual(before);
     });
 
-    it('a copy is made when there is none yet, and when the newest is a day old', async () => {
+    it('a copy is made when there is none yet, and when the newest is 20 hours old', async () => {
       await run(T0, 'boot');
-      await run(T0 + DAY - 1_000, 'boot');
+      await run(T0 + 20 * HOUR - 1_000, 'boot');
       expect(readdirSync(backups)).toEqual(['agentic-dasher-20261125T100000Z.db']);
-      await run(T0 + DAY, 'boot');
+      await run(T0 + 20 * HOUR, 'boot');
       expect(readdirSync(backups)).toHaveLength(2);
+    });
+
+    it('a machine off at night and started a little earlier each day has a copy of every day', async () => {
+      for (let n = 0; n < 7; n++) await run(T0 + n * (DAY - HOUR / 2), 'boot');
+      expect(
+        readdirSync(backups)
+          .map((name) => name.slice(15, 23))
+          .sort(),
+      ).toEqual([25, 26, 27, 28, 29, 30].map((d) => `202611${d}`).concat('20261201'));
     });
 
     it('the daily slot writes its copy however new the last one is', async () => {
