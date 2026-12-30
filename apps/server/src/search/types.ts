@@ -38,7 +38,10 @@ export const READS_PER_SEARCH_AT_ONCE = 6;
 export const DIRECTORY_STORES = 15;
 /** Results kept from one shop's own search, as the watch lookup keeps them. */
 export const STORE_SEARCH_LINKS = 2;
-/** S§5.6 step 2: the Catalog is asked for the user's country with limit 20. */
+/**
+ * S§5.6 step 2: the Catalog is asked for the user's country with limit 20. A larger one gives nothing
+ * more: without credentials Shopify returns 10 products whatever is asked (P2-V3, S§5.3).
+ */
 export const CATALOG_SEARCH_LIMIT = 20;
 
 /** The interpret step (model call 1): the planner's intent and its 3-5 query variants. */

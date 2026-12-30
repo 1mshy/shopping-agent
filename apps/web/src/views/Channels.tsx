@@ -10,6 +10,8 @@ export interface Channel {
   enabled: boolean;
   removedAt: string | null;
   hasSecret: boolean;
+  /** Only in the answer to a change that moved the channel and so cleared its stored credential. */
+  secretCleared?: true;
   config: {
     url?: string;
     secretHeader?: string;
@@ -18,6 +20,15 @@ export interface Channel {
     priority?: number;
   };
 }
+/** Scheme, host and port of an address, by which the server decides whether a credential stays. */
+function originOf(address: string | undefined): string | null {
+  try {
+    return address === undefined ? null : new URL(address).origin;
+  } catch {
+    return null;
+  }
+}
+
 interface Props {
   channel?: Channel;
   changed: (channel: Channel) => void;
@@ -28,7 +39,13 @@ export function ChannelForm({ channel, changed }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [clear, setClear] = useState(false);
+  const [address, setAddress] = useState<string | null>(null);
+  const [secretTyped, setSecretTyped] = useState(false);
   const config = channel?.config;
+  const from = originOf(config?.serverUrl ?? config?.url);
+  const to = address === null ? from : originOf(address);
+  const leaves =
+    channel?.hasSecret === true && !clear && !secretTyped && to !== null && to !== from;
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fields = new FormData(e.currentTarget);
@@ -57,6 +74,7 @@ export function ChannelForm({ channel, changed }: Props) {
       changed(res.channel);
       setOpen(false);
       setClear(false);
+      setSecretTyped(false);
     } catch (err) {
       setError(describeFailure(err));
     } finally {
@@ -65,19 +83,21 @@ export function ChannelForm({ channel, changed }: Props) {
   }
   if (!open)
     return (
-      <button
-        type="button"
-        onClick={() => {
-          setOpen(true);
-          setError(null);
-          setClear(false);
-        }}
-      >
-        {channel ? t.editChannel : t.addChannel}
-      </button>
+      <div className="actions">
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(true);
+            setError(null);
+            setClear(false);
+          }}
+        >
+          {channel ? t.editChannel : t.addChannel}
+        </button>
+      </div>
     );
   return (
-    <form className="card" onSubmit={save}>
+    <form className={channel ? 'channel-form' : 'card channel-form'} onSubmit={save}>
       <fieldset disabled={busy}>
         <legend>{channel ? t.editChannel : t.addChannel}</legend>
         {!channel && (
@@ -95,7 +115,13 @@ export function ChannelForm({ channel, changed }: Props) {
         </label>
         <label>
           {kind === 'ntfy' ? t.ntfyServer : t.webhookUrl}
-          <input name="url" type="url" required defaultValue={config?.serverUrl ?? config?.url} />
+          <input
+            name="url"
+            type="url"
+            required
+            defaultValue={config?.serverUrl ?? config?.url}
+            onChange={(e) => setAddress(e.target.value)}
+          />
         </label>
         {kind === 'ntfy' ? (
           <>
@@ -122,20 +148,34 @@ export function ChannelForm({ channel, changed }: Props) {
         )}
         <label>
           {kind === 'ntfy' ? t.ntfyToken : t.webhookSecret}
-          <input name="secret" type="password" autoComplete="new-password" disabled={clear} />
+          <input
+            name="secret"
+            type="password"
+            autoComplete="new-password"
+            disabled={clear}
+            onChange={(e) => setSecretTyped(e.target.value !== '')}
+          />
         </label>
+        <Message kind="warn" text={leaves ? t.channelSecretOtherServer(from ?? t.unknown) : null} />
         {channel?.hasSecret && (
           <>
             <small>{t.keepChannelSecret}</small>
-            <label>
-              <input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} />{' '}
+            <label className="inline">
+              <input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} />
               {t.clearChannelSecret}
             </label>
           </>
         )}
         <div className="actions">
           <button type="submit">{t.save}</button>
-          <button type="button" onClick={() => setOpen(false)}>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setAddress(null);
+              setSecretTyped(false);
+            }}
+          >
             {t.cancelChannel}
           </button>
         </div>
@@ -212,6 +252,7 @@ export function ChannelRow({ channel, changed }: { channel: Channel; changed: Pr
       {(channel.type === 'ntfy' || channel.type === 'webhook') && (
         <ChannelForm changed={changed} channel={channel} />
       )}
+      <Message kind="warn" text={channel.secretCleared ? t.channelSecretCleared : null} />
       <Message kind="muted" text={testing ? t.testWaiting : null} />
       <Message kind="ok" text={result} />
       <Message kind="error" text={error} />

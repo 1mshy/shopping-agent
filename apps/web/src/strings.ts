@@ -54,6 +54,15 @@ export const t = {
   languageLabel: 'Language (BCP 47, e.g. en, fr-CA, de)',
   localeSubmit: 'Save market',
   localeRefused: (field: string, message: string) => `${field}: ${message}`,
+  /** What was typed is no such code, in place of the server's one sentence for every setting. */
+  localeInvalid: {
+    country: (typed: string) =>
+      `“${typed}” is not a country code. Type its two letters, such as US, CA or DE (the United Kingdom is GB).`,
+    currency: (typed: string) =>
+      `“${typed}” is not a currency code. Press one above, or type its three letters, such as USD, CAD or EUR.`,
+    language: (typed: string) =>
+      `“${typed}” is not a language code. Type one such as en, fr-CA or de.`,
+  },
   localeChange: 'Change market',
 
   // Watches
@@ -491,7 +500,14 @@ export const t = {
   webhookSecret: 'Webhook secret',
   ntfyToken: 'Access token',
   clearChannelSecret: 'Remove stored credential',
-  keepChannelSecret: 'Leave blank to keep the stored credential.',
+  keepChannelSecret:
+    'Leave blank to keep the stored credential. It is kept only while the address stays on the same server.',
+  /** While the form is open; `from` is where the credential is sent today. */
+  channelSecretOtherServer: (from: string) =>
+    `The stored credential was given for ${from}. Saving this address removes it. If the new address needs a credential, type it here.`,
+  /** After the Save, until the channel is changed again. */
+  channelSecretCleared:
+    'The stored credential was removed, because the new address is not on the server it was given for. If the new address needs a credential, give it under “Edit channel”.',
   enableChannel: 'Enable',
   disableChannel: 'Disable',
   removeChannel: 'Remove',

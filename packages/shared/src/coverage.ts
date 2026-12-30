@@ -107,13 +107,69 @@ function failuresNeedAnOpenAttempt(
 }
 
 /**
- * One source of a search (S§5.6 step 2). A web-search source is one engine, so an unresponsive
+ * Why an offer the Catalog returned was not handed on to be read at its shop (P2-V3). The first six
+ * are the Catalog source's own (packages/sources `CATALOG_DROP_REASONS`), the last two the search's:
+ * `not_a_link`, no address a read can be made of; `per_host_cap`, past the two listings a shop.
+ */
+export const CATALOG_OFFER_DROP_REASONS = [
+  'other_currency',
+  'no_link',
+  'no_title',
+  'duplicate',
+  'over_cap',
+  'malformed',
+  'not_a_link',
+  'per_host_cap',
+] as const;
+export type CatalogOfferDropReason = (typeof CATALOG_OFFER_DROP_REASONS)[number];
+
+/**
+ * What the Catalog answered and what became of it (P2-V3), counts only: the products asked for, those
+ * in the answer (fewer when Shopify cuts the page, as it does to 10 for a request without
+ * credentials), how many it says it has in all (null when it does not say), the offers in them, those
+ * dropped by reason, and the listings handed on to be read. Every offer is dropped or handed on; a
+ * malformed product counts as one offer.
+ */
+const CatalogAnswer = z
+  .strictObject({
+    asked: z.int().positive(),
+    products: z.int().nonnegative(),
+    total: z.int().nonnegative().nullable(),
+    offers: z.int().nonnegative(),
+    dropped: z.strictObject(
+      Object.fromEntries(
+        CATALOG_OFFER_DROP_REASONS.map((r) => [r, z.int().nonnegative()]),
+      ) as Record<CatalogOfferDropReason, z.ZodInt>,
+    ),
+    handedOn: z.int().nonnegative(),
+  })
+  .refine(
+    (a) => a.offers === a.handedOn + Object.values(a.dropped).reduce((sum, n) => sum + n, 0),
+    'every offer is dropped or handed on',
+  );
+export type CatalogAnswer = z.infer<typeof CatalogAnswer>;
+
+function answerNeedsAttempt(
+  s: { attempted: boolean; answer?: unknown },
+  ctx: z.RefinementCtx,
+): void {
+  if (s.answer !== undefined && !s.attempted) {
+    ctx.addIssue({ code: 'custom', path: ['answer'], message: 'answer needs an attempt' });
+  }
+}
+
+/**
+ * One source of a search (S§5.6 step 2). `answer` is absent when the Catalog gave none, and in a
+ * record from before P2-V3. A web-search source is one engine, so an unresponsive
  * engine shows as its own entry (attempted, not completed, timed out). A store is keyed by host;
  * `storeId` is null for a host not yet in the directory (a store is added only after a read), and
  * `readFailures` holds each reason a read there failed for, absent when none did.
  */
 export const CoverageSource = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('catalog'), ...accounting }).superRefine(consistent),
+  z
+    .strictObject({ kind: z.literal('catalog'), ...accounting, answer: CatalogAnswer.optional() })
+    .superRefine(consistent)
+    .superRefine(answerNeedsAttempt),
   z
     .strictObject({
       kind: z.literal('web_search'),
