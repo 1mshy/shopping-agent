@@ -131,6 +131,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - It bites: a new case changed in its wording alone, removed or skipped fails the drill by name, tried in each of the two areas (6 of 6). So does the product where `used` counts in the reference price (both new cases fail), and where the condition is not looked at (10 of the 17 fail). The untouched tree passes.
 - What the count does not hold is as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
 
+### 2026-12-29 · P2-V6: the chosen option speaks before the title
+
+- **The fault, on `main`:** asked for "Bambu Lab P1S Combo", a page titled "P1S 3D Printer and P1S Combo" with the option "P1S" chosen was `exact`: the title rules look for the asked words anywhere in the title and mostly do not read the option. By brute force with known truth (287,010 made-up pairs of an asked name, a title and an option; 95,697 of them another version): **56,130 wrong `exact`, in every form tried** (Combo, Pro/Max, number, code, storage, memory, charge, weight, volume, power, screen, letter size, colour, material, edition, heatsink, pack, bare tool, connector, layout). The pairs are made from patterns, so this is no rate on real pages.
+- **The rule** (S§5.4 "The chosen option speaks before the title", `packages/core/src/matching/option.ts`): a last check that only takes an `exact` away. Refused where the option clearly names another version, `unknown` where it is not clear. After it: 0 wrong `exact` in those forms, and the 68,977 right ones all kept.
+- **On real rows:** 0 of 867 dev rows of the gold set change, 0 of the 184 older corpus cases, 0 of the 123 priced listings of the 18 replayed searches. So the rule costs nothing there, and nothing real there shows its gain either.
+- **On pairs written after the rule** (three sets, 139 pairs): main had 49 wrong `exact`, the rule left 14 at its first run on each set, and 4 after the mends those runs led to. The 4 are the forms the spec names as not read. One of 49 right ones was lost at the first runs and is mended.
+- **Watches:** a listing the lookup found could be followed, and could alert, with the other version's price; it no longer can. A pasted link and a listing a person chose to track alert as before. Not reached: the replacement of a gone page whose own title names both versions.
+- **Version:** `matcher-t12.5.o1`. The check has a part of its own (`version.ts`), so PR 207's `matcher-t12.6` and this merge in either order.
+- New corpus area `match-chosen-option`, 26 cases, 13 of which `main` fails. **The corpus baseline has to be taken again after the merge.**
+
 ### 2026-12-29 · A drop is told only of goods that were dearer in the condition they have now (P2-C4-f1)
 
 - **The fault,** found by the review of PR 195: a page that said used at 300 four times and then new at 200 sent a drop, of goods that never cost more. The same with refurbished, open box or any two conditions.

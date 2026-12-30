@@ -31,7 +31,7 @@ interface Colours {
   readonly shades: ReadonlySet<string>;
 }
 
-function coloursOf(tokens: readonly Token[]): Colours {
+export function coloursOf(tokens: readonly Token[]): Colours {
   const base = new Set<string>();
   const shades = new Set<string>();
   for (const t of tokens) {
@@ -59,9 +59,9 @@ function coloursConflict(want: Colours, have: Colours): boolean {
   return false;
 }
 
-const TOOL_ONLY_RE =
+export const TOOL_ONLY_RE =
   /\b(?:tool only|bare(?: tool)?|ohne akkus?|no batter(?:y|ies)|without batter(?:y|ies)|exkl\.? akkus?|excl\.? batter(?:y|ies))\b/;
-const WITH_BATTERY_RE =
+export const WITH_BATTERY_RE =
   /\b(?:\d+(?:\.\d+)? ?ah|batter(?:y|ies)|akkus?|ladegerät|charger|kit|set)\b/;
 // Stores label the same option differently. Storage and RAM both use GB, so they must
 // remain distinct even when the title lists the whole product range.
@@ -83,7 +83,7 @@ function optionKey(name: string): string {
 
 // Both RAM and storage are sold in GB. A local label locates its own quantity in
 // titles such as "8GB RAM / 128GB SSD", including stores that put the label first.
-function titleMeasures(attribute: string, tokens: readonly Token[]): readonly Token[] {
+export function titleMeasures(attribute: string, tokens: readonly Token[]): readonly Token[] {
   const memory = attribute === 'ram' || attribute === 'memory';
   if (!memory && attribute !== 'capacity') return tokens;
   const labels = memory ? ['ssd', 'hdd', 'storage'] : ['ram', 'ddr', 'ddr4', 'ddr5'];
@@ -95,7 +95,7 @@ function titleMeasures(attribute: string, tokens: readonly Token[]): readonly To
   });
 }
 
-const KEYBOARD_LAYOUTS = new Set(['qwerty', 'azerty', 'qwertz', 'dvorak', 'colemak']);
+export const KEYBOARD_LAYOUTS = new Set(['qwerty', 'azerty', 'qwertz', 'dvorak', 'colemak']);
 function layoutsConflict(want: readonly Token[], have: readonly Token[]): boolean {
   const wanted = want.filter((t) => KEYBOARD_LAYOUTS.has(t.key));
   const stated = have.filter((t) => KEYBOARD_LAYOUTS.has(t.key));
@@ -108,7 +108,7 @@ function layoutsConflict(want: readonly Token[], have: readonly Token[]): boolea
 
 const CONNECTORS = ['usbc', 'lightning', 'microusb'] as const;
 
-function connectorOf(text: string): string | null {
+export function connectorOf(text: string): string | null {
   const compact = text.replace(/[\s-]+/g, '');
   return CONNECTORS.find((c) => compact.includes(c)) ?? null;
 }
