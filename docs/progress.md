@@ -48,6 +48,19 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Found, not mended: the rows of a carried search and of a carried watch list still say the other product's stock as of then; `get_listing`'s own answer has the same mix under `last_search`; and **with the clock set back after the word and before the next check, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product**, which touches watches and alerts.
 - Not verified: anything with a real model.
 
+### 2026-12-29 · The work a page can cause is bounded (P2-X2)
+
+- Every reader of text from outside now does work in proportion to that text, or stops at a stated bound: the sitemap and OpenSearch readers, JSON-LD, microdata, OpenGraph, a page's own currency switches, the home page's signs, WooCommerce variations, robots.txt, the wall classifier's path rule, host names, the matcher, and the readers of a model's reply.
+- **A page past a bound is refused whole, never read in part.** The read is a failed one (`no_price`, "the page was not read"), and no method below takes a price from the same page. The old caps that cut a list of offers, variants, types or tags without a word are gone; what stays capped decides no price and no variant (20 additional properties for display).
+- A person sees a failed check: the last price stays, no alert is sent, and the listing says “the page was read but showed no price for this product”. **Those words are not exact here**, for the page was not read; the exact reason stands in the log record only. No cause of its own was added.
+- The bounds count steps, nodes and values, not milliseconds, so a page gives the same answer on a slow machine. One read may spend 10,000,000 steps; the largest of 513 kept pages spends 13,628. Every other new bound is at least ten times what the largest kept page uses too.
+- **Nothing read has changed: 0 of 4,452 results over the 513 kept pages** (offers, prices, options, identity, home evidence, robots verdicts, walls) differ from main's, byte for byte. On random texts the small readers give what they gave: 200,000 robots.txt files, 40,000 texts for each of eight readers, 10,000 small pages, 4,000 replies, 0 differences.
+- One difference by intent: a microdata name written twice in one `itemprop` gives its value once, as HTML defines it.
+- robots.txt: only the groups that can apply to us are parsed. A URL whose match would pass the bound has no verdict; `respect` refuses it, `report` says unknown and the request goes ahead.
+- The matcher answers `unknown` (`too_long`) where one side holds more than 5,000 characters or a title more than 40 relation words; the longest real listing holds 450 and 2. Its version is not raised: a verdict on any text under the limits is as before, and the cached ones stay true.
+- Tests changed: two pages that a depth or value limit stops now fail the read where they counted as "no markup here", and the fingerprint's test of an over-large home page uses a larger page, because its bound is now one on the parsed tree.
+- Not built here: reading a page in a worker thread.
+
 ### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
 
 - The question was whether to ask the Shopify Catalog for 50 products and not 20. **Asking for more brings nothing: without credentials Shopify now cuts every answer to 10 products and says so** (`pagination_limit_clamped`), in 157 of 157 answers, at 20 and at 50. Each says it has 20 and offers a second page, which the search does not ask for. On 2026-11-23 a limit of 20 brought 20.
