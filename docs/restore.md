@@ -4,12 +4,12 @@ Agentic Dasher keeps everything in one SQLite file on the `data` volume (`/data/
 
 ## What the app backs up
 
-Once a day the app writes a complete copy of the database with SQLite's `VACUUM INTO`, while it keeps running. The copies land in `/data/backups/` as `agentic-dasher-<UTC date>T<UTC time>Z.db`, and the seven newest are kept. A copy is written under a `.partial` name and renamed when it is complete, so a file with the final name is always a whole database.
+Once a day (03:15 UTC), and each time it starts, the app writes a complete copy of the database with SQLite's `VACUUM INTO`, while it keeps running. The copies land in `/data/backups/` as `agentic-dasher-<UTC date>T<UTC time>Z.db`, and the seven newest are kept. Starts count: seven restarts in a row leave only the copies made at those starts, so copy an older one out first if you may need it. A copy is written under a `.partial` name and renamed when it is complete, so a file with the final name is always a whole database.
 
 These copies protect you from a bad write or a failed upgrade. They sit on the same volume as the live database, so they do not protect you from losing the volume. Copy them somewhere else on your own schedule:
 
 ```sh
-docker compose cp core:/data/backups ./agentic-dasher-backups
+docker compose cp core:/data/backups/. ./agentic-dasher-backups
 docker compose cp core:/data/secret.key ./agentic-dasher-backups/secret.key
 ```
 
@@ -38,7 +38,24 @@ Do not run `sqlite3`, a database browser or a copy command against `agentic-dash
    '
    ```
 
-   To restore from a copy on the host, copy it into the volume first with `docker compose cp <file> core:/data/backups/`. If you are restoring onto a new volume, put `secret.key` back into `/data` as well.
+   To restore from a copy on the host, write it into the volume first, then run the command above with its name. Do not use `docker compose cp` for this: it needs a container, which `down` removed, and the file keeps your host user's id, so the app may not be able to read it.
+
+   ```sh
+   docker compose run --rm -T --no-deps --entrypoint sh core -c '
+     umask 077 && cat > /data/backups/agentic-dasher-20261125T031500Z.db
+   ' < ./agentic-dasher-backups/agentic-dasher-20261125T031500Z.db
+   ```
+
+   On a new volume, before the app's first start, there is no old database to move and no backups folder. Skip the commands above and write the database and its key straight into place:
+
+   ```sh
+   docker compose run --rm -T --no-deps --entrypoint sh core -c '
+     umask 077 && cat > /data/agentic-dasher.db
+   ' < ./agentic-dasher-backups/agentic-dasher-20261125T031500Z.db
+   docker compose run --rm -T --no-deps --entrypoint sh core -c '
+     umask 077 && cat > /data/secret.key
+   ' < ./agentic-dasher-backups/secret.key
+   ```
 
 3. Start the app.
 
