@@ -3043,6 +3043,8 @@ At most five agents at a time, reviewers included. The owner's message carried t
 
 - **PR 221 (P2-O2-f1, one backup copy a day) reviewed: merge;** 7,200 random starts in three time zones, never a start without a copy since the last slot. Waits for CI. **PRs 210, 216 and 218** have their second rounds pushed (`356cbcf9`, `4479abca`, `7d06ce46`) and are with their reviewers. PRs 210, 216, 217 and 221 were also tested merged together (combo4).
 
+- **PR 221 (P2-O2-f1) merged 21:29 as `be569900`,** head `565765e0`: CI green, my checks 221p all exit 0 (157 tests) and combo4 with PRs 210, 216 and 217 (7,445 tests). A start makes a backup only when none was made since the last daily slot.
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
