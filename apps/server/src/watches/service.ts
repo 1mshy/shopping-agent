@@ -1592,7 +1592,7 @@ export function createWatchService(deps: WatchServiceDeps) {
      * A person's action on one listing of a watch (S§5.12): `exclude` stops following it, `track`
      * follows it again (a person's word confirms it), `wrong_match` excludes it, writes a person's
      * verdict to the cache (it overrides rules and models, S§4.1) and appends a `wrong_match` event.
-     * After either of the last two, an alert of the listing that still waits is not sent (P2-S32).
+     * After `exclude` and `wrong_match` an alert of the listing that still waits is not sent (P2-S32).
      */
     setListingRole(
       profileId: number,

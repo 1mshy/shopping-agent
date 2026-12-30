@@ -230,6 +230,26 @@ describe('of alerts at one price that replaced each other', () => {
     expect(told).toEqual(['hook price_drop b 9000']);
   });
 
+  it('a restock at that price recorded since does not stand for it', async () => {
+    await inTurn(b);
+    well = () => false;
+    await read(a, 9_000);
+    await pass();
+    await read(b, { price: 10_000, availability: 'out' });
+    await read(b, 9_000);
+    const alerts = eventsOf(tmp.db).map((e) => [e.kind, e.listingId]);
+    expect(alerts).toEqual([
+      ['price_drop', b],
+      ['price_drop', a],
+      ['restock', b],
+    ]);
+    press(a, 'wrong_match');
+    well = () => true;
+    await pass();
+    await pass();
+    expect([...told].sort()).toEqual(['hook price_drop b 9000', 'hook restock b 9000']);
+  });
+
   it('none is sent twice where a later one still waits', async () => {
     await inTurn(b, a, b);
     press(a, 'wrong_match');
