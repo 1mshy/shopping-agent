@@ -17,9 +17,10 @@ export type DeliveryRow = typeof schema.delivery.$inferSelect;
 export const PARKED_AT = '9999-12-31T23:59:59.999Z';
 
 /**
- * The next_attempt_at of a pending delivery that a later price alert of its watch at the same price
- * has replaced on its channel (`replaceWaiting`): never due either. Unlike a parked one it still
- * counts as waiting (gating.ts): its price is on its way there with the later alert.
+ * The next_attempt_at of a pending delivery that a later price alert of its watch at the same price,
+ * or a later health notice, has replaced on its channel (record.ts): never due either. Unlike a
+ * parked one it still counts as waiting (gating.ts, which reads price alerts alone): its price is on
+ * its way there with the later alert.
  */
 export const REPLACED_AT = '9999-12-31T23:59:59.998Z';
 

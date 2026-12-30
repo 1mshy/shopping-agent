@@ -36,6 +36,14 @@ const PHASES: readonly Phase[] = ['before', 'outage', 'recovered'];
 const slotOf = (r: ArmRecord, n: ArmRecord['notices'][number]) =>
   of(r.health, n.phase).filter((h) => h.startedAt <= n.at).length;
 
+/** How many notices these are: one may name several endpoints. */
+const eventsOf = (notices: ArmRecord['notices']) => new Set(notices.map((n) => n.event)).size;
+/** That the endpoints share one notice, as an item of the check that looks at each of them. */
+const oneNotice = (notices: ArmRecord['notices']) => {
+  const n = eventsOf(notices);
+  return { where: 'the outage', broke: n === 1 ? null : `${n} notices` };
+};
+
 /** The checks of one outage arm, against the control arm of the same run. */
 export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
   const down = of(arm.searches, 'outage');
@@ -183,28 +191,30 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
       }),
     ),
     check(
-      'one_down_notice_per_endpoint',
-      'endpoints that went down',
-      arm.endpoints.map((id) => {
-        // One from before the outage counts too: nothing was down then.
-        const mine = arm.notices.filter((n) => n.endpoint === id && n.phase !== 'recovered');
-        const words = mine.map((n) => n.word);
-        const slot = mine[0] === undefined ? 0 : slotOf(arm, mine[0]);
-        return {
-          where: `endpoint ${id}`,
-          broke: firstOf(
-            words.join() !== 'down' && `its notices were: ${words.join(', ') || 'none'}`,
-            slot !== arm.plan.noticeAtSlot &&
-              `it came at slot ${slot}, and slot ${arm.plan.noticeAtSlot} can see the outage`,
-          ),
-        };
-      }),
-      `${of(arm.notices, 'outage').length} notices for the one outage: one for each endpoint`,
+      'one_down_notice_for_the_outage',
+      'the outage, and the endpoints that went down',
+      [
+        oneNotice(arm.notices.filter((n) => n.phase !== 'recovered')),
+        ...arm.endpoints.map((id) => {
+          // One from before the outage counts too: nothing was down then.
+          const mine = arm.notices.filter((n) => n.endpoint === id && n.phase !== 'recovered');
+          const words = mine.map((n) => n.word);
+          const slot = mine[0] === undefined ? 0 : slotOf(arm, mine[0]);
+          return {
+            where: `endpoint ${id}`,
+            broke: firstOf(
+              words.join() !== 'down' && `its notices were: ${words.join(', ') || 'none'}`,
+              slot !== arm.plan.noticeAtSlot &&
+                `it came at slot ${slot}, and slot ${arm.plan.noticeAtSlot} can see the outage`,
+            ),
+          };
+        }),
+      ],
+      `${eventsOf(of(arm.notices, 'outage'))} notices during the outage, for ${arm.endpoints.length} endpoints`,
     ),
-    check(
-      'one_back_notice_per_endpoint',
-      'endpoints that came back',
-      arm.endpoints.map((id) => {
+    check('one_back_notice_for_the_outage', 'the outage, and the endpoints that came back', [
+      oneNotice(of(arm.notices, 'recovered')),
+      ...arm.endpoints.map((id) => {
         const mine = of(arm.notices, 'recovered').filter((n) => n.endpoint === id);
         const words = mine.map((n) => n.word);
         const slot = mine[0] === undefined ? 0 : slotOf(arm, mine[0]);
@@ -216,10 +226,10 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
           ),
         };
       }),
-    ),
+    ]),
     check(
       'every_back_notice_follows_a_probe',
-      '"is back" notices',
+      'endpoints that a notice says are back',
       arm.notices
         .filter((n) => n.word === 'up')
         .map((n) => {
@@ -244,12 +254,12 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
           d.state !== 'accepted' && `is ${d.state}`,
         ),
       })),
-      ...(arm.deliveries.length === arm.notices.length + arm.alerts.length
+      ...(arm.deliveries.length === eventsOf(arm.notices) + arm.alerts.length
         ? []
         : [
             {
               where: 'all',
-              broke: `${arm.deliveries.length} deliveries for ${arm.notices.length + arm.alerts.length} events`,
+              broke: `${arm.deliveries.length} deliveries for ${eventsOf(arm.notices) + arm.alerts.length} events`,
             },
           ]),
     ]),
@@ -405,7 +415,7 @@ export function outageText(records: readonly ArmRecord[], r: OutageReport): stri
           'outage',
         )
           .map((s) => `${s.wallMs} ms`)
-          .join(', ')}); ${of(a.notices, 'outage').length} notices in the outage`,
+          .join(', ')}); ${eventsOf(of(a.notices, 'outage'))} notices in the outage`,
     ),
     'Checks, the arms',
     ...checkLines([r.ran]),

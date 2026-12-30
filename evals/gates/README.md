@@ -72,11 +72,11 @@ health slots pass, and it comes back for two more.
 What it shows: a search during the outage ends ranked, with prices, inside its deadline; both its
 model steps are recorded as lost; the row only a model could decide reads "Unconfirmed: the rules
 could not tell...", held to a sentence written in the drill; the watch path's reads, alerts and
-deliveries equal the control arm's, and none is more than a minute later (a tick of the sweep); each
-endpoint has one "is down" notice, at the first slot that can see the outage, and one "is back" at
-the first slot after it. That first slot is the second where the health job finds the outage by
-itself (one run that cannot reach an endpoint is not evidence yet), and the first where searches
-opened the breakers before it.
+deliveries equal the control arm's, and none is more than a minute later (a tick of the sweep); the
+outage has one notice that names both endpoints as down, at the first slot that can see it, and one
+that names both as back, at the first slot after it. The first slot that can see it is the second
+where the health job finds the outage by itself (one run that cannot reach an endpoint is not
+evidence yet), and the first where searches opened the breakers before it.
 
 The server's jobs ask the model for its free record, and for one small call an endpoint and slot once
 that endpoint is notified as down (the health probe, S§5.7). Here that call is what says "is back",
@@ -113,8 +113,9 @@ What it does not show:
   or a probe that timed out would not be seen here (`apps/server/test/llm` has such cases).
 - **A failure counted late.** From slot 6 on the breakers are read only after the health run, so a
   failed probe counted there is not seen, and "open" is as that run left it.
-- **One notice per outage.** "Fires once" is read per endpoint: with a planner and a judge on one
-  server, one outage gives two notices. The record holds both numbers.
+- **An outage of a part.** Both endpoints go down and come back at the same slot. One that fails later
+  than the other, or stays down longer, is told after an hour (S§5.7); the drill has no such arm
+  (`apps/server/test/llm/health-outage.test.ts` has the cases).
 - **Whose probe was heard.** Both endpoints have one server, key and model, so the server's side gives
   how many calls came at a slot, and the run rows give whose they were.
 - **Who asked a closed port.** It hears nothing. A probe sent to one would still be in the run rows,

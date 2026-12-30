@@ -1712,6 +1712,128 @@ describe('MIGRATIONS', () => {
   });
 });
 
+describe('migration llm_endpoint_health', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_llm_endpoint_health'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const all = MIGRATIONS.slice(0, at + 1);
+  const A = '2026-12-01T00:00:00.000Z';
+  const B = '2026-12-02T00:00:00.000Z';
+  const said = (n: number) => `2026-12-10T00:00:0${n}.000Z`;
+  /** Endpoints: id, role, when it was made, when it was switched off. */
+  const ENDPOINTS: [id: number, role: string, made: string, off: string | null][] = [
+    [101, 'planner', A, null],
+    [102, 'judge', A, null],
+    [103, 'chat', B, null],
+    [104, 'browse', A, null],
+    [1011, 'judge', A, B],
+  ];
+  /** The old notices in the order they were given, by the endpoint each names. */
+  const NOTICES = [
+    `101:${A}:1:down`,
+    `102:${A}:1:down`,
+    // Of an endpoint deleted while it was down, whose id 103 has now.
+    `103:${A}:1:down`,
+    `101:${A}:2:up`,
+    `102:${A}:2:up`,
+    // Switched off while down; its id begins as 101's does.
+    `1011:${A}:1:down`,
+    `101:${A}:3:down`,
+  ];
+  const levelOf = (level: number) => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, level));
+    db.exec('DELETE FROM llm_endpoint');
+    for (const [id, role, made, off] of ENDPOINTS)
+      db.exec(`INSERT INTO llm_endpoint (id, base_url, model_id, role, wire, name, created_at,
+        updated_at, disabled_at, consecutive_failures) VALUES (${id}, 'http://127.0.0.1:8080/v1',
+        'm', '${role}', 'chat_completions', 'E${id}', '${made}', '${made}',
+        ${off === null ? 'NULL' : `'${off}'`}, 0)`);
+    for (const [i, key] of NOTICES.entries())
+      db.exec(`INSERT INTO notification_event (id, profile_id, key, kind, created_at, text)
+        VALUES (${600 + i}, 1, 'llm-endpoint:${key}', 'system', '${said(i)}', 'x')`);
+    return db;
+  };
+  const objects = (db: Database) =>
+    db.orm.all<{ type: string; name: string; sql: string | null }>(
+      sql`select type, name, sql from sqlite_master order by type, name`,
+    );
+  const open = (since: string) => ({ down: true, reason: null, since, told: true });
+
+  // The two levels before it.
+  it.each([1, 2])('from %i below: the outages open under the old keys go on, no other', (below) => {
+    expect(at).toBeGreaterThan(1);
+    const from = version - below;
+    const db = levelOf(from);
+    const fresh = openDatabase(':memory:');
+    try {
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      migrate(db, MIGRATIONS.slice(0, at));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+      const was = objects(db);
+      db.close();
+
+      const up = levelOf(from);
+      try {
+        const applied = Array.from({ length: below }, (_, i) => from + 1 + i);
+        expect(migrate(up, all)).toEqual({ level: version, applied });
+        const now = (t: string) =>
+          up.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+        for (const t of tables) if (t !== 'llm_endpoint') expect(now(t), t).toEqual(before.get(t));
+        const rows = now('llm_endpoint');
+        expect(rows.map(({ worked_at: _, health_json: __, ...row }) => row)).toEqual(
+          before.get('llm_endpoint'),
+        );
+        expect(rows.map((r) => r.worked_at)).toEqual(ENDPOINTS.map(() => null));
+        const health = rows.map((r) => [r.id, JSON.parse(String(r.health_json))]);
+        expect(Object.fromEntries(health)).toEqual({
+          101: open(said(6)),
+          102: null,
+          103: null,
+          104: null,
+          1011: open(said(5)),
+        });
+        const after = objects(up);
+        expect(after.map((o) => o.name)).toEqual(was.map((o) => o.name));
+        expect(after.filter((o, i) => o.sql !== was[i]?.sql).map((o) => o.name)).toEqual([
+          'llm_endpoint',
+        ]);
+        expect(up.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+        // A second run is a no-op; a fresh database ends the same; the older build refuses it.
+        expect(migrate(up, all)).toEqual({ level: version, applied: [] });
+        migrate(fresh, all);
+        expect(schemaText(fresh)).toBe(schemaText(up));
+        expectRefused(() => migrate(up, MIGRATIONS.slice(0, at)), 'ahead');
+      } finally {
+        up.close();
+      }
+    } finally {
+      fresh.close();
+    }
+  });
+
+  it('takes a time and an object, or nothing', () => {
+    const db = levelOf(at);
+    try {
+      migrate(db, all);
+      const set = (values: string) =>
+        refusal(() => db.exec(`UPDATE llm_endpoint SET ${values} WHERE id = 104`));
+      db.exec(`UPDATE llm_endpoint SET worked_at = '${A}', health_json = '{}' WHERE id = 104`);
+      db.exec('UPDATE llm_endpoint SET worked_at = NULL, health_json = NULL WHERE id = 104');
+      const refused = /CHECK constraint failed/;
+      for (const bad of ["worked_at = 'soon'", "health_json = 'x'", "health_json = '[]'"])
+        expect(set(bad), bad).toMatch(refused);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('migration delivery_unanswered', () => {
   // Found by name, so the test still holds when the file is renumbered as it merges.
   const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_delivery_unanswered'));

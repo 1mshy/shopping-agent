@@ -173,6 +173,33 @@ export function recordEventInTransaction(db: Database, options: RecordEventOptio
 }
 
 /**
+ * The health notice `eventId` of the model endpoints has just been recorded: earlier ones that still
+ * wait on a push channel are not sent any more, those of before migration 0022 too. Each says all that
+ * is so (S§5.7), and without this an "is down" could arrive after the "is back" (P2-H7). The caller
+ * holds the transaction that recorded it.
+ */
+export function replaceWaitingHealth(db: Database, eventId: number): void {
+  const { delivery, channel } = schema;
+  const push = db.orm.select({ id: channel.id }).from(channel).where(ne(channel.type, 'in_app'));
+  db.orm
+    .update(delivery)
+    .set({ nextAttemptAt: REPLACED_AT })
+    .where(
+      and(
+        eq(delivery.state, 'pending'),
+        lt(delivery.nextAttemptAt, REPLACED_AT),
+        inArray(delivery.channelId, push),
+        sql`${delivery.eventId} in (
+          select old.id from notification_event e
+          join notification_event old on old.profile_id = e.profile_id and old.id < e.id
+            and old.kind = 'system' and (old.key like 'llm-outage:%' or old.key like 'llm-endpoint:%')
+          where e.id = ${eventId})`,
+      ),
+    )
+    .run();
+}
+
+/**
  * The price alert `eventId` has just been recorded: on each push channel it goes to, an earlier alert
  * of the watch at the same price that still waits there is not sent any more. Without this a channel
  * that was refused for days would get every one of them at once when it is back (P2-S21b). The caller
