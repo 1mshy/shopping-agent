@@ -121,6 +121,29 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - It bites: a new case changed in its wording alone, removed or skipped fails the drill by name, tried in each of the two areas (6 of 6). So does the product where `used` counts in the reference price (both new cases fail), and where the condition is not looked at (10 of the 17 fail). The untouched tree passes.
 - What the count does not hold is as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
 
+### 2026-12-29 · A refusal beside a bad channel no longer holds later deals, and an alert no longer wanted is not sent (P2-S32)
+
+- **First fault:** an alert that the well push channel refused for good (400, 401) still waited on a channel that stays bad, so it counted as on its way: a deal at 93.00 after one at 90.00 was told nowhere. Now an alert that ended on one push channel, by a refusal or for want of an answer, is judged by the channels it ended on, as with one channel alone: for 12 h only a lower price is told, after that any.
+- **Second fault:** a listing marked "Wrong match" or no longer followed still sent its waiting alert. Now, once the person did that, chose another variant of the page or archived the watch, an alert about it that no push channel has accepted is withdrawn. As nobody was told, it holds nothing back: a price or a restock of a listing still followed is told at its next read, and an older alert whose place it had taken at the same price is due again. Followed again, a deal that stands is judged afresh. The rulings are the orchestrator's, open to the owner. Spec 5.8 and 5.11. No migration.
+- **In the app's own list** the alert stays, in the words of its own read; the watch page says "not delivered".
+- **Every small history of made-up events, main beside this,** through the real sweep, outbox and watch service: prices of one or two listings, a channel turned good, refusing (400) or not reachable, "Wrong match", "Follow", archive, stock. Each is followed by 26 h.
+
+| | Histories | Deals | Told by main, nowhere here | Told here, nowhere by main | Sent after the act: main, here |
+|---|---|---|---|---|---|
+| up to 5 events, one listing, two channels | 9,330 | 21,980 | 0 | 60 | no acts |
+| up to 5, two listings, one channel | 17,252 | 32,366 | 0 | 4 | 77, 0 |
+| up to 5, two listings, two channels | 17,284 | 32,390 | 0 | 104 | 12, 0 |
+| up to 5, the same with restock on | 15,355 | 8,374 | 0 | 0 | 4, 0 |
+| up to 4, from a 400 beside a channel not reachable | 7,360 | 14,728 | 0 | 980 | 114, 0 |
+| up to 4, from two channels not reachable | 10,101 | 19,254 | 0 | 225 | 232, 0 |
+| up to 4, the same, both out of stock, restock on | 2,372 | 1,051 | 0 | 4 | 98, 0 |
+
+- An alert about the listing itself that main sent only after the act is what was ruled away; it is not in the column "nowhere here". No deal comes later than on main, no return to stock is lost, and at most one message a price waits on a channel. With one channel and no act, pushes, waiting messages and the app's list are main's in every history. The five-event sets have few values each (two or three prices, waits of 1 and 13 h); they are not every history one can think of.
+- PR 193's rig, new seeds, 60 histories with one channel, 60 with two, 30 with three: every request and every delivery row is main's. It draws no 400 and no act, so it says only that silence is as before.
+- **What it costs:** while a channel refuses every message for good, the app's list gets the same deal again each 12 h, also where another channel only waits, as with one channel alone today: up to 7 entries more in a history of about 80 h.
+- **Not changed:** an alert that one push channel has accepted still goes to the others after the act; a request already on its way can arrive; a paused watch keeps its waiting alerts; where only the bad channel has the alert (the well one was added later, or switched off and on), a later deal that is not lower is still held.
+- 22 single breaks of the new lines, each caught, seven of them only after tests were added. Not verified: any real channel or shop.
+
 ### 2026-12-29 · A drop is told only of goods that were dearer in the condition they have now (P2-C4-f1)
 
 - **The fault,** found by the review of PR 195: a page that said used at 300 four times and then new at 200 sent a drop, of goods that never cost more. The same with refurbished, open box or any two conditions.
