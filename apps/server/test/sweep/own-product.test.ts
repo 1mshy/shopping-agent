@@ -9,7 +9,7 @@ import type { StatedProduct } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { endedAtListingPage } from '../../src/sweep/gone.ts';
-import { checkListing } from '../../src/sweep/index.ts';
+import { checkListing, type SweepDeps } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
 import {
   elsewhereAfter,
@@ -388,6 +388,8 @@ interface Answer {
   readonly body?: string;
   /** Where the request ended, when not where it was sent. */
   readonly at?: string;
+  /** The host is closed until then, by this answer. */
+  readonly closedUntil?: number;
 }
 interface Product {
   readonly id?: number;
@@ -476,7 +478,7 @@ const shop: Fetcher = {
         text,
       },
       robots: null,
-      closedUntil: null,
+      closedUntil: answer.closedUntil ?? null,
     };
   },
 };
@@ -497,13 +499,18 @@ function listingIn(storeId: number, url: string) {
   return id;
 }
 
-async function read(id: number, next: Partial<typeof answers> = {}, after = HOUR) {
+async function read(
+  id: number,
+  next: Partial<typeof answers> = {},
+  after = HOUR,
+  extra: Partial<SweepDeps> = {},
+) {
   answers = { ...answers, ...next };
   clock.advance(after);
   requests.length = 0;
   const deps = { ...depsOf(tmp, clock, new Script().read, logs), fetcher: shop };
   const { readListing: _scripted, endpointReaders: _none, ...real } = deps;
-  return (await checkListing(real, id, { force: true })).outcome;
+  return (await checkListing({ ...real, ...extra }, id, { force: true })).outcome;
 }
 const keptId = (id: number) => listingRow(tmp.db, id)?.platformProductId;
 const prices = (id: number) => observationsOf(tmp.db, id).map((o) => o.sticker);
@@ -841,6 +848,61 @@ describe("a page the endpoint has called another product's, while it is silent (
     expect(listingRow(tmp.db, id)?.goneAt).toBeNull();
     expect(await read(id, missing, 12 * HOUR)).toMatchObject({
       gone: { kind: 'gone', reads: 3, confirmed: true },
+    });
+  });
+
+  describe('the next check after it', () => {
+    /** How long after this read the next check comes. */
+    const wait = (id: number) => Date.parse(checkRow(tmp.db, id)?.nextCheckAt ?? '') - clock.ms;
+    const errors = (id: number) => listingRow(tmp.db, id)?.consecutiveErrors;
+
+    it('comes as after a first failure, however many stand in a row, and each still counts', async () => {
+      const id = await named();
+      // Refused by what the endpoint said before, and by what it says in this check.
+      const silent = [NOT_FOUND, stranger, NOT_FOUND, NOT_FOUND, stranger, NOT_FOUND, stranger];
+      for (const [i, js] of silent.entries()) {
+        await read(id, { ...led, js }, 30 * MIN);
+        expect(wait(id)).toBe(30 * MIN);
+        expect(errors(id)).toBe(i + 1);
+        expect(checkRow(tmp.db, id)?.lastError).toBe('other_id_elsewhere');
+      }
+    });
+
+    it('after any other failure backs off by the whole count, as before', async () => {
+      const id = await named();
+      for (let i = 0; i < 3; i++) await read(id, led);
+      await read(id, { js: NOT_FOUND, page: HTML });
+      expect([errors(id), wait(id)]).toEqual([4, 4 * HOUR]);
+      await read(id, led);
+      expect([errors(id), wait(id)]).toEqual([5, 30 * MIN]);
+      expect(await read(id, { js: js(GADGET) })).toMatchObject({ cause: 'other_id_here' });
+      expect([errors(id), wait(id)]).toEqual([6, 6 * HOUR]);
+    });
+
+    it('is no sooner than the setting, nor than the host opens', async () => {
+      const id = await named();
+      await read(id, led, HOUR, { checkIntervalMs: () => 2 * HOUR });
+      expect(wait(id)).toBe(2 * HOUR);
+      const closing = { ...led.page, closedUntil: clock.ms + 6 * HOUR };
+      expect((await read(id, { ...led, page: closing })).kind).toBe('failed');
+      expect(wait(id)).toBe(5 * HOUR);
+    });
+
+    it('is still a week later on a gone listing', async () => {
+      const id = await named();
+      goneNow(id);
+      await read(id, led);
+      expect(wait(id)).toBe(7 * DAY);
+    });
+
+    it('does not keep the lookup from being queued: three such reads over a day', async () => {
+      const id = await named();
+      const lookup = () => tmp.db.orm.select().from(schema.watch).get()?.lookupState;
+      await read(id, led, DAY);
+      await read(id, led, 12 * HOUR);
+      expect(lookup()).toBe('done');
+      expect(await read(id, led, 12 * HOUR)).toMatchObject({ cause: 'other_id_elsewhere' });
+      expect(lookup()).toBe('queued');
     });
   });
 });
