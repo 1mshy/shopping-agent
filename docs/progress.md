@@ -48,6 +48,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Found, not mended: the rows of a carried search and of a carried watch list still say the other product's stock as of then; `get_listing`'s own answer has the same mix under `last_search`; and **with the clock set back after the word and before the next check, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product**, which touches watches and alerts.
 - Not verified: anything with a real model.
 
+### 2026-12-29 · A miscount in the coverage record costs the count, not the search (P2-V3-f1)
+
+- The review of P2-V3 found that a search whose Catalog counts do not add up never ends: its record is refused, so its end cannot be written. No search does this today; a later change that miscounts would.
+- Now each optional part of the record is checked before the end is written. One that is refused is left out, with an error in the log that names the part (`coverage_part_refused`), and the search ends as it would have. The same few lines cover all four such parts: the Catalog's counts, an engine's dropped hits, a shop's failed reads and the model steps lost. By reading the code, none of the other three can be refused today either.
+- Shown with a count broken on purpose (listings past two a shop not counted), on the review's 749 made-up searches. On main the first one does not end. Here all end, with the same requests, reads, rows, status, events and boards as unbroken main; 207 lose their counts, each with its line in the log. Unbroken, 0 of 749 differ from main, logs included.
+- What this does not cover: a miscount that still adds up is stored as before, and a refusal of what every record must hold (a source's own fields, more than 500 sources) still stops the end.
+- The missing test for offers past the most leads an answer gives (`over_cap`) is there; it fails when they are not counted.
+
 ### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
 
 - The question was whether to ask the Shopify Catalog for 50 products and not 20. **Asking for more brings nothing: without credentials Shopify now cuts every answer to 10 products and says so** (`pagination_limit_clamped`), in 157 of 157 answers, at 20 and at 50. Each says it has 20 and offers a second page, which the search does not ask for. On 2026-11-23 a limit of 20 brought 20.
