@@ -3033,6 +3033,10 @@ At most five agents at a time, reviewers included. The owner's message carried t
 
 - My checks of PR 215 (P2-O2) at `7f422581`: 215p all exit 0, 5,705 tests; its reviewer is confirming the head.
 
+- **PR 215 (P2-O2) merged 21:16 as `6d294346`,** head `7f422581`: confirmed by its reviewer on the built image (nine refused upgrades, each left the database at its level; the way back in the log works), CI green, my checks on main as it was then (215p) and once more after PRs 214 and 220 (215q all exit 0). Left: a machine started late in the evening UTC gets two copies a day (P2-O2-f1, begun 21:17); a search still takes 593 MB against the line of 400, MISSED (P2-O3).
+
+- **PR 219 (P2-W4) merged 21:16 as `e5d307a4`,** head `bb1ffee8`: confirmed by its reviewer, CI green, my checks on the main with PR 215 (219q all exit 0, 1,223 tests). Owed, very low: the build's name is read from the date and size of `index.html`; three tests.
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
