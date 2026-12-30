@@ -337,6 +337,9 @@ interface Amount {
   readonly value: number;
 }
 
+/** Shops round a screen: 13.6 inches is the 13, but 54.6 the 55 and 26.96 the 27. */
+const inchesOf = (x: number): number => (x < 20 ? Math.floor(x) : Math.round(x));
+
 /** A quantity by its dimension; inches and millimetres, which no title rule compares, by unit. */
 function amountOf(t: Token): Amount | null {
   if (t.measure !== undefined) return t.measure;
@@ -344,8 +347,7 @@ function amountOf(t: Token): Amount | null {
     t.kind === 'measure' ? /^(\d+(?:\.\d+)?)(inch|inches|in|mm|cm|m|ft|oz)$/.exec(t.key) : null;
   if (m === null) return null;
   const unit = m[2] ?? '';
-  // Shops round a screen: 13.6 inches is the 13.
-  if (unit.startsWith('in')) return { dim: 'inch', value: Math.floor(Number(m[1])) };
+  if (unit.startsWith('in')) return { dim: 'inch', value: inchesOf(Number(m[1])) };
   if (unit === 'ft' || unit === 'oz') return { dim: unit, value: Number(m[1]) };
   return { dim: 'length', value: Number(m[1]) * (unit === 'm' ? 1000 : unit === 'cm' ? 10 : 1) };
 }
@@ -407,7 +409,7 @@ function amountSaid({ a, l, asked, options }: Sides): Say {
         const read = ram === null ? stated : titleMeasures(ram ? 'ram' : 'capacity', stated);
         const inches =
           dim === 'inch' && SIZE_NAME_RE.test(o.name)
-            ? o.tokens.filter((t) => t.kind === 'number').map((t) => Math.floor(Number(t.key)))
+            ? o.tokens.filter((t) => t.kind === 'number').map((t) => inchesOf(Number(t.key)))
             : [];
         return [
           ...amounts(read)

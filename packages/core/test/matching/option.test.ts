@@ -104,6 +104,8 @@ block('a screen', { name: 'Acme View C4 55 inch', model: 'View C4' }, [
   ['Acme View C4 55 inch 65 inch', { Size: '55"' }, 'exact'],
   ['Acme View C4 55 inch 65 inch', { Size: '65' }, VARIANT],
   ['Acme View C4', { Screen: '65 Zoll' }, VARIANT],
+  ['Acme View C4 55 inch', { Screen: '54.6"' }, 'exact'],
+  ['Acme View C4 55 inch', { Screen: '48.2"' }, VARIANT],
 ]);
 block('a letter size', { name: 'Acme Runner 41', model: 'Runner 41', must: { size: 'S' } }, [
   ['Acme Runner 41', { Size: 'Small' }, 'exact'],
