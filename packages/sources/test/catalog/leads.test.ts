@@ -2,6 +2,7 @@ import { CATALOG_OFFER_DROP_REASONS } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   CATALOG_DROP_REASONS,
+  CATALOG_MAX_LEADS,
   CATALOG_MAX_LINK_LENGTH,
   type CatalogOutcome,
 } from '../../src/index.ts';
@@ -164,6 +165,22 @@ describe('leads, not prices', () => {
       no_title: 1,
       duplicate: 1,
       malformed: 1,
+    });
+  });
+
+  it('counts each offer past the most leads an answer gives (P2-V3-f1)', async () => {
+    const offers = Array.from({ length: CATALOG_MAX_LEADS + 3 }, (_, i) => ({
+      url: `https://shop.example/products/p${i}`,
+    }));
+    const outcome = await answer([product('a', 'Sock', offers)]);
+    expect(leadsOf(outcome)).toHaveLength(CATALOG_MAX_LEADS);
+    expect(outcome.coverage.dropped).toEqual({
+      other_currency: 0,
+      no_link: 0,
+      no_title: 0,
+      duplicate: 0,
+      over_cap: 3,
+      malformed: 0,
     });
   });
 
