@@ -6,6 +6,7 @@
 import { schema } from '@agentic-dasher/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { product, searchReply } from '../../../../packages/sources/test/catalog/fixtures.ts';
+import type { CatalogDeps } from '../../src/search/types.ts';
 import { World } from './harness.ts';
 
 const LEAD_OK =
@@ -177,6 +178,72 @@ describe('the Catalog in the pipeline (S§5.3)', () => {
     const failed = await answered(null);
     expect(failed).toMatchObject({ attempted: true, completed: false });
     expect(failed).not.toHaveProperty('answer');
+  });
+
+  describe('a Catalog answer whose counts the record refuses (P2-V3-f1)', () => {
+    type Counts = Awaited<ReturnType<CatalogDeps['source']['search']>>['coverage'];
+
+    /** The same search each time, its Catalog's counts passed through `counts`. */
+    async function search(counts: (c: Counts) => object) {
+      w = new World();
+      w.catalogLeads([{ url: LEAD_OK }, { url: LEAD_FAILS }]);
+      w.reads.set(READ_OK, [{ read: { title: 'Crew Sock (shop page)', sticker: 2_500 } }]);
+      w.reads.set(READ_FAILS, [{ fail: 'network' }]);
+      const { source, issuer } = w.catalog();
+      const counted: CatalogDeps['source'] = {
+        ...source,
+        search: async (...asked) => {
+          const outcome = await source.search(...asked);
+          return { ...outcome, coverage: counts(outcome.coverage) } as typeof outcome;
+        },
+      };
+      const svc = w.build({ catalog: { source: counted, issuer } });
+      const started = svc.start({ input: 'crew sock', origin: 'user' });
+      if (!started.ok) throw new Error('not started');
+      await w.finish(started.searchRunId);
+      const row = w.run(started.searchRunId);
+      const seen = { row, events: w.events(started.searchRunId), reads: w.readCalls };
+      const answers: unknown[] = [];
+      const bare = JSON.parse(
+        JSON.stringify(seen, (key, value) => {
+          if (key !== 'answer') return value;
+          answers.push(value);
+          return undefined;
+        }),
+      );
+      const logs = w.logs;
+      w.dispose();
+      return { bare, answers, logs };
+    }
+
+    /** A count that is one more each time it is read: what is stored no longer adds up. */
+    const growing = (c: Counts) => {
+      let n = 0;
+      return Object.defineProperty({ ...c.dropped }, 'malformed', {
+        enumerable: true,
+        get: () => n++,
+      });
+    };
+
+    it.each<[string, (c: Counts) => object]>([
+      ['do not add up', (c) => ({ ...c, dropped: growing(c) })],
+      ['hold a negative number', (c) => ({ ...c, returned: { products: -1, total: null } })],
+      ['hold a fraction', (c) => ({ ...c, dropped: { ...c.dropped, no_link: 0.5 } })],
+      ['name a reason it does not know', (c) => ({ ...c, dropped: { ...c.dropped, dear: 0 } })],
+    ])('ends the search as it would when they %s, less the counts', async (_, broken) => {
+      const sound = await search((c) => c);
+      // In the stored record, in the coverage block and in the end.
+      expect(sound.answers).toHaveLength(3);
+      expect(sound.bare.row.status).toBe('completed');
+      const refused = await search(broken);
+      expect(refused.answers).toEqual([]);
+      expect(refused.bare).toEqual(sound.bare);
+      const searchRunId = sound.bare.row.id;
+      expect(refused.logs).toEqual([
+        ...sound.logs,
+        { level: 'error', event: 'coverage_part_refused', searchRunId, part: 'answer' },
+      ]);
+    });
   });
 
   it('states the Catalog switched off when no source is configured', async () => {
