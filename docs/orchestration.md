@@ -3037,6 +3037,8 @@ At most five agents at a time, reviewers included. The owner's message carried t
 
 - **PR 219 (P2-W4) merged 21:16 as `e5d307a4`,** head `bb1ffee8`: confirmed by its reviewer, CI green, my checks on the main with PR 215 (219q all exit 0, 1,223 tests). Owed, very low: the build's name is read from the date and size of `index.html`; three tests.
 
+- **PR 205: the way back is ruled in for the next round (21:19).** The page of another product is remembered only where both sides state a SKU and they differ; no migration (`reports/p2-s31-way-back.md`, `ruling-p2-s31-unseen.md`, second part). Not built. The next round: merge main (`docs/spec.md`, "Alert rules"), build it, put the unseen result into the spec and the progress entry, then a new set that nobody has seen.
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
