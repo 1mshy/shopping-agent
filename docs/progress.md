@@ -25,6 +25,8 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - A search whose live view this page cannot read was called "interrupted", and could stand as running after it had ended. The page now says that it could not read all of the live view, and reads the search again at its end.
 - A cancel that failed is no longer told once the search has ended.
 - On the built app in Chrome, one page: 0 notices in 200 page loads and in 217 checks after a reconnect with the same build; with another build, the notice came with the first answer that named it, once, and nothing on the page moved. Looked at on 1280 and 390 px, light and dark; the button reached by Tab and pressed by Enter. No screen reader was used.
+- Found in review and mended: in the chat, price boxes lay over the notice and its button on a phone (23 of 108 scroll places at 390 px); and a new tab opened after an update could get the old page from the browser's cache, so the page is now sent with `Cache-Control: no-cache`.
+- Three small behaviours were tried by hand in review and have no test of their own: a chip's refusal that stays on an ended search, the check after a route's code could not be loaded, and the build's name from a refused stream.
 - Not covered: a page from before this change has no name and says nothing, and neither does a new page after a rollback to a server from before it. In the chat, an answer whose stream the page cannot read is still left to "Follow the answer again".
 
 ### 2026-12-29 · A walk through the app in a browser, and the display defects it found (P2-W2)

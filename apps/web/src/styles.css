@@ -54,6 +54,8 @@ main {
 .replaced {
   position: sticky;
   bottom: 0;
+  /* Over a price box of the chat, which has 1. */
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem 0.75rem;

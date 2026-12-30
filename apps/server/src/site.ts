@@ -36,6 +36,18 @@ const responseHeaders: MiddlewareHandler = async (c, next) => {
 };
 
 /**
+ * The page is asked for again each time it is opened: it names the files of its build, and an old copy
+ * from the browser's cache would name files that an update has taken away (P2-W4). Those files have
+ * their content's hash in their names and are left to the browser.
+ */
+const pageNotKept: MiddlewareHandler = async (c, next) => {
+  await next();
+  if (c.res.headers.get('content-type')?.startsWith('text/html')) {
+    c.res.headers.set('Cache-Control', 'no-cache');
+  }
+};
+
+/**
  * The API, with the web app of `webRoot` beside it (the production image). In development Vite serves
  * the web app and proxies /api here, so there is no `index.html` and only the API is served.
  */
@@ -46,7 +58,7 @@ export function createSite<E extends Env>(
 ): Hono {
   const site = new Hono().use('*', responseHeaders).route('/', api);
   if (page !== null) {
-    site.use('/*', serveStatic({ root: relative(process.cwd(), webRoot) }));
+    site.use('/*', pageNotKept, serveStatic({ root: relative(process.cwd(), webRoot) }));
     site.get('*', (c) => (c.req.path.startsWith('/api/') ? c.notFound() : c.html(page.html())));
   }
   return site;
