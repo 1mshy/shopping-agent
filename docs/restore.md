@@ -4,16 +4,16 @@ Agentic Dasher keeps everything in one SQLite file on the `data` volume (`/data/
 
 ## What the app backs up
 
-Once a day the app writes a complete copy of the database with SQLite's `VACUUM INTO`, while it keeps running. The copies land in `/data/backups/` as `agentic-dasher-<UTC date>T<UTC time>Z.db`, and the seven newest are kept. A copy is written under a `.partial` name and renamed when it is complete, so a file with the final name is always a whole database.
+Once a day (03:15 UTC), and each time it starts, the app writes a complete copy of the database with SQLite's `VACUUM INTO`, while it keeps running. The copies land in `/data/backups/` as `agentic-dasher-<UTC date>T<UTC time>Z.db`, and the seven newest are kept. Starts count: seven restarts in a row leave only the copies made at those starts, so copy an older one out first if you may need it. A copy is written under a `.partial` name and renamed when it is complete, so a file with the final name is always a whole database.
 
 These copies protect you from a bad write or a failed upgrade. They sit on the same volume as the live database, so they do not protect you from losing the volume. Copy them somewhere else on your own schedule:
 
 ```sh
-docker compose cp core:/data/backups ./agentic-dasher-backups
+docker compose cp core:/data/backups/. ./agentic-dasher-backups
 docker compose cp core:/data/secret.key ./agentic-dasher-backups/secret.key
 ```
 
-Keep `secret.key` with the backups and treat it like a password. Without it the database still opens and your watches and price history are intact, but stored channel tokens cannot be read and have to be entered again. If you set `SECRET_KEY` in the environment instead, there is no key file: keep that value safe.
+Keep `secret.key` with the backups and treat it like a password. Without it the database still opens and your watches and price history are intact, but stored channel tokens cannot be read and have to be entered again. The key can be given as `SECRET_KEY` (32 bytes in base64) instead, and then no key file is made: keep that value safe. Setting it in your shell or in `.env` does not do that, since Compose does not pass it on: it has to stand under the core's `environment` in a `compose.override.yaml` beside the root `compose.yaml`. On an app that already has a key file, give the text of that file, or the stored secrets cannot be read.
 
 ## Never open the live database from the host
 
@@ -21,24 +21,66 @@ Do not run `sqlite3`, a database browser or a copy command against `agentic-dash
 
 ## Restore
 
+Run these commands in the folder you start the app from. Compose names the volume after that folder, so from a renamed or a second folder they work on another, empty volume.
+
 1. Stop the app.
 
    ```sh
    docker compose down
    ```
 
-2. Put the backup in place of the live database and remove the old write-ahead files. Replace the file name with the backup you want.
+2. List the backups.
+
+   ```sh
+   docker compose run --rm --no-deps --entrypoint ls core -l /data/backups
+   ```
+
+   Put the one you want in place of the live database: replace the file name in the `cp` line. The old database is kept in the folder `/data/before-restore`, with its write-ahead files, which can hold its last changes.
 
    ```sh
    docker compose run --rm --no-deps --entrypoint sh core -c '
      cd /data &&
-     mv agentic-dasher.db agentic-dasher.db.before-restore &&
-     rm -f agentic-dasher.db-wal agentic-dasher.db-shm &&
-     cp backups/agentic-dasher-20261125T031500Z.db agentic-dasher.db
+     cp backups/agentic-dasher-20261125T031500Z.db restored.db &&
+     mkdir before-restore &&
+     mv agentic-dasher.db* before-restore/ &&
+     mv restored.db agentic-dasher.db
    '
    ```
 
-   To restore from a copy on the host, copy it into the volume first with `docker compose cp <file> core:/data/backups/`. If you are restoring onto a new volume, put `secret.key` back into `/data` as well.
+   If it reports an error, do not start the app before you have read it. With a wrong file name, nothing was moved. If it says that `before-restore` exists, nothing was moved either: an earlier restore left that folder. Look at what is in it before you remove or rename it, then run the command again. (A file `restored.db` that is left over is replaced by the next run.)
+
+   ```sh
+   docker compose run --rm --no-deps --entrypoint ls core -l /data/before-restore
+   docker compose run --rm --no-deps --entrypoint mv core /data/before-restore /data/before-restore-1
+   ```
+
+   To restore from a copy on the host, write it into the volume first, then run the command above with its name. Do not use `docker compose cp` for this: it needs a container, which `down` removed, and the file keeps your host user's id, so the app may not be able to read it.
+
+   ```sh
+   docker compose run --rm -T --no-deps --entrypoint sh core -c '
+     umask 077 && mkdir -p /data/backups && cat > /data/backups/agentic-dasher-20261125T031500Z.db
+   ' < ./agentic-dasher-backups/agentic-dasher-20261125T031500Z.db
+   ```
+
+   If this is not the volume that the backup was made on, write the backup's key into it too, also when the app has already been started on it. Without that key the stored secrets cannot be read.
+
+   ```sh
+   docker compose run --rm -T --no-deps --entrypoint sh core -c '
+     cd /data && umask 077 && cat > restored.key &&
+     if [ -e secret.key ]; then mv secret.key secret.key.$(date +%Y%m%dT%H%M%S); fi &&
+     mv restored.key secret.key
+   ' < ./agentic-dasher-backups/secret.key
+   ```
+
+   A key that was there is kept beside it, with the time in its name.
+
+   On a new volume, before the app's first start, there is no old database to move and no backups folder. Write the key with the command above and the database straight into place. If this one says `File exists`, the volume has a database already and nothing was written: use the commands before it.
+
+   ```sh
+   docker compose run --rm -T --no-deps --entrypoint sh core -c '
+     umask 077 && set -C && cat > /data/agentic-dasher.db
+   ' < ./agentic-dasher-backups/agentic-dasher-20261125T031500Z.db
+   ```
 
 3. Start the app.
 
@@ -48,7 +90,7 @@ Do not run `sqlite3`, a database browser or a copy command against `agentic-dash
 
 4. Check `http://localhost:8080/api/health`. `db` should be `ok`, and `migrationLevel` shows the schema level. A backup made by an older build is upgraded at start-up; a backup made by a newer build than the one you are running is refused, and the log says so.
 
-When the restored app looks right, delete `agentic-dasher.db.before-restore`.
+The folder `/data/before-restore` can stay: it only takes space. The next restore refuses to run until it is renamed, with the command in step 2.
 
 ## When a table takes no more rows
 

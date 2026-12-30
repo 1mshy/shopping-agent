@@ -36,12 +36,20 @@ const CUT_CODES = new Set([
 
 const MAX_DETAIL = 200;
 
-/** Replaces every occurrence of a secret in text, and drops control characters. */
-export function redact(text: string, secrets: readonly (string | null)[]): string {
+/** How much of an answer's body is read. The status and the headers say what became of the message. */
+export const MAX_ANSWER_BYTES = 64 * 1024;
+
+function withoutSecrets(text: string, secrets: readonly (string | null)[]): string {
   let out = text;
   for (const s of secrets) {
     if (s) out = out.split(s).join('[redacted]');
   }
+  return out;
+}
+
+/** Replaces every occurrence of a secret in text, and drops control characters. */
+export function redact(text: string, secrets: readonly (string | null)[]): string {
+  const out = withoutSecrets(text, secrets);
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed.
   return out.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
 }
@@ -124,6 +132,43 @@ export interface PostRequest {
 }
 
 /**
+ * Text that ends where reading stopped, without its secrets and without an end that is the beginning
+ * of one. Whole ones go first: the end of a secret can look like its beginning.
+ */
+function endedBeforeSecret(text: string, secrets: readonly (string | null)[]): string {
+  const out = withoutSecrets(text, secrets);
+  let cut = 0;
+  for (const s of secrets) {
+    for (let n = (s?.length ?? 0) - 1; s && n > cut; n--) if (out.endsWith(s.slice(0, n))) cut = n;
+  }
+  return out.slice(0, out.length - cut);
+}
+
+/**
+ * The first MAX_ANSWER_BYTES of the body as text; the connection of a longer one is closed. Empty
+ * where it breaks off or is not there in time: the status is the answer, a body changes nothing.
+ */
+async function startOfBody(response: Response, secrets: PostRequest['secrets']): Promise<string> {
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    for (let left = MAX_ANSWER_BYTES; left > 0; ) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      const part = value.subarray(0, left);
+      left -= part.length;
+      text += decoder.decode(part, { stream: true });
+    }
+  } catch {
+    return '';
+  }
+  reader.cancel().catch(() => {});
+  return endedBeforeSecret(text, secrets);
+}
+
+/**
  * POSTs once and classifies the answer: 2xx is accepted (the channel confirmed acceptance); a
  * redirect is not followed and counts as a status; any other status carries its Retry-After.
  */
@@ -147,15 +192,11 @@ export async function postOnce(
     if (context.signal.aborted && error === context.signal.reason) return STOPPED_BY_US;
     return classifyFetchError(error, deadline.aborted);
   }
-  let text = '';
-  try {
-    text = (await response.text()).slice(0, MAX_DETAIL * 2);
-  } catch {
-    // The status is the answer; a body cut short changes nothing.
-  }
+  const text = await startOfBody(response, request.secrets);
   if (response.status >= 200 && response.status < 300) {
     return { attempt: { kind: 'accepted' }, errorClass: null, detail: null };
   }
+  // The secret is taken out before the text is cut: a part of one would not be found.
   const detail = redact(`HTTP ${response.status}${text ? `: ${text}` : ''}`, request.secrets).slice(
     0,
     MAX_DETAIL,
