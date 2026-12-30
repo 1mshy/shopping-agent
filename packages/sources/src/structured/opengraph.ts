@@ -18,7 +18,7 @@ function tagValues(ctx: PageContext, ...keys: string[]): string[] {
   for (const m of ctx.facts.metas) {
     if (!keys.includes(m.key)) continue;
     const v = m.content.trim();
-    if (v !== '' && out.length < 50) out.push(v);
+    if (v !== '') out.push(v);
   }
   return out;
 }
@@ -28,7 +28,7 @@ function first(ctx: PageContext, ...keys: string[]): string | null {
 }
 
 export function readOpenGraph(request: ReadRequest, page: PageResponse): DocumentReading {
-  return guarded('opengraph', () => {
+  return guarded('opengraph', page, () => {
     const ctx = pageContext(request, page);
     const amounts = tagValues(ctx, 'product:price:amount', 'og:price:amount');
     if (amounts.length === 0) return { outcome: { kind: 'not_applicable' }, unconfirmed: false };
@@ -67,7 +67,7 @@ export function readOpenGraph(request: ReadRequest, page: PageResponse): Documen
       ),
     ];
     if (currencies.length > 1)
-      return fail('multiple_prices', `prices in ${currencies.join(' and ')}`);
+      return fail('multiple_prices', `prices in ${currencies.join(' and ').slice(0, 200)}`);
     const declared = currencies[0] ?? null;
 
     if (tagValues(ctx, 'og:type').some((t) => t.toLowerCase() === 'product.group')) {

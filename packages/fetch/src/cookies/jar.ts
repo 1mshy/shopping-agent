@@ -316,7 +316,7 @@ export class CookieJar {
 }
 
 function bareSite(site: string): string {
-  return site.toLowerCase().replace(/^\.+|\.+$/g, '');
+  return site.toLowerCase().replace(/^\.+|(?<!\.)\.+$/g, '');
 }
 
 /**
@@ -345,7 +345,7 @@ function related(domain: string, site: string): boolean {
 
 /** `shop.test.` is `shop.test`: one session, and `forget` reaches it. */
 function jarKey(host: string): string {
-  return host.toLowerCase().replace(/\.+$/, '');
+  return host.toLowerCase().replace(/(?<!\.)\.+$/, '');
 }
 
 /** Every HTTP host session's jar, kept in memory: one jar per host. */

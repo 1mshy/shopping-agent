@@ -88,6 +88,49 @@ describe('interpretRobots', () => {
     expect(robotsUrlOf('https://shop.test:8443/p/1?x=1')).toBe('https://shop.test:8443/robots.txt');
   });
 
+  it('reads each group as its own, whoever else it or its neighbours name', async () => {
+    const lines = [
+      'User-agent: otherbot',
+      'User-agent: *',
+      'User-Agent: thirdbot # and others',
+      'Disallow: /all',
+      'Sitemap: https://shop.test/sitemap.xml',
+      'User-agent: otherbot',
+      'Disallow: /other',
+    ];
+    const verdicts = (answer: RobotsAnswer) =>
+      ['/all', '/other', '/ours'].map((p) => robotsVerdict(answer, `https://shop.test${p}`));
+    expect(verdicts(await answerFor(text(200, lines.join('\r\n'))))).toEqual([
+      'disallowed',
+      'allowed',
+      'allowed',
+    ]);
+    const ours = [...lines, 'User-agent: agentic-dasher', 'User-agent: x', 'Disallow: /ours'];
+    expect(verdicts(await answerFor(text(200, ours.join('\n'))))).toEqual([
+      'allowed',
+      'allowed',
+      'disallowed',
+    ]);
+  });
+
+  it('keeps a group that names its user agent very many times as one', async () => {
+    const answer = await answerFor(
+      text(200, `${'User-agent: *\n'.repeat(3000)}${'Disallow: /cart\n'.repeat(3000)}`),
+    );
+    const started = performance.now();
+    expect(robotsVerdict(answer, 'https://shop.test/cart')).toBe('disallowed');
+    expect(robotsVerdict(answer, 'https://shop.test/p/1')).toBe('allowed');
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it('gives no verdict for a URL whose match would pass the bound, and one for any other', async () => {
+    const rule = `Disallow: /*${'a*'.repeat(20_000)}b`;
+    const answer = await answerFor(text(200, `User-agent: *\n${rule}\nDisallow: /cart\n`));
+    expect(robotsVerdict(answer, `https://shop.test/${'a'.repeat(7000)}`)).toBe('unknown');
+    expect(robotsVerdict(answer, 'https://shop.test/p/1')).toBe('allowed');
+    expect(robotsVerdict(answer, 'https://shop.test/cart')).toBe('disallowed');
+  });
+
   it('parses only the first 500 KiB', async () => {
     const filler = `# ${'x'.repeat(ROBOTS_PARSE_LIMIT)}\n`;
     const answer = await answerFor(text(200, `User-agent: *\n${filler}Disallow: /\n`));

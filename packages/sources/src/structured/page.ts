@@ -7,6 +7,7 @@ import type { ReadRequest } from '../read/contract.ts';
 import { type PageFacts, pageFacts } from './html.ts';
 import { cleanText } from './nodes.ts';
 import { parseUrl, samePage } from './urls.ts';
+import { PageRefusal } from './work.ts';
 
 export interface PageContext {
   readonly request: ReadRequest;
@@ -41,27 +42,31 @@ export function pageContext(request: ReadRequest, page: PageResponse): PageConte
 }
 
 function metaValues(facts: PageFacts, ...keys: string[]): string[] {
-  const out: string[] = [];
+  const out = new Set<string>();
   for (const m of facts.metas) {
     if (keys.includes(m.key)) {
       const v = m.content.trim();
-      if (v !== '' && !out.includes(v)) out.push(v);
+      if (v !== '') out.add(v);
     }
   }
-  return out;
+  return [...out];
 }
 
 /** The hreflang of the alternate link that points at this very page, when the links agree. */
 function ownHreflang(facts: PageFacts, urls: readonly string[]): string | null {
-  const found: string[] = [];
+  // By language in lower case, as first written.
+  const byLang = new Map<string, string>();
+  const here = urls.flatMap((u) => parseUrl(u, '') ?? []);
   for (const link of facts.links) {
-    if (link.hreflang === null || !link.rel.split(/\s+/).includes('alternate')) continue;
+    if (link.hreflang === null || !/(?:^|\s)alternate(?:\s|$)/.test(link.rel)) continue;
     const lang = link.hreflang.trim();
     if (lang === '' || lang.toLowerCase() === 'x-default') continue;
     const href = parseUrl(link.href, urls[0] ?? '');
-    if (href === null || !urls.some((u) => samePage(href, u))) continue;
-    if (!found.some((f) => f.toLowerCase() === lang.toLowerCase())) found.push(lang);
+    if (href === null || !here.some((u) => samePage(href, u))) continue;
+    const key = lang.toLowerCase();
+    if (!byLang.has(key)) byLang.set(key, lang);
   }
+  const found = [...byLang.values()];
   if (found.length === 1) return found[0] as string;
   // "en" and "en-CA" both on this page: the one with a region says more, if only one has one.
   const withRegion = found.filter((f) => /[-_][A-Za-z]{2}$/.test(f));
@@ -72,7 +77,7 @@ function build(request: ReadRequest, page: PageResponse): PageContext {
   const facts = pageFacts(page);
   // A page that was not parsed is not a page without data: each reader's guard turns this into a
   // failed read that says why (guard.ts), never `not_applicable` or a price.
-  if (facts.refused !== null) throw new Error(facts.refused);
+  if (facts.refused !== null) throw new PageRefusal(facts.refused);
   const finalUrl = parseUrl(page.finalUrl, request.url) ?? parseUrl(request.url, '');
   const host = finalUrl?.hostname.toLowerCase() ?? '';
   const urls = [page.finalUrl, request.url];

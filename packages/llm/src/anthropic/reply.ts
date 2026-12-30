@@ -122,13 +122,21 @@ type Block =
       json: string;
       readonly start: unknown;
     }
-  | { readonly kind: 'opaque'; readonly data: Obj; readonly unknown: boolean; json: string };
+  | {
+      readonly kind: 'opaque';
+      readonly data: Obj;
+      readonly unknown: boolean;
+      json: string;
+      /** The block's own list of citations, once a delta has added one. */
+      citations: unknown[] | null;
+    };
 
 const opaque = (block: Obj, unknown = false): Block => ({
   kind: 'opaque',
   data: { ...block },
   unknown,
   json: '',
+  citations: null,
 });
 
 /** A block of a server-side tool: its call (`server_tool_use`, `mcp_…`) or its result. */
@@ -185,9 +193,14 @@ function applyUnknownDelta(block: Block & { kind: 'opaque' }, delta: Obj): boole
     return true;
   }
   if (delta.type === 'citations_delta') {
-    const citations = block.data.citations ?? [];
-    if (!Array.isArray(citations) || delta.citation === undefined) return false;
-    block.data.citations = [...citations, delta.citation];
+    if (delta.citation === undefined) return false;
+    if (block.citations === null) {
+      const sent = block.data.citations ?? [];
+      if (!Array.isArray(sent)) return false;
+      block.citations = [...sent];
+      block.data.citations = block.citations;
+    }
+    block.citations.push(delta.citation);
     return true;
   }
   const field = typeof delta.type === 'string' ? /^(.+)_delta$/.exec(delta.type)?.[1] : undefined;

@@ -3033,6 +3033,24 @@ At most five agents at a time, reviewers included. The owner's message carried t
 
 - My checks of PR 215 (P2-O2) at `7f422581`: 215p all exit 0, 5,705 tests; its reviewer is confirming the head.
 
+- **PR 215 (P2-O2) merged 21:16 as `6d294346`,** head `7f422581`: confirmed by its reviewer on the built image (nine refused upgrades, each left the database at its level; the way back in the log works), CI green, my checks on main as it was then (215p) and once more after PRs 214 and 220 (215q all exit 0). Left: a machine started late in the evening UTC gets two copies a day (P2-O2-f1, begun 21:17); a search still takes 593 MB against the line of 400, MISSED (P2-O3).
+
+- **PR 219 (P2-W4) merged 21:16 as `e5d307a4`,** head `bb1ffee8`: confirmed by its reviewer, CI green, my checks on the main with PR 215 (219q all exit 0, 1,223 tests). Owed, very low: the build's name is read from the date and size of `index.html`; three tests.
+
+- **PR 205: the way back is ruled in for the next round (21:19).** The page of another product is remembered only where both sides state a SKU and they differ; no migration (`reports/p2-s31-way-back.md`, `ruling-p2-s31-unseen.md`, second part). Not built. The next round: merge main (`docs/spec.md`, "Alert rules"), build it, put the unseen result into the spec and the progress entry, then a new set that nobody has seen.
+
+- **PR 217 (P2-C2-f3) merged 21:28 as `51c8d8c0`,** head `034d3d79`: the four changes confirmed by its reviewer, each of the three new tests catches its break, CI green, my checks on its merge with main (217p all exit 0, 1,420 tests).
+
+- **PR 221 (P2-O2-f1, one backup copy a day) reviewed: merge;** 7,200 random starts in three time zones, never a start without a copy since the last slot. Waits for CI. **PRs 210, 216 and 218** have their second rounds pushed (`356cbcf9`, `4479abca`, `7d06ce46`) and are with their reviewers. PRs 210, 216, 217 and 221 were also tested merged together (combo4).
+
+- **PR 221 (P2-O2-f1) merged 21:29 as `be569900`,** head `565765e0`: CI green, my checks 221p all exit 0 (157 tests) and combo4 with PRs 210, 216 and 217 (7,445 tests). A start makes a backup only when none was made since the last daily slot.
+
+- **PR 216 (P2-X2) merged 21:36,** head `4479abca`: the four small changes confirmed by its reviewer, 0 of 12,814 readings of 803 kept pages differ from main, CI green, my checks 216q and 216r all exit 0 (my first run, 216p, had left the packages' folders out) and combo5 with PRs 210, 218 and 221 (7,435 tests). `MATCHER_VERSION` stays.
+
+- **PR 210 (P2-H7) back from its builder,** head `356cbcf9`, CI green, my checks 210p all exit 0 (3,975 tests). Ruled: a working endpoint is one that the job had last found working; that line is met. By the server's truth 13 namings are left in 900 sequences, written as a limit (`ruling-p2-h7.md`, last part; open to the owner). One of them, sequence 1310, is not explained; the reviewer traces it before a merge.
+
+- **PR 218 (P2-V6) merged 21:38,** head `7d06ce46`: confirmed by its reviewer (5 of the 6 silent name watches alert again; the sixth, PLA for PLA+, is the known loss; own right pairs lost 902 > 112 of 8,840; nothing worse than main), my checks 218p (6,308 tests) and combo5 (7,435) all exit 0. CI green on the second attempt: the first failed on a 5 s limit in `apps/server/test/notify/cut-by-us.test.ts`, which this change does not touch and which had run over on PR 210 too. **Owed: that test needs its own time limit.** Follow-up P2-V6-f1 (a watch's band size read as its case size, as on main) is with its builder. PR 207 merges second and must change the helper of two tests in `lenient-forms.test.ts`.
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates

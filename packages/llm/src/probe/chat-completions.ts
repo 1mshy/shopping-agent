@@ -72,7 +72,10 @@ const MAX_SIDE_DOOR_BYTES = 16 * 1024 * 1024;
  * the server runs its own default context, not the model's trained length, so that is not taken.
  */
 function ollamaContext(show: Obj): { context: number | null; note: string | null } {
-  const set = /(?:^|\n)\s*num_ctx\s+([0-9]{1,9})\s*(?:\n|$)/.exec(String(show.parameters ?? ''));
+  // The space before the name is its own line's, so that a run of empty lines is read once.
+  const set = /(?:^|\n)[^\S\n]*num_ctx\s+([0-9]{1,9})\s*(?:\n|$)/.exec(
+    String(show.parameters ?? ''),
+  );
   if (set?.[1] !== undefined) return { context: positive(Number(set[1])), note: null };
   return {
     context: null,

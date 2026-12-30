@@ -1,13 +1,30 @@
 // The last line of "readers never throw" (S§2.7): page text is data, and a reader bug on a strange
 // page must end as a recorded failed read, not as an exception in a sweep. Every path that a page
-// can reach is written not to throw; this only catches what was missed, and says so in `detail`.
+// can reach is written not to throw, except to refuse a page past a bound (work.ts); this catches
+// both, and says so in `detail`.
+//
+// A page one method refused is refused by the methods after it too (JSON-LD, then microdata, then
+// the meta tags): those often state only the first or the "from" price, and the data that would have
+// contradicted them was not read. JSON-LD outranks the others and answers for itself.
+import type { PageResponse } from '@agentic-dasher/fetch';
 import type { ReadMethod } from '@agentic-dasher/shared';
 import type { DocumentReading } from './product.ts';
+import { bounded, PageRefusal, READ_STEPS } from './work.ts';
 
-export function guarded(method: ReadMethod, run: () => DocumentReading): DocumentReading {
+/** The pages a method refused, and why. */
+const refused = new WeakMap<PageResponse, PageRefusal>();
+
+export function guarded(
+  method: ReadMethod,
+  page: PageResponse,
+  run: () => DocumentReading,
+): DocumentReading {
   try {
-    return run();
+    const before = method === 'json_ld' ? undefined : refused.get(page);
+    if (before !== undefined) throw before;
+    return bounded(READ_STEPS, run);
   } catch (error) {
+    if (error instanceof PageRefusal) refused.set(page, error);
     const message = error instanceof Error ? error.message.slice(0, 200) : 'unknown error';
     return {
       outcome: {

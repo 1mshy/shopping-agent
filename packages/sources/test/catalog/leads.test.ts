@@ -107,6 +107,20 @@ describe('leads, not prices', () => {
     expect(leads.map((l) => l.title)).not.toContain('Sock 3');
   });
 
+  it('reads the title and the link of a product once, however many offers it has', async () => {
+    const rows = 5_000;
+    const offers = Array.from({ length: rows }, () => ({ url: null }));
+    const link = `${LINK_A}&pad=${'%20'.repeat(500)}`;
+    const from = process.threadCpuUsage();
+    const outcome = await answer([
+      product('a', `${' '.repeat(1_000_000)}Sock`, offers, { url: link }),
+    ]);
+    const { user, system } = process.threadCpuUsage(from);
+    expect((user + system) / 1_000).toBeLessThan(1_000);
+    const { duplicate, over_cap } = outcome.coverage.dropped;
+    expect(leadsOf(outcome).length + duplicate + over_cap).toBe(rows);
+  });
+
   it('asks in the market currency and keeps only that one, whatever the country', async () => {
     const outcome = await answer(
       [

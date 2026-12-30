@@ -7,6 +7,7 @@ import {
   planSessionDrop,
   sessionSite,
 } from '../../src/walls/index.ts';
+import { bareDomain } from '../../src/walls/site.ts';
 
 const WALL = { kind: 'wall', rung: 'browser', vendor: 'akamai', mode: 'access_denied' } as const;
 
@@ -83,5 +84,24 @@ describe('the same drop on the HTTP rung', () => {
     expect(jars.jar('www.homedepot.ca').size).toBe(0);
     expect(jars.jar('secure.homedepot.ca').size).toBe(0);
     expect(jars.jar('www.rona.ca').header('https://www.rona.ca/', now)).toBe('datadome=D');
+  });
+});
+
+describe('bareDomain', () => {
+  it.each([
+    ['..Shop.Example..', 'shop.example'],
+    ['shop..example', 'shop..example'],
+    ['...', ''],
+    ['', ''],
+  ])('%s is %s', (domain, bare) => {
+    expect(bareDomain(domain)).toBe(bare);
+  });
+
+  it('looks at a run of dots inside the name once', () => {
+    const name = `a${'.'.repeat(200_000)}b`;
+    const from = process.threadCpuUsage();
+    expect(bareDomain(name)).toBe(name);
+    const { user, system } = process.threadCpuUsage(from);
+    expect((user + system) / 1_000).toBeLessThan(500);
   });
 });
