@@ -83,19 +83,21 @@ export function ChannelForm({ channel, changed }: Props) {
   }
   if (!open)
     return (
-      <button
-        type="button"
-        onClick={() => {
-          setOpen(true);
-          setError(null);
-          setClear(false);
-        }}
-      >
-        {channel ? t.editChannel : t.addChannel}
-      </button>
+      <div className="actions">
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(true);
+            setError(null);
+            setClear(false);
+          }}
+        >
+          {channel ? t.editChannel : t.addChannel}
+        </button>
+      </div>
     );
   return (
-    <form className="card" onSubmit={save}>
+    <form className={channel ? 'channel-form' : 'card channel-form'} onSubmit={save}>
       <fieldset disabled={busy}>
         <legend>{channel ? t.editChannel : t.addChannel}</legend>
         {!channel && (
@@ -158,8 +160,8 @@ export function ChannelForm({ channel, changed }: Props) {
         {channel?.hasSecret && (
           <>
             <small>{t.keepChannelSecret}</small>
-            <label>
-              <input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} />{' '}
+            <label className="inline">
+              <input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} />
               {t.clearChannelSecret}
             </label>
           </>

@@ -2,13 +2,108 @@
 // search path (prices are integer minor units in their listing's currency, never converted or
 // defaulted; ranking is code; unknown is a value), and the bounds on how much runs at once.
 import { schema } from '@agentic-dasher/db';
+import { CoverageRecord } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
+import { soundCoverage } from '../../src/search/pipeline.ts';
 import { insertStore } from '../sweep/harness.ts';
 import { hits, SEC, World } from './harness.ts';
 
 const ENGINE = 'searxng:duckduckgo';
 const page = (host: string) => `https://${host}.example.ca/products/widget-pro`;
 type Source = Record<string, unknown>;
+
+describe('an optional part of the record its schema refuses (P2-V3-f1)', () => {
+  const asked = {
+    enabled: true,
+    attempted: true,
+    completed: true,
+    walled: false,
+    timedOut: false,
+    foundUnverified: 1,
+    verified: 2,
+  };
+  const dropped = {
+    not_a_link: 0,
+    duplicate: 1,
+    denied_host: 0,
+    not_a_product_page: 0,
+    per_host_cap: 0,
+    host_cap: 0,
+  };
+  const offers = {
+    other_currency: 1,
+    no_link: 0,
+    no_title: 0,
+    duplicate: 0,
+    over_cap: 0,
+    malformed: 0,
+    not_a_link: 0,
+    per_host_cap: 0,
+  };
+  const answer = { asked: 20, products: 4, total: 20, offers: 4, dropped: offers, handedOn: 3 };
+  const catalog = { kind: 'catalog', ...asked } as const;
+  const web = { kind: 'web_search', engine: 'duckduckgo', ...asked } as const;
+  const open = {
+    kind: 'store',
+    host: 'a.example.ca',
+    storeId: 1,
+    ...asked,
+    completed: false,
+  } as const;
+  const shut = { ...open, host: 'b.example.ca', completed: true } as const;
+  const whole: CoverageRecord = {
+    sources: [
+      { ...catalog, answer },
+      { ...web, droppedHits: dropped },
+      { ...open, readFailures: ['empty'] },
+      shut,
+    ],
+    modelSteps: [{ step: 'judge', ended: 'cut' }],
+  };
+  const sound = (record: CoverageRecord) => {
+    const parts: string[] = [];
+    const kept = soundCoverage(record, (part) => parts.push(part));
+    return { kept, parts };
+  };
+
+  it('leaves a record the schema takes as it is', () => {
+    expect(sound(whole)).toStrictEqual({ kept: whole, parts: [] });
+    expect(sound({ sources: [shut] })).toEqual({ kept: { sources: [shut] }, parts: [] });
+    expect(sound({ sources: [] })).toEqual({ kept: { sources: [] }, parts: [] });
+  });
+
+  it('leaves out that part alone, says which, and the schema takes the rest', () => {
+    const [ofCatalog, ofWeb, ofOpen, ofShut] = whole.sources as [never, never, never, never];
+    const lost = { step: 'judge', ended: 'cut' } as const;
+    const cases: [string, CoverageRecord, CoverageRecord][] = [
+      [
+        'answer',
+        { ...whole, sources: [{ ...catalog, answer: { ...answer, handedOn: 4 } }, ofWeb, ofOpen] },
+        { ...whole, sources: [catalog, ofWeb, ofOpen] },
+      ],
+      [
+        'droppedHits',
+        {
+          ...whole,
+          sources: [ofCatalog, { ...web, droppedHits: { ...dropped, host_cap: -1 } }, ofOpen],
+        },
+        { ...whole, sources: [ofCatalog, web, ofOpen] },
+      ],
+      [
+        // A store that completed has no failed read.
+        'readFailures',
+        { ...whole, sources: [ofCatalog, { ...shut, readFailures: ['empty'] }, ofOpen] },
+        { ...whole, sources: [ofCatalog, ofShut, ofOpen] },
+      ],
+      ['modelSteps', { ...whole, modelSteps: [lost, lost] }, { sources: whole.sources }],
+    ];
+    for (const [part, refused, left] of cases) {
+      expect(CoverageRecord.safeParse(refused).success, part).toBe(false);
+      expect(sound(refused), part).toStrictEqual({ kept: left, parts: [part] });
+      expect(CoverageRecord.safeParse(left).success, part).toBe(true);
+    }
+  });
+});
 
 describe('the coverage record (S§2.8)', () => {
   let w: World;

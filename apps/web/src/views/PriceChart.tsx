@@ -56,7 +56,9 @@ export default function PriceChart({
             stroke: colour,
             width: 2,
             points: { show: true, size: 5 },
-            value: (_u, v) => (v == null ? t.unknown : formatMoney(v, currency)),
+            // No point is pointed at: as uPlot says it of the time, not that the price is unknown.
+            value: (_u, v, _series, at) =>
+              at == null ? '--' : v == null ? t.unknown : formatMoney(v, currency),
           },
         ],
       },

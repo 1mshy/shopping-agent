@@ -18,6 +18,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-29 · A walk through the app in a browser, and the display defects it found (P2-W2)
+
+- Walked on the built app, with scripted shops and a scripted model on loopback, at 390 and 1280 px, light and dark: the wizard, a search and its board, cancel, "Watch this", the watch page in the states that could be scripted, alerts, Settings, the chat, the review queue. By keyboard only: the wizard, the review queue and a search as far as "Watch this". Not walked: a screen reader, a real phone, a browser other than Chrome, an OpenAI-compatible endpoint, a real webhook or ntfy receiver.
+- Mended: the answer to "Watch this" stands at its row and stays there (it stood at the top of the page, 1,090 px above the button on a phone); "Germany" is no longer cut to GE, Georgia, and a refused country, currency or language is told in plain words; radios beside their labels; a focus ring that is seen on a filled button; the channel form as one box; Diagnostics without words broken in the middle; no "unknown" in the chart's legend while no point is pointed at; "Log out" at the right edge on a wide page.
+- "USA" and "CAN" were cut to the right code by luck, and are now refused with those words. On a phone the last two columns of "Store fetches" need a sideways scroll.
+- **Found and not mended.** A push channel that refuses for good is told nowhere but by its Test button. A cancelled search says that it checked every store and that some timed out. The watch page does not say why a page that turned from new to refurbished raises no alert. The Watches list says "active" of a watch whose shop fails at every read, and neither it nor the head of the watch page tells that another product stands at the address. The drop rule cannot be switched off: emptied, it comes back as 5 % after "Rules saved.". About fifteen smaller ones are in the walk's report.
+
 ### 2026-12-25 · Under each answer: what its searches looked for, and whose words those are (P2-8d-f29)
 
 - The owner agreed that searches the chat chose itself are shown, labelled as its own. The page now says it, not the model: under each answer its searches by number (as before), the words in quotes, "(words you typed)" or "(the assistant’s wording, not exactly yours)" or no label where code cannot be certain, and what became of each. Spec 5.7 and 5.12. No migration; old conversations have it too.
@@ -47,6 +54,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The missing test is there: a chat test fails when a carried condition counts reads of an ended word, and when one listing's ended word leaves out another's reads. 37 single breaks, 15 of them the reviewer's, 36 caught; the one left (the listing's id in the look-up) changes no result, since the rule goes by time alone.
 - Found, not mended: the rows of a carried search and of a carried watch list still say the other product's stock as of then; `get_listing`'s own answer has the same mix under `last_search`; and **with the clock set back after the word and before the next check, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product**, which touches watches and alerts.
 - Not verified: anything with a real model.
+
+### 2026-12-29 · A miscount in the coverage record costs the count, not the search (P2-V3-f1)
+
+- The review of P2-V3 found that a search whose Catalog counts do not add up never ends: its record is refused, so its end cannot be written. No search does this today; a later change that miscounts would.
+- Now each optional part of the record is checked before the end is written. One that is refused is left out, with an error in the log that names the part (`coverage_part_refused`), and the search ends as it would have. The same few lines cover all four such parts: the Catalog's counts, an engine's dropped hits, a shop's failed reads and the model steps lost. By reading the code, none of the other three can be refused today either.
+- Shown with a count broken on purpose (listings past two a shop not counted), on the review's 749 made-up searches. On main the first one does not end. Here all end, with the same requests, reads, rows, status, events and boards as unbroken main; 207 lose their counts, each with its line in the log. Unbroken, 0 of 749 differ from main, logs included.
+- What this does not cover: a miscount that still adds up is stored as before, and a refusal of what every record must hold (a source's own fields, more than 500 sources) still stops the end.
+- The missing test for offers past the most leads an answer gives (`over_cap`) is there; it fails when they are not counted.
 
 ### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
 
