@@ -134,14 +134,18 @@ const asksOf = (id: number) =>
   tmp.db.orm.select().from(schema.watchListing).where(eq(schema.watchListing.listingId, id)).get()
     ?.asks;
 
+/** Another version of the page chosen on the card of `n`, and both followed; it is not read yet. */
+async function followToo(watch: number, n: number, label: string) {
+  const seen = listingRow(tmp.db, n)?.variantsSeen?.seen ?? [];
+  const key = seen.find((s) => s.label.includes(label))?.key;
+  const chosen = await act(watch, n, 'variant', { key });
+  await act(watch, n, 'track');
+  return (chosen as { listing: WatchListingView }).listing.listingId;
+}
 /** The page pasted at its new version, the refurbished one chosen on its card, and both followed. */
 async function followBoth() {
   const { watch, id: n } = await pasted(BOTH);
-  const seen = listingRow(tmp.db, n)?.variantsSeen?.seen ?? [];
-  const key = seen.find((s) => s.label.includes('Refurbished'))?.key;
-  const chosen = await act(watch, n, 'variant', { key });
-  const r = (chosen as { listing: WatchListingView }).listing.listingId;
-  await act(watch, n, 'track');
+  const r = await followToo(watch, n, 'Refurbished');
   expect(await read(r, BOTH)).toBe('read');
   return { watch, n, r };
 }
@@ -303,6 +307,42 @@ describe('the address answers with another product', () => {
       expect([asksOf(n), asksOf(r), await next()]).toEqual([1, asks, then]);
     },
   );
+
+  it('the page came back, and the new one is left last by "Wrong match": its word ends too', async () => {
+    const { watch, n, r } = await followBoth();
+    await read(r, HERE);
+    await act(watch, r, 'exclude');
+    expect(asksOf(r)).toBe(1);
+    expect(await read(n, BOTH)).toBe('read');
+    await answersSo(n, NOT_FOUND);
+    const next = await replacement(watch);
+    await act(watch, n, 'wrong-match');
+    expect([asksOf(n), asksOf(r), await next()]).toEqual([1, null, 'held']);
+  });
+
+  it('a last version that was never read ends no word', async () => {
+    const { watch, id: n } = await pasted(BOTH);
+    const r = await followToo(watch, n, 'Refurbished');
+    await read(n, HERE);
+    await act(watch, n, 'exclude');
+    await act(watch, r, 'exclude');
+    expect([asksOf(n), asksOf(r)]).toEqual([1, 1]);
+  });
+
+  it('the page came back: only the word kept because of another product ends', async () => {
+    const all = product(900, 'Widget', ['New', 'Refurbished', 'Open Box']);
+    const { watch, id: n } = await pasted(all);
+    const r = await followToo(watch, n, 'Refurbished');
+    const o = await followToo(watch, n, 'Open Box');
+    expect(await read(r, all)).toBe('read');
+    await answersSo(o, NOT_FOUND);
+    await read(r, HERE);
+    for (const id of [o, r]) await act(watch, id, 'exclude');
+    expect([isGone(o), asksOf(o), asksOf(r)]).toEqual([true, 1, 1]);
+    expect(await read(n, all)).toBe('read');
+    await act(watch, n, 'exclude');
+    expect([asksOf(n), asksOf(o), asksOf(r)]).toEqual([1, 1, null]);
+  });
 
   it('"This is still my product": its reads speak while the word holds, and no longer', async () => {
     const { watch, id } = await pasted(product(900, 'Widget'));

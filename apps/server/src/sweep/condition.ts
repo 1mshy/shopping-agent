@@ -222,7 +222,8 @@ type OwnRow = ReturnType<typeof ownPageOf>[number];
 
 /**
  * The last version is left. One they tidied because the address named another product has no word any
- * more where this one's page was read well after that: it was there again, and they did not go back to it.
+ * more where this one's page was read well after that: the page was there again, and they did not go
+ * back to it. So too where the page came back without the tidied version (S§5.8 "Known misses").
  */
 function endReturned(db: Database, last: OwnRow, others: readonly OwnRow[]): void {
   const { watchListing } = schema;
