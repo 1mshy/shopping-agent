@@ -256,6 +256,17 @@ describe('the address answers with another product', () => {
       expect([asksOf(n), asksOf(r)]).toEqual([1, null]);
     });
 
+    it('"Read it again" after that: nothing is known of the page until its next read', async () => {
+      const { watch, n, r } = await followBoth();
+      await answersSo(r, NOT_FOUND);
+      await answersSo(r, HERE);
+      expect([causeOf(r), isGone(r)]).toEqual(['other_id_here', true]);
+      await act(watch, r, 'unblock');
+      expect([causeOf(r), isGone(r)]).toEqual([null, false]);
+      await act(watch, r, 'exclude');
+      expect([asksOf(n), asksOf(r)]).toEqual([1, null]);
+    });
+
     it('"This is still my product" makes the card alive, until the shop names a third one', async () => {
       const { watch, r } = await followBoth();
       await read(r, HERE);
