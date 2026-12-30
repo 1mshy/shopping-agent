@@ -31,7 +31,7 @@ import {
   LanguageTag,
   MinorUnitCurrency,
 } from '@agentic-dasher/shared';
-import { type CatalogCache, createCatalogCache } from './cache.ts';
+import { type CatalogCache, type CatalogReturned, createCatalogCache } from './cache.ts';
 import { CATALOG_METADATA_HOLD_MS, type CatalogLead } from './lead.ts';
 import {
   type CatalogTicketIssuer,
@@ -147,6 +147,8 @@ export interface CatalogCoverage {
   readonly leads: number;
   /** Offers not made leads, by reason. */
   readonly dropped: CatalogDropCounts;
+  /** How much the Catalog returned; null when it gave no answer that could be read. */
+  readonly returned: CatalogReturned | null;
 }
 
 /** The settings error that switches the source off (S§5.3): it names Shopify's code. */
@@ -278,6 +280,7 @@ function coverage(
     timedOut: false,
     leads: 0,
     dropped: NO_DROPS,
+    returned: null,
     ...rest,
   };
 }
@@ -543,9 +546,10 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
   const answered = (
     leads: readonly CatalogLead[],
     dropped: CatalogDropCounts,
+    returned: CatalogReturned,
     servedFrom: 'network' | 'cache',
   ): CatalogOutcome => {
-    const cov = coverage(true, { completed: true, leads: leads.length, dropped });
+    const cov = coverage(true, { completed: true, leads: leads.length, dropped, returned });
     return leads.length > 0
       ? { kind: 'leads', leads, servedFrom, coverage: cov }
       : { kind: 'no_leads', servedFrom, coverage: cov };
@@ -623,9 +627,10 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
     );
     Object.freeze(leads);
     Object.freeze(dropped);
-    cache.set(key, leads, dropped);
+    const returned = Object.freeze({ products: reply.products.length, total: reply.total });
+    cache.set(key, leads, dropped, returned);
     remember(leads, since);
-    return answered(leads, dropped, 'network');
+    return answered(leads, dropped, returned, 'network');
   }
 
   const source: CatalogSource = Object.freeze({
@@ -668,7 +673,9 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
           profileUrl,
         ]);
         const cached = cache.get(key);
-        if (cached !== null) return answered(cached.leads, cached.dropped, 'cache');
+        if (cached !== null) {
+          return answered(cached.leads, cached.dropped, cached.returned, 'cache');
+        }
         if (resting(unreachableUntilTick)) {
           return failed(
             'profile_unreachable',
