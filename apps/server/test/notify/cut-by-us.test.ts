@@ -279,11 +279,17 @@ describe('a push on its way when the machine sleeps or its clock is put forward'
 
   it('a queue that a slow receiver does not finish in 5 min loses none, with no sleep at all', async () => {
     const { tmp, sent, events, channel, recordAlert, ...w } = world();
-    const { delivery, receivers, startServer, until } = w;
+    const { receivers, startServer, until } = w;
     const hook = channel('webhook', 'hook');
     await startServer(receivers(() => ({ afterMs: 9 * SEC })));
     for (let i = 0; i < 40; i++) recordAlert();
-    const states = () => events.map((_, i) => delivery(i, hook)?.state);
+    // The table is read once a second, not once a second for each of the 40: that was most of this
+    // test's time, and past its 5 s on a busy machine.
+    const states = () => {
+      const rows = deliveriesOf(tmp.db).filter((d) => d.channelId === hook);
+      const byEvent = new Map(rows.map((d) => [d.eventId, d.state]));
+      return events.map((id) => byEvent.get(id));
+    };
     await until(() => states().every((s) => s === 'accepted'), 600);
     expect(states()).toEqual(events.map(() => 'accepted'));
     expect(runsOf(tmp.db, 'notify-outbox').filter((r) => r.status === 'timed_out')).toHaveLength(1);

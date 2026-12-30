@@ -1,5 +1,6 @@
 export { DEFAULT_PROFILE_ID, ensureDefaultProfile } from './bootstrap.ts';
 export {
+  type MigrateOptions,
   type Migration,
   MigrationError,
   type MigrationErrorCode,
