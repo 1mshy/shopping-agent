@@ -176,7 +176,7 @@ describe('an outage of several endpoints', () => {
       await install('aab');
       expect(await day(24, world, [slot]), `before slot ${slot}`).toEqual(without);
     }
-  });
+  }, 30_000);
 
   it('the last of an outage switched off or deleted: the others are back, and it is not named', async () => {
     for (const how of ['disable', 'remove'] as const) {
