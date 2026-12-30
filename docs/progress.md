@@ -48,6 +48,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Found, not mended: the rows of a carried search and of a carried watch list still say the other product's stock as of then; `get_listing`'s own answer has the same mix under `last_search`; and **with the clock set back after the word and before the next check, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product**, which touches watches and alerts.
 - Not verified: anything with a real model.
 
+### 2026-12-29 · A channel's secret stays with its server, answers are read up to a cap, plain text in notices, response headers (P2-X3)
+
+- **A channel's secret goes only to the server it was given for** (scheme, host and port). Move a channel to another address without typing a new secret and the stored one is cleared. The form says so while the address is typed, and the channel's card says after the Save that it has to be given again. Every sequence of up to three changes to an ntfy and a webhook channel (2,220): 0 secrets sent to another server, none missing where it belongs.
+- **Of a channel's answer the first 64 KiB are read**, the rest is dropped. `Retry-After` is honoured as before. The secret is taken out of an answer's text before that text is cut to length.
+- **A shop's text in a notice or an alert is plain text:** without the controls that open or close a text direction, and with a space for other control characters. Right-to-left titles keep their own marks. 200,000 generated messages without such characters are the same as before, byte for byte.
+- **Every answer of the server carries a content security policy** and three other headers (spec 5.15). The built app was walked in a browser on loopback against scripted shops and a scripted model: first setup, market and model steps, sign-in and out, watches, a watch's history chart, alerts, search with its live stream, the chat with its stream, the review queue with a download, settings with every form open, diagnostics. 0 violations; a script, a style and a picture put in on purpose were each refused and reported.
+- The walk found one on its first page: the schema library asks at start whether it may make code from text. It is now told not to, before any schema is made (`@agentic-dasher/shared/no-eval`, the first import of `main.tsx`); a test fails when that is not so.
+- Consequences: an alert that waits when a channel moves goes to the new address without the secret, and a receiver that refuses it (401) ends it there; the feed keeps it. http to https on the same host is another server too. The card's sentence is gone after a reload. The app can no longer be shown in a frame of another site, a home dashboard for example. The development server of the web app (Vite) does not send the headers.
+- Not verified: a browser other than Chrome, and an install behind a proxy that sets headers of its own.
+
 ### 2026-12-29 · The corpus baseline taken again (P2-G1-f5)
 
 - `evals/gates/baseline.json` was last taken at PR 123 (2026-12-23). The corpus drill therefore failed on main `a2f084e0`: all 991 cases it held were there, unchanged and passing, but the corpus harness and two area folders had been edited since, and 12 cases were not counted.

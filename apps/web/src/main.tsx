@@ -1,3 +1,5 @@
+// First of all imports: it holds for schemas made after it.
+import '@agentic-dasher/shared/no-eval';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
