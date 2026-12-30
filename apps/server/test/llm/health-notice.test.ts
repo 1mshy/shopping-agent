@@ -8,22 +8,26 @@ const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 const ROLES = ['planner', 'judge', 'chat', 'browse'];
 
 const NAMES = 'ABCD';
-/** An endpoint on the server `s`; `word`: down or up as found, + when the last word told is "down". */
+/**
+ * An endpoint on the server `s`; `word`: down or up as found, + when the last word told is "down",
+ * - when that was told and a later notice has left it out.
+ */
 function member(
   id: number,
-  word: 'down' | 'down+' | 'up' | 'up+',
+  word: 'down' | 'down+' | 'down-' | 'up' | 'up+' | 'up-',
   minutes = 0,
   over: Partial<Member> & { reason?: DownReason | null } = {},
 ): Member {
   const { reason = 'unreachable', ...rest } = over;
   const down = word.startsWith('down');
-  const told = word.endsWith('+');
+  const leftOut = word.endsWith('-') ? ({ leftOut: true } as const) : {};
+  const told = word.endsWith('+') || word.endsWith('-');
   return {
     id,
     server: 's',
     role: ROLES[id - 1] ?? '',
     name: NAMES[id - 1] ?? '',
-    state: down || told ? { down, reason, since: ago(minutes), told } : null,
+    state: down || told ? { down, reason, since: ago(minutes), told, ...leftOut } : null,
     seen: true,
     missedOnce: false,
     ...rest,
@@ -71,6 +75,15 @@ describe('when a notice is due', () => {
     expect(due([member(1, 'down+', 90), member(2, 'down', 15), member(3, 'down', 0, other)])).toBe(
       '2,3/',
     );
+  });
+
+  it('after an hour for one that is down and that a later notice has left out', () => {
+    expect(due([member(1, 'down-', 45)])).toBe(null);
+    expect(due([member(1, 'down-', 60)])).toBe('1/');
+    // Sooner with whatever else is told, and it is no outage that is still on.
+    expect(due([member(1, 'down-', 15), member(2, 'down', 0)])).toBe('1,2/');
+    // Its "back" is owed as ever: an older notice says that it is down.
+    expect(due([member(1, 'up-', 0)])).toBe('/1');
   });
 
   it('is of nothing for one that went down and is back before it was told', () => {

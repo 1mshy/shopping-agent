@@ -877,13 +877,9 @@ it('an endpoint switched off during its outage and on again: a call that worked 
   };
   await slot();
   await breaker?.recordSuccess();
-  // Its record and last probe stay: only the switch is turned, so nothing resets what is held.
-  const T = schema.llmEndpoint;
-  const turn = (disabledAt: string | null) =>
-    r.db.orm.update(T).set({ disabledAt }).where(eq(T.id, endpoint.id)).run();
-  turn(new Date(r.clock.now()).toISOString());
+  r.service.disable(endpoint.id);
   await slot();
-  turn(null);
+  r.service.enable(endpoint.id, {});
   r.route = onlyCalls(error(503));
   const sent = posts();
   await slot();

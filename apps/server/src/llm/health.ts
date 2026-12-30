@@ -39,7 +39,13 @@ import { createSqliteRunStore, type SqliteRunStore } from '../runs/index.ts';
 import type { JobDefinition } from '../scheduler/index.ts';
 import type { SecretBox } from '../secrets/index.ts';
 import { persistedBreaker } from './breaker.ts';
-import { type DownReason, HealthState, type Member, noticeDue } from './health-notice.ts';
+import {
+  type DownReason,
+  type HealthState,
+  healthOf,
+  type Member,
+  noticeDue,
+} from './health-notice.ts';
 import { healthProbe } from './health-probe.ts';
 import {
   capabilitiesOf,
@@ -129,7 +135,6 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
 
   const enabled = () =>
     db.orm.select().from(T).where(isNull(T.disabledAt)).orderBy(asc(T.id)).all();
-  const stateOf = (row: Row): HealthState | null => HealthState.safeParse(row.health).data ?? null;
 
   /** What a run finds out about one endpoint: its breaker first, then its server, then its model. */
   async function look(row: Row, signal: AbortSignal) {
@@ -138,7 +143,8 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
     const open = persistedBreaker(breaker).windowOpen();
     const key = readKey(secrets, row);
     const answer = open || key === 'unreadable' ? null : await ask(row, key, signal);
-    const asks = stateOf(row)?.down === true && row.workedAt === null && answer === 'answered';
+    const asks =
+      healthOf(row.health)?.down === true && row.workedAt === null && answer === 'answered';
     const probed = asks && key !== 'unreadable' && (await probe(row, key, signal));
     let reason: DownReason | null = null;
     if (open) reason = 'breaker_open';
@@ -151,7 +157,7 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
 
   /** The endpoint's state after this run, and the call that worked, unless something newer is known. */
   function judge(current: Row, { row, reason, probed, missedOnce }: Seen, at: number) {
-    const was = stateOf(current);
+    const was = healthOf(current.health);
     const { workedAt } = current;
     const after = { workedAt: reason !== null && workedAt === row.workedAt ? null : workedAt };
     // One run that could not reach it is not evidence yet, of an outage or of a recovery.
@@ -160,9 +166,12 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
     const down = reason !== null || (was?.down === true && !probed && workedAt === null);
     if (down !== (was?.down ?? false)) {
       const told = was?.told ?? false;
-      return { ...after, health: down || told ? { down, reason, since: iso(at), told } : null };
+      // The keys in the schema's order: a state that has not changed is not written again.
+      const next: HealthState = { down, reason, since: iso(at), told };
+      if (was?.leftOut) next.leftOut = true;
+      return { ...after, health: down || told ? next : null };
     }
-    return { ...after, health: was === null ? null : { ...was, reason: was.reason ?? reason } };
+    return { ...after, health: was === null ? null : { ...was, reason: reason ?? was.reason } };
   }
 
   /** How many notices of the last 24 hours said "back": each key begins with its instant. */
@@ -189,15 +198,11 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
     const members: Member[] = [];
     for (const row of db.orm.select().from(T).orderBy(asc(T.id)).all()) {
       const { id, role, workedAt, health } = row;
-      if (row.disabledAt !== null) {
-        // A call that worked before it was switched off is no sign once it is on again.
-        if (workedAt !== null) writes.set(id, { workedAt: null, health });
-        continue;
-      }
+      if (row.disabledAt !== null) continue;
       const seen = found.get(id);
       // Switched off, deleted or pointed elsewhere while it was asked: the answer is not about it.
       const isSeen = seen !== undefined && sameConnection(row, seen.row);
-      const after = isSeen ? judge(row, seen, at) : { workedAt, health: stateOf(row) };
+      const after = isSeen ? judge(row, seen, at) : { workedAt, health: healthOf(health) };
       let state = after.health;
       // A clock set back: what began later than now begins now, or its wait would last as long again.
       if (state !== null && Date.parse(state.since) > at) state = { ...state, since: iso(at) };
@@ -221,7 +226,7 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
       db.orm.update(T).set(set).where(eq(T.id, id)).run();
     for (const [id, set] of writes) save(id, set);
     if (notice === null) return { down, notices: 0 };
-    const { downs, ups, text } = notice;
+    const { downs, ups, still, text } = notice;
     const ids = (of: readonly Member[]) => of.map((m) => m.id).join();
     // Two at one instant (a clock set back) are two notices.
     for (let ms = at; ; ms += 1) {
@@ -232,8 +237,16 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
       replaceWaitingHealth(db, recorded.event.id);
       break;
     }
-    for (const { id, state } of downs) save(id, { health: { ...state, told: true } });
     for (const { id } of ups) save(id, { health: null });
+    const named = new Set([...downs, ...still].map((m) => m.id));
+    // The switched off ones too: this notice leaves them out, and they can be on again.
+    for (const { id, health } of db.orm.select().from(T).all()) {
+      const state = healthOf(health);
+      if (state === null) continue;
+      const { leftOut: _, ...rest } = state;
+      if (named.has(id)) save(id, { health: { ...rest, told: true } });
+      else if (state.told) save(id, { health: { ...rest, leftOut: true } });
+    }
     for (const { id } of downs) log(`llm: health_down endpoint=${id}`);
     for (const { id } of ups) log(`llm: health_up endpoint=${id}`);
     return { down, notices: 1 };

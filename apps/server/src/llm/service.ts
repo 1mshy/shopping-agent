@@ -47,6 +47,7 @@ import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { immediate } from '../notify/store.ts';
 import type { SecretBox } from '../secrets/index.ts';
 import { persistedBreaker, type Trial } from './breaker.ts';
+import { switchedOn } from './health-notice.ts';
 import {
   adapterFor,
   BREAKER_RESET,
@@ -525,6 +526,7 @@ export function createLlmService(deps: LlmServiceDeps) {
                   }
                 : {}),
               ...(newKey || connection ? BREAKER_RESET : {}),
+              ...(on && !enabled ? switchedOn(must(id).health, t) : {}),
               // A probe that passed is model calls that worked (S§5.7 "The health check").
               ...(r === null ? {} : { workedAt: t }),
             })
@@ -559,7 +561,8 @@ export function createLlmService(deps: LlmServiceDeps) {
         unchanged(row);
         const t = bump(row);
         if (i.replace) switchOff(row.role, id);
-        db.orm.update(T).set({ disabledAt: null, updatedAt: t }).where(eq(T.id, id)).run();
+        const set = { disabledAt: null, updatedAt: t, ...switchedOn(must(id).health, t) };
+        db.orm.update(T).set(set).where(eq(T.id, id)).run();
       });
       return view(id);
     },

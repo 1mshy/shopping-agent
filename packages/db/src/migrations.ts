@@ -2018,9 +2018,10 @@ ALTER TABLE llm_endpoint ADD COLUMN worked_at TEXT CHECK (
   worked_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', worked_at) IS worked_at
 );
 
--- What the health job holds the endpoint to be: {"down", "reason", "since", "told"}. \`down\`: as last
--- found; \`reason\`: why it went down, null where that is not known; \`since\`: when that began;
--- \`told\`: whether the last notice about it said "down". NULL: up, and nothing was told that is not so.
+-- What the health job holds the endpoint to be: {"down", "reason", "since", "told", "leftOut"}. \`down\`:
+-- as last found; \`reason\`: why, as last found, null where that is not known; \`since\`: when that began;
+-- \`told\`: whether the last notice that named it said "down"; \`leftOut\`: true where a later notice has
+-- not named it. NULL: up, and nothing was told that is not so.
 ALTER TABLE llm_endpoint ADD COLUMN health_json TEXT CHECK (
   health_json IS NULL OR (json_valid(health_json) AND json_type(health_json) = 'object')
 );

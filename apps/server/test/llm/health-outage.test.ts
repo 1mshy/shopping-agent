@@ -62,6 +62,9 @@ const fails = async (role: (typeof ROLES)[number], n = 3) => {
     if (!(await breaker?.isOpen())) await breaker?.recordFailure('server_error');
   }
 };
+const works = async (role: (typeof ROLES)[number]) => {
+  await r.service.forRole(role)?.breaker.recordSuccess();
+};
 
 describe('an outage of several endpoints', () => {
   /** Slots of 15 minutes from 1; `at` changes the world before a slot. What was said, by slot. */
@@ -194,6 +197,122 @@ describe('an outage of several endpoints', () => {
     }
   });
 
+  const judgeFails = () => {
+    broken.models.add('judge-1');
+    return fails('judge');
+  };
+  const judgeWorks = () => {
+    broken.models.delete('judge-1');
+    return works('judge');
+  };
+
+  it('told down, left out of a newer notice while its "back" waits, and down again: told again', async () => {
+    await install('ab');
+    const said = await day(14, {
+      1: judgeFails,
+      2: judgeWorks,
+      3: judgeFails,
+      4: judgeWorks,
+      5: () => {
+        broken.models.add('planner-1');
+        return fails('planner');
+      },
+      6: judgeFails,
+    });
+    expect(said).toEqual(['1: down 2', '2: up 2', '3: down 2', '5: down 1', '10: down 2']);
+    expect(notices().at(-1)?.text).toMatch(
+      /^The judge model "judge" is down too: .* Still down: the planner model "planner"/,
+    );
+  });
+
+  it('told down, switched off, left out of a newer notice, on again and still down: told again', async () => {
+    await install('ab');
+    const said = await day(14, {
+      1: judgeFails,
+      2: () => r.service.disable(2),
+      3: () => fails('planner'),
+      4: () => works('planner'),
+      5: () => r.service.enable(2, {}),
+    });
+    expect(said).toEqual(['1: down 2', '3: down 1', '4: up 1', '9: down 2']);
+  });
+
+  it('told down, off and on again with no notice between: not told twice, and back once it works', async () => {
+    await install('ab');
+    const said = await day(14, {
+      1: judgeFails,
+      2: () => r.service.disable(2),
+      4: () => r.service.enable(2, {}),
+      12: () => broken.models.clear(),
+    });
+    expect(said).toEqual(['1: down 2', '12: up 2']);
+  });
+
+  it('two that fail in turn, each left out of the notice about the other, are not told each time', async () => {
+    await install('ab');
+    const at = Object.fromEntries(
+      Array.from({ length: 96 }, (_, k) => [
+        k + 1,
+        async () => {
+          await (k % 2 === 0 ? judgeWorks() : judgeFails());
+          await (k % 2 === 0 ? fails('planner') : works('planner'));
+        },
+      ]),
+    );
+    expect((await day(96, at)).length).toBeLessThanOrEqual(6);
+  }, 30_000);
+
+  for (const [how, between] of [
+    ['over some runs', 4],
+    ['between two runs', 0],
+  ] as const) {
+    it(`a "back" that waits is not said after a switch-off ${how} until a call works again`, async () => {
+      await install('ab');
+      const off = () => r.service.disable(2);
+      const on = () => {
+        broken.models.add('judge-1');
+        r.service.enable(2, {});
+      };
+      const said = await day(26, {
+        ...{ 1: judgeFails, 2: judgeWorks, 3: judgeFails, 4: judgeWorks },
+        ...(between === 0 ? { 5: () => [off(), on()] } : { 5: off, [5 + between]: on }),
+        18: () => broken.models.clear(),
+      });
+      // Its "back" is the day's second, so it stands an hour.
+      expect(said).toEqual(['1: down 2', '2: up 2', '3: down 2', '22: up 2']);
+    });
+  }
+
+  it('a "back" that waits goes with an endpoint that is deleted, not to a new one', async () => {
+    await install('a');
+    const plannerFails = () => fails('planner');
+    const plannerWorks = () => works('planner');
+    const said = await day(14, {
+      ...{ 1: plannerFails, 2: plannerWorks, 3: plannerFails, 4: plannerWorks },
+      5: async () => {
+        r.service.remove(1);
+        await r.service.create(localEndpoint({ role: 'planner', model: 'planner-2' }), signal());
+      },
+    });
+    expect(said).toEqual(['1: down 1', '2: up 1', '3: down 1']);
+  });
+
+  it('gives the newest reason found, and a reason that changes is no notice of its own', async () => {
+    await install('aa');
+    const said = await day(12, {
+      1: () => fails('planner'),
+      2: () => broken.servers.add('a'),
+      // The server is up again and refuses the key.
+      4: () => {
+        r.route = error(401);
+      },
+    });
+    expect(said).toEqual(['1: down 1', '7: down 2']);
+    expect(notices()[1]?.text).toBe(
+      'The judge model "judge" is down too: it refused the stored key. Still down: the planner model "planner" (it refused the stored key).',
+    );
+  });
+
   // An endpoint that answers the probe and fails every call of a person's, a search before every
   // second slot (the review of PR 115: 32, 48 and 97 notices a day).
   for (const [calls, most] of [
@@ -277,6 +396,36 @@ describe('a call that worked', () => {
     r.route = unreachable;
     await health().handler(context());
     expect(worked()).toBe(null);
+  });
+
+  it('that ends while a run is out is newer than what that run finds', async () => {
+    await install('a');
+    r.route = () => {
+      r.clock.advance(MINUTE);
+      void r.service.forRole('planner')?.breaker.recordSuccess();
+      return json({}, 401);
+    };
+    const before = worked();
+    await health().handler(context());
+    expect(worked()).toBe(at());
+    expect(worked()).not.toBe(before);
+    // The next run finds the same with no call between, and that call is the older evidence.
+    r.route = error(401);
+    await health().handler(context());
+    expect(worked()).toBe(null);
+  });
+
+  it('is "Probe again" too, if it passes', async () => {
+    await install('a');
+    await r.service.forRole('planner')?.breaker.recordFailure('server_error');
+    r.clock.advance(MINUTE);
+    r.route = error(503);
+    await r.service.probe(1, signal());
+    expect(worked()).toBe(null);
+    r.clock.advance(MINUTE);
+    r.route = endpoints();
+    await r.service.probe(1, signal());
+    expect(worked()).toBe(at());
   });
 
   it('is the save’s own probe too, and a save whose probe did not pass changes nothing', async () => {
