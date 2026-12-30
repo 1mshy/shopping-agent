@@ -895,8 +895,12 @@ describe("a page the endpoint has called another product's, while it is silent (
 
     it('is no sooner than a Retry-After allows', async () => {
       const id = await named();
-      const limited = { met: { kind: 'rate_limited', rung: 'api', retryAfterMs: 45 * MIN } } as const;
-      expect(await read(id, { ...led, js: limited })).toMatchObject({ cause: 'other_id_elsewhere' });
+      const limited = {
+        met: { kind: 'rate_limited', rung: 'api', retryAfterMs: 45 * MIN },
+      } as const;
+      expect(await read(id, { ...led, js: limited })).toMatchObject({
+        cause: 'other_id_elsewhere',
+      });
       expect(wait(id)).toBe(45 * MIN);
     });
 
