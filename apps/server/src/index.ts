@@ -24,6 +24,7 @@ import { createSecretBox, KEY_FILE_NAME, loadOrCreateKey } from './secrets/index
 import { createSettingsService, userMarket } from './settings/index.ts';
 import { createSite } from './site.ts';
 import { createWatchRoutes, createWatchService, watchLookupJob } from './watches/index.ts';
+import { findWebPage } from './web-page.ts';
 
 const startedAt = Date.now();
 /** Ends a start that a person can mend, with what to do and no stack. */
@@ -154,6 +155,8 @@ function logFailure(error: unknown, context: string): void {
   console.error(`${context}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
+const webPage = findWebPage(config.webRoot);
+
 const api = createApp({
   version: config.version,
   startedAt,
@@ -161,6 +164,7 @@ const api = createApp({
   dbOk: () => db.ping(),
   rssBytes: () => process.memoryUsage.rss(),
   now,
+  webBuild: () => webPage?.build() ?? null,
   rungs: AVAILABLE_RUNGS,
   allowedHosts: config.allowedHosts,
   jobs: () =>
@@ -223,7 +227,7 @@ const api = createApp({
   },
 });
 
-const site = createSite(api, config.webRoot);
+const site = createSite(api, config.webRoot, webPage);
 
 const server = serve({ fetch: site.fetch, port: config.port, hostname: config.host }, (info) => {
   console.info(
