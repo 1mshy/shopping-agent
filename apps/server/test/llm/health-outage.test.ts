@@ -528,7 +528,7 @@ describe('health notices that wait on a push channel', () => {
   });
 });
 
-it('a clock set back: what waits an hour waits at most an hour from then', async () => {
+it('a clock set back while a "down" waits for its hour: told at the next run', async () => {
   await install('aa');
   r.route = route;
   broken.servers.clear();
@@ -548,6 +548,6 @@ it('a clock set back: what waits an hour waits at most an hour from then', async
     waited.push(notices().length);
   }
   expect(notices().map((n) => saidBy(n.key))).toEqual(['down 1', 'down 2']);
-  expect(waited).toHaveLength(5);
+  expect(waited).toHaveLength(1);
   expect(rowOf(r.db, 2)?.health).toMatchObject({ down: true, told: true });
 });

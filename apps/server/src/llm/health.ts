@@ -43,6 +43,7 @@ import {
   type DownReason,
   type HealthState,
   healthOf,
+  LATER_CHANGE_MS,
   type Member,
   noticeDue,
 } from './health-notice.ts';
@@ -204,8 +205,11 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
       const isSeen = seen !== undefined && sameConnection(row, seen.row);
       const after = isSeen ? judge(row, seen, at) : { workedAt, health: healthOf(health) };
       let state = after.health;
-      // A clock set back: what began later than now begins now, or its wait would last as long again.
-      if (state !== null && Date.parse(state.since) > at) state = { ...state, since: iso(at) };
+      // A clock set back to before it began: how long it has stood is not known. A "down" has waited
+      // long enough, and is told now; a "back" begins now, or its wait would last as long again.
+      if (state !== null && Date.parse(state.since) > at) {
+        state = { ...state, since: iso(state.down ? at - LATER_CHANGE_MS : at) };
+      }
       if (after.workedAt !== workedAt || JSON.stringify(state) !== JSON.stringify(health)) {
         writes.set(id, { workedAt: after.workedAt, health: state });
       }
