@@ -195,7 +195,8 @@ export const CoverageSource = z.discriminatedUnion('kind', [
 ]);
 export type CoverageSource = z.infer<typeof CoverageSource>;
 
-function sourceKey(s: CoverageSource): string {
+/** What makes two entries the same source. */
+export function coverageSourceKey(s: CoverageSource): string {
   switch (s.kind) {
     case 'catalog':
       return 'catalog';
@@ -215,20 +216,26 @@ export const LOST_STEP_ENDS = ['cut', 'failed'] as const;
 const LostStep = z.strictObject({ step: z.enum(MODEL_STEPS), ended: z.enum(LOST_STEP_ENDS) });
 export type LostStep = z.infer<typeof LostStep>;
 
+/** The most sources one record holds. */
+export const MAX_COVERAGE_SOURCES = 500;
+
 /**
  * Every source of one search, each once. Totals are derived from the entries, never stored.
  * `modelSteps` names each model step that was due and gave no answer (P2-F7); absent when every one
- * that was due answered.
+ * that was due answered. `sourcesLeftOut` (P2-V3-f2) is how many sources are missing from `sources`,
+ * their entries refused by this schema or past its most: a count over `sources` can be too low then.
+ * Absent when none is, and in a record from before it.
  */
 export const CoverageRecord = z.strictObject({
   sources: z
     .array(CoverageSource)
-    .max(500)
-    .refine((all) => new Set(all.map(sourceKey)).size === all.length, 'each source once'),
+    .max(MAX_COVERAGE_SOURCES)
+    .refine((all) => new Set(all.map(coverageSourceKey)).size === all.length, 'each source once'),
   modelSteps: z
     .array(LostStep)
     .min(1)
     .refine((all) => new Set(all.map((s) => s.step)).size === all.length, 'each step once')
     .optional(),
+  sourcesLeftOut: z.int().positive().optional(),
 });
 export type CoverageRecord = z.infer<typeof CoverageRecord>;

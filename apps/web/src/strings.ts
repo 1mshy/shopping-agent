@@ -722,6 +722,9 @@ export const t = {
     coverageNoPrice: (n: number) => `No verified price: ${n} store${n === 1 ? '' : 's'}`,
     coverageUnverified: (n: number) => `Found without a verified price: ${n}`,
     coverageTimedOut: (n: number) => `Timed out: ${n}`,
+    /** The coverage record's `sourcesLeftOut`. */
+    coverageLeftOut: (n: number) =>
+      `An error in this app left ${n} source${n === 1 ? '' : 's'} out of these counts, so they can be too low`,
     coverageEngineLate: (engine: string) => `Search engine "${engine}" did not answer in time`,
     coverageMarketplaceLate: (id: string) => `Marketplace "${id}" did not answer in time`,
     coverageCatalogLate: 'The Shopify catalog did not answer in time',
