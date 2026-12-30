@@ -1,5 +1,6 @@
 import { defineArea } from '../../harness.ts';
 import { comparableCases } from './cases/comparable.ts';
+import { confirmationCases } from './cases/confirmation.ts';
 import { dropCases } from './cases/drop.ts';
 import { repeatCases } from './cases/repeat.ts';
 import { targetCases } from './cases/target.ts';
@@ -19,6 +20,7 @@ export const area = defineArea<PriceAlertCase>({
     'README.md "Alerts" (680-726) and the wake-recovery notes (1176-1190)',
     'docs/spec.md S§5.8 Alert rules, S§2 invariants 10 and 11',
     'docs/progress.md 2026-11-23 "Owner rulings on the Phase 1 questions" (alert price, inclusive threshold, confirming read) and "Settled by the orchestrator" (rung, per-watch cooldown, even-count median)',
+    'docs/progress.md 2026-12-29 "A failed check between two low reads no longer keeps a drop from being told" (P2-S5, PR 135)',
   ],
-  cases: [...targetCases, ...dropCases, ...comparableCases, ...repeatCases],
+  cases: [...targetCases, ...dropCases, ...comparableCases, ...repeatCases, ...confirmationCases],
 });

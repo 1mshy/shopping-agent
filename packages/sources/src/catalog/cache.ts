@@ -13,6 +13,14 @@
 import { CATALOG_METADATA_HOLD_MS, CATALOG_PRICE_HOLD_MS, type CatalogLead } from './lead.ts';
 import type { CatalogDropCounts } from './wire.ts';
 
+/** How much the Catalog returned (P2-V3): counts, for the coverage record. */
+export interface CatalogReturned {
+  /** The products in the answer, before any was dropped. */
+  readonly products: number;
+  /** How many it said it has for the query; null when it did not say. */
+  readonly total: number | null;
+}
+
 /** Searches held at once; the oldest goes first. */
 export const CATALOG_CACHE_MAX_ENTRIES = 200;
 
@@ -22,6 +30,7 @@ interface Entry {
   leads: readonly CatalogLead[];
   priced: boolean;
   readonly dropped: CatalogDropCounts;
+  readonly returned: CatalogReturned;
 }
 
 export interface CachedSearch {
@@ -30,12 +39,18 @@ export interface CachedSearch {
   /** False once the Catalog's price and availability are past their 10 minutes. */
   readonly priced: boolean;
   readonly dropped: CatalogDropCounts;
+  readonly returned: CatalogReturned;
 }
 
 export interface CatalogCache {
   get(key: string): CachedSearch | null;
   /** Stores a copy of `leads`, frozen, as fetched now. */
-  set(key: string, leads: readonly CatalogLead[], dropped: CatalogDropCounts): void;
+  set(
+    key: string,
+    leads: readonly CatalogLead[],
+    dropped: CatalogDropCounts,
+    returned: CatalogReturned,
+  ): void;
   readonly size: number;
 }
 
@@ -62,15 +77,16 @@ export function createCatalogCache(
     get(key) {
       expire(monotonic());
       const entry = entries.get(key);
-      return entry === undefined
-        ? null
-        : { leads: entry.leads, priced: entry.priced, dropped: entry.dropped };
+      if (entry === undefined) return null;
+      const { leads, priced, dropped, returned } = entry;
+      return { leads, priced, dropped, returned };
     },
-    set(key, leads, dropped) {
+    set(key, leads, dropped, returned) {
       const tick = monotonic();
       expire(tick);
       entries.delete(key);
-      entries.set(key, { since: tick, leads: Object.freeze([...leads]), priced: true, dropped });
+      const held = Object.freeze([...leads]);
+      entries.set(key, { since: tick, leads: held, priced: true, dropped, returned });
       for (const oldest of entries.keys()) {
         if (entries.size <= maxEntries) break;
         entries.delete(oldest);

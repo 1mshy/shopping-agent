@@ -175,6 +175,26 @@ export const restockCases: readonly RestockCase[] = [
     notes: `${PRED} The test's middle read is StoreResult(error="bot challenge"); in_stock stayed False and the next in-stock read set last_restocked_at.`,
   },
   {
+    id: 'return-at-another-price-after-a-failed-read-fires',
+    what: 'A failed read between sold out and back asks no agreement of the two prices',
+    input: oneListing([
+      seen(501, '08:00', 'out'),
+      failed('08:30'),
+      seen(502, '09:00', 'in', { price: 12900 }),
+    ]),
+    expected: { ...back(502, '09:00'), price: cad(12900) },
+    from: [
+      SPEC_RESTOCK,
+      {
+        how: 'spec',
+        ref: 'docs/progress.md 2026-12-29, P2-S5 (PR 135; the orchestrator, open to the owner), beside the 1% that two low reads need across a failed one: "The restock rule is not changed."',
+      },
+    ],
+    specDerived: true,
+    notes:
+      'Added for P2-S5: sold out at 11900, a failed read, back at 12900, 8.4% dearer. The 1% is a condition of a drop only. failed-read-between-out-and-in-keeps-the-restock has one price on both sides and would not show it.',
+  },
+  {
     id: 'unknown-stock-read-between-out-and-in-keeps-the-restock',
     what: 'A priced read that says nothing about stock leaves the sold-out state in place',
     input: oneListing([
