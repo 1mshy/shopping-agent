@@ -107,6 +107,22 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Tests for the review's gaps (the lock, a page that is only failing, paused watches and gone pages in the fill, the two sentences on watches from before the upgrade) and for each meeting place. 34 single changes: 27 caught, 7 not, all among those the review found no difference for or no way to reach. The second review made 13 more: 11 caught, and the two left have a test each now.
 - Next, P2-C2-f3: counting "another product found here" as an ended page at the press, and cost C. Not done: a line on the page at the press that starts such alerts; counting a failing page as dead. Not known: how often people press these sequences. Every count is of made-up histories.
 
+### 2026-12-29 · Compose passes the settings a person can set, and an upgrade is copied first (P2-O2)
+
+- From the drill on the built image (P2-O1): the web search add-on ran and was never asked, since Compose dropped `SEARXNG_URL`; seven restarts pushed every older backup out; no copy was made before an upgrade's migrations.
+- **Compose** passes eleven settings where it passed two. A test holds what the server reads against the Compose file, so a new setting is passed or left out with a reason. Left out: `PORT`, `HOST`, `DATA_DIR`, `WEB_ROOT`, `APP_VERSION` (the image's own) and `SECRET_KEY` (a common name: another program's key would stop the start or make the stored secrets unreadable).
+- **No `name:` in the root `compose.yaml`:** the project and its volume are named after the folder, so any fixed name parts existing installs from their data. The README says so.
+- **Backups:** a start copies only when the newest is more than a day old. Pending migrations run only after a copy named after the level it holds, made inside their write lock; the last two are kept, apart from the seven. No copy, no migration. A start that would write the same copy again keeps the one there is.
+- Run on the built image, arm64, scripted shops, no outside host:
+  - The README's two lines in `.env` and a scripted engine in the add-on's place: 2 rows. With the real add-on, which had no way out, the core asked all its three engines. Without the lines: no web search, as before.
+  - Level 9 and level 17 to 21: the copies hold every row of the old databases (53 and 77), and the versions that wrote them start on them.
+  - A folder without the right to write, and a full one: after ten restarts each, the database file is the same to the byte.
+  - Seven restarts in 45 s with all seven places taken: every copy the same to the byte, a person's own file too.
+  - Image and rest as before: 96.7 of 110 MB pulled, 304.4 of 320 unpacked, 125 to 131 of 150 at rest, 360 to 710 ms to healthy.
+- `cut-by-us.test.ts` had timed out at 5 s in CI twice. It read the whole delivery table for each of 40 deliveries in every virtual second; now once a second (1.5 s to 0.3 s alone). It waited on nothing, and the product is not slow there.
+- **Not held: a search's memory** (budget 400 MB by process, not checked in CI). See the unit's report; no product change here.
+- Not verified: amd64, a Linux host, a real proxy, a real search engine, a database larger than 0.5 MB on the image, and a migration that fails after its copy on the image (a test holds it).
+
 ### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
 
 - Four lows of PR 168's review, all in `evals/gates`. No product code changed, and nothing was sent to a live model.
