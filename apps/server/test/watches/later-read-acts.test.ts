@@ -121,19 +121,26 @@ const led = {
 
 it.each([
   ['nothing', [REFURBISHED], held],
-  ['they marked it wrong', [REFURBISHED, 'wrong-match'], led],
-  ['they took it off the watch', [REFURBISHED, 'exclude'], led],
-  ['they took it off and followed it again', [REFURBISHED, 'exclude', 'track'], led],
   ['they asked for its alerts', ['track', REFURBISHED], led],
-  ['they asked for its alerts and took that back', ['track', REFURBISHED, 'exclude'], led],
-  ['they marked it wrong and took that back', ['wrong-match', 'track', REFURBISHED], led],
 ] as const)('a later read that is refurbished, and %s', async (_, steps, expected) => {
   expect(await sentAfter(steps)).toMatchObject(expected);
 });
 
-it('a listing marked wrong before is read no more, and the alert keeps its words', async () => {
-  const { said, laterRead } = await sentAfter(['wrong-match']);
-  expect(said).toMatch(/^Now CA\$85\.00\n?/);
+// P2-S32: from then on the alert that waited is not sent, also when they follow it again.
+it.each([
+  ['they marked it wrong', ['wrong-match']],
+  ['they marked it wrong after a later read', [REFURBISHED, 'wrong-match']],
+  ['they took it off the watch', [REFURBISHED, 'exclude']],
+  ['they took it off and followed it again', [REFURBISHED, 'exclude', 'track']],
+  ['they asked for its alerts and took that back', ['track', REFURBISHED, 'exclude']],
+] as const)('nothing is sent once %s', async (_, steps) => {
+  expect((await sentAfter(steps)).title).toBeUndefined();
+});
+
+it('marked wrong, followed again and read: what is sent is the alert of that read', async () => {
+  const { title, said, laterRead } = await sentAfter(['wrong-match', 'track', REFURBISHED]);
+  expect(title).toBe(led.title);
+  expect(said).toMatch(/^Now CA\$50\.00 at /);
   expect(laterRead).toBeUndefined();
 });
 

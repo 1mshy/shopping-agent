@@ -500,7 +500,14 @@ export const t = {
   webhookSecret: 'Webhook secret',
   ntfyToken: 'Access token',
   clearChannelSecret: 'Remove stored credential',
-  keepChannelSecret: 'Leave blank to keep the stored credential.',
+  keepChannelSecret:
+    'Leave blank to keep the stored credential. It is kept only while the address stays on the same server.',
+  /** While the form is open; `from` is where the credential is sent today. */
+  channelSecretOtherServer: (from: string) =>
+    `The stored credential was given for ${from}. Saving this address removes it. If the new address needs a credential, type it here.`,
+  /** After the Save, until the channel is changed again. */
+  channelSecretCleared:
+    'The stored credential was removed, because the new address is not on the server it was given for. If the new address needs a credential, give it under “Edit channel”.',
   enableChannel: 'Enable',
   disableChannel: 'Disable',
   removeChannel: 'Remove',
