@@ -5,6 +5,7 @@
 // platform readers over a scripted shop. No network.
 import { schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
+import type { FetchOutcome } from '@agentic-dasher/shared';
 import type { StatedProduct } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -390,6 +391,8 @@ interface Answer {
   readonly at?: string;
   /** The host is closed until then, by this answer. */
   readonly closedUntil?: number;
+  /** What the request met instead of an answer. */
+  readonly met?: FetchOutcome;
 }
 interface Product {
   readonly id?: number;
@@ -463,6 +466,8 @@ const shop: Fetcher = {
     const api = request.rung === 'api';
     const own = !api || /\.js$|graphql|wp-json/.test(new URL(request.url).pathname);
     const answer = !own ? NOT_FOUND : api ? answers.js : answers.page;
+    const closedUntil = answer.closedUntil ?? null;
+    if (answer.met) return { outcome: answer.met, response: null, robots: null, closedUntil };
     const status = answer.status ?? 200;
     const contentType = api ? 'application/json' : 'text/html; charset=utf-8';
     const text = answer.body ?? '';
@@ -478,7 +483,7 @@ const shop: Fetcher = {
         text,
       },
       robots: null,
-      closedUntil: answer.closedUntil ?? null,
+      closedUntil,
     };
   },
 };
@@ -856,13 +861,13 @@ describe("a page the endpoint has called another product's, while it is silent (
     const wait = (id: number) => Date.parse(checkRow(tmp.db, id)?.nextCheckAt ?? '') - clock.ms;
     const errors = (id: number) => listingRow(tmp.db, id)?.consecutiveErrors;
 
-    it('comes as after a first failure, however many stand in a row, and each still counts', async () => {
+    it('comes after 30 minutes, then after an hour however many stand in a row, and each counts', async () => {
       const id = await named();
       // Refused by what the endpoint said before, and by what it says in this check.
       const silent = [NOT_FOUND, stranger, NOT_FOUND, NOT_FOUND, stranger, NOT_FOUND, stranger];
       for (const [i, js] of silent.entries()) {
-        await read(id, { ...led, js }, 30 * MIN);
-        expect(wait(id)).toBe(30 * MIN);
+        await read(id, { ...led, js });
+        expect(wait(id)).toBe(i === 0 ? 30 * MIN : HOUR);
         expect(errors(id)).toBe(i + 1);
         expect(checkRow(tmp.db, id)?.lastError).toBe('other_id_elsewhere');
       }
@@ -874,7 +879,7 @@ describe("a page the endpoint has called another product's, while it is silent (
       await read(id, { js: NOT_FOUND, page: HTML });
       expect([errors(id), wait(id)]).toEqual([4, 4 * HOUR]);
       await read(id, led);
-      expect([errors(id), wait(id)]).toEqual([5, 30 * MIN]);
+      expect([errors(id), wait(id)]).toEqual([5, HOUR]);
       expect(await read(id, { js: js(GADGET) })).toMatchObject({ cause: 'other_id_here' });
       expect([errors(id), wait(id)]).toEqual([6, 6 * HOUR]);
     });
@@ -886,6 +891,38 @@ describe("a page the endpoint has called another product's, while it is silent (
       const closing = { ...led.page, closedUntil: clock.ms + 6 * HOUR };
       expect((await read(id, { ...led, page: closing })).kind).toBe('failed');
       expect(wait(id)).toBe(5 * HOUR);
+    });
+
+    it('is no sooner than a Retry-After allows', async () => {
+      const id = await named();
+      const limited = { met: { kind: 'rate_limited', rung: 'api', retryAfterMs: 45 * MIN } } as const;
+      expect(await read(id, { ...led, js: limited })).toMatchObject({ cause: 'other_id_elsewhere' });
+      expect(wait(id)).toBe(45 * MIN);
+    });
+
+    it('waits for a host that is closed before anything is asked, and nothing is counted', async () => {
+      const id = await named();
+      await read(id, led);
+      const closed = {
+        met: { kind: 'refused_by_policy', rung: 'http', reason: 'host_limit' },
+        closedUntil: clock.ms + 6 * HOUR,
+      } as const;
+      expect((await read(id, { js: closed, page: closed })).kind).toBe('deferred');
+      expect([errors(id), wait(id)]).toEqual([1, 5 * HOUR]);
+    });
+
+    it('is not brought forward where robots.txt keeps the page from being asked', async () => {
+      const id = await named();
+      await read(id, led);
+      await read(id, led);
+      const met = { kind: 'refused_by_policy', rung: 'http', reason: 'robots' } as const;
+      for (const [js, after] of [
+        [NOT_FOUND, 2 * HOUR],
+        [stranger, 4 * HOUR],
+      ] as const) {
+        expect(await read(id, { js, page: { met } })).toMatchObject({ cause: 'refused_by_policy' });
+        expect(wait(id)).toBe(after);
+      }
     });
 
     it('is still a week later on a gone listing', async () => {

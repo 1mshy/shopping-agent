@@ -32,7 +32,7 @@
 //    evaluated. listing.consecutive_errors + 1, listing_check error columns, store health, the
 //    re-discovery queue, and one structured log record with the reason, detail, fetch outcome and
 //    candidates. The next check backs off with that count, but for a read that ended at another
-//    product (`other_id_elsewhere`): it counts, and the next check comes as after a first failure.
+//    product (`other_id_elsewhere`): it counts, and the next check comes after an hour at most.
 //    A failed read is also judged for a gone page (gone.ts, S§5.8 "Gone listings"): the first gone
 //    read since the page last answered starts listing_check.gone_since and each one adds to
 //    gone_reads; at least GONE_CONFIRM_READS of them spanning at least GONE_CONFIRM_SPAN_MS confirm
@@ -1309,8 +1309,9 @@ function failed(
     const goneNow = confirmed || (wasGone !== null && !back);
 
     // A shop that led the check to another product answered, so it is not left in peace: its own page
-    // can be back, with a sale, at any time (S§5.8, P2-S31). The count itself goes on, for the lookup.
-    const backoffErrors = cause === 'other_id_elsewhere' ? 1 : errors;
+    // can be back, with a sale, at any time (S§5.8, P2-S31). So no
+    // more than an hour, as after a second failure; the count itself goes on, for the lookup.
+    const backoffErrors = cause === 'other_id_elsewhere' ? Math.min(errors, 2) : errors;
     const nextCheckAt = goneNow
       ? later(atMs + GONE_RECHECK_MS)
       : later(atMs + errorBackoff(backoffErrors, interval));
