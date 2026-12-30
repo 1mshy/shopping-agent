@@ -591,7 +591,9 @@ const READERS = [
 
 /**
  * What the chosen options say against an `exact`: another version (rule `option_other`), or something
- * that may be one (`unknown`, rule `option_open`). Null when they say nothing against it.
+ * that may be one (`unknown`, rule `option_open`). Null when they say nothing against it. In the
+ * lenient reading only the first counts: that reading's `exact` opens a rejection for a search's judge,
+ * and an option that is not clear must not close it again.
  */
 export function chosenAgainst(
   a: AskedView,
@@ -627,5 +629,7 @@ export function chosenAgainst(
   if (other !== undefined) {
     return { relation: other.relation, attrs: other.attrs, rule: 'option_other' };
   }
-  return found.length > 0 ? { relation: 'unknown', attrs: [], rule: 'option_open' } : null;
+  return found.length > 0 && a.reading === 'strict'
+    ? { relation: 'unknown', attrs: [], rule: 'option_open' }
+    : null;
 }

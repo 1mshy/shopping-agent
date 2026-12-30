@@ -194,6 +194,19 @@ describe('beside the other evidence', () => {
     }
   });
 
+  it('closes a rejection opened for a search only when it is clear', () => {
+    const drive = ask({ name: 'Acme NV90X SSD 2TB', model: 'NV90X' });
+    const opened = (variant: Record<string, string>) =>
+      decideMatch(
+        { asked: drive, listing: page('Acme NV90X M.2 SSD 2TB', variant) },
+        { openRejections: true },
+      );
+    expect(opened({}).rule).toBe('lenient_only');
+    expect(opened({ Capacity: '2TB' }).rule).toBe('lenient_only');
+    expect(opened({ Bundle: 'NV90X with 1TB' }).relation).toBe('other_model');
+    expect(opened({ Extra: '1TB' }).rule).toBe('lenient_only');
+  });
+
   it('never gives an exact: the title rules refuse first', () => {
     const plain = { name: 'Acme Q5S', model: 'Q5S' };
     expect(verdict(plain, page(COMBO, { Version: 'Q5S Combo' }))).toBe('variant');
