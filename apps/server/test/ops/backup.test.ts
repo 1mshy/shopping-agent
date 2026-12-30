@@ -11,6 +11,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BACKUP_JOB_NAME, backupJob, runBackup } from '../../src/ops/backup.ts';
+import type { JobContext } from '../../src/scheduler/index.ts';
 
 const at = (iso: string) => () => Date.parse(iso);
 
@@ -99,5 +100,58 @@ describe('runBackup', () => {
     const job = backupJob({ db, dir: backups, now: at('2026-11-25T03:15:00.000Z') });
     expect(job).toMatchObject({ name: BACKUP_JOB_NAME, cron: '15 3 * * *', networkGate: false });
     expect(readdirSync(dir)).not.toContain('backups');
+  });
+
+  describe('at a start', () => {
+    const DAY = 24 * 3_600_000;
+    const T0 = Date.parse('2026-11-25T10:00:00.000Z');
+    const run = (ms: number, reason: 'boot' | 'slot') =>
+      backupJob({ db, dir: backups, now: () => ms }).handler({ reason } as JobContext);
+    const aWeek = () => {
+      for (let n = 7; n > 0; n--) {
+        runBackup({
+          db,
+          dir: backups,
+          now: () => Date.parse('2026-11-25T03:15:00Z') - (n - 1) * DAY,
+        });
+      }
+      return readdirSync(backups).sort();
+    };
+
+    it('seven restarts in an hour leave every older copy in place and add none', async () => {
+      const before = aWeek();
+      expect(before).toHaveLength(7);
+      for (let n = 0; n < 7; n++) {
+        expect(await run(T0 + n * 500_000, 'boot')).toEqual({
+          written: false,
+          newest: 'agentic-dasher-20261125T031500Z.db',
+        });
+      }
+      expect(readdirSync(backups).sort()).toEqual(before);
+    });
+
+    it('a copy is made when there is none yet, and when the newest is a day old', async () => {
+      await run(T0, 'boot');
+      await run(T0 + DAY - 1_000, 'boot');
+      expect(readdirSync(backups)).toEqual(['agentic-dasher-20261125T100000Z.db']);
+      await run(T0 + DAY, 'boot');
+      expect(readdirSync(backups)).toHaveLength(2);
+    });
+
+    it('the daily slot writes its copy however new the last one is', async () => {
+      await run(T0, 'boot');
+      await run(T0 + 60_000, 'slot');
+      expect(readdirSync(backups)).toHaveLength(2);
+    });
+
+    it('copies named ahead of a clock put right count as neither new nor newer', async () => {
+      for (let n = 0; n < 7; n++) {
+        runBackup({ db, dir: backups, now: () => T0 + (400 + n) * DAY });
+      }
+      for (let n = 0; n < 3; n++) await run(T0 + n * 60_000, 'boot');
+      const names = readdirSync(backups).sort();
+      expect(names).toHaveLength(7);
+      expect(names[0]).toBe('agentic-dasher-20261125T100000Z.db');
+    });
   });
 });

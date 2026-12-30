@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { ensureDefaultProfile, migrate, openDatabase } from '@agentic-dasher/db';
+import { ensureDefaultProfile, openDatabase } from '@agentic-dasher/db';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
@@ -14,7 +14,9 @@ import { loadConfig } from './config.ts';
 import { createDirectoryDiscovery } from './directory/discover.ts';
 import { createLlmRoutes, createLlmService } from './llm/index.ts';
 import { createChannelService, createNotifyRoutes } from './notify/index.ts';
+import { BACKUPS_DIR } from './ops/backup.ts';
 import { ownerOnlyDir, prepareDatabaseFile } from './ops/files.ts';
+import { UpgradeCopyError, type UpgradeReport, upgradeDatabase } from './ops/upgrade.ts';
 import { createReviewRoutes } from './review/routes.ts';
 import { ReviewStore } from './review/store.ts';
 import { createSqliteRunStore } from './runs/index.ts';
@@ -47,9 +49,27 @@ if (!prepareDatabaseFile(databaseFile)) {
 }
 const db = openDatabase(databaseFile);
 // Migrations run at start-up (S§5.14). A database written by a newer build, or one whose recorded
-// migrations differ from this build's, stops the start with the runner's error.
-const migration = migrate(db);
+// migrations differ from this build's, stops the start with the runner's error; one that cannot be
+// copied first stops it with what to do about that.
+let migration: UpgradeReport;
+try {
+  migration = upgradeDatabase({
+    db,
+    file: databaseFile,
+    backupsDir: join(config.dataDir, BACKUPS_DIR),
+  });
+} catch (error) {
+  if (!(error instanceof UpgradeCopyError)) throw error;
+  console.error(error.message);
+  process.exit(1);
+}
 ensureDefaultProfile(db);
+if (migration.copy !== null) {
+  const { file, level, reused } = migration.copy;
+  console.info(
+    `the database as it was at level ${level} is kept in ${BACKUPS_DIR}/${file}${reused ? ' (copied at an earlier start)' : ''}`,
+  );
+}
 if (migration.applied.length > 0) {
   console.info(`applied migrations ${migration.applied.join(', ')}; level ${migration.level}`);
 }
@@ -85,9 +105,8 @@ const background = createRuntime({
   market: () => userMarket(settings),
   robotsMode: () => settings.get('fetch.robots'),
   now,
-  // The operator's SearXNG (the add-on is http://searxng:8080); unset: the search has no web search.
   search: {
-    searxngUrl: process.env.SEARXNG_URL?.trim() || null,
+    searxngUrl: config.searxngUrl,
     // P2-6c: the search's model steps ask the endpoint service for each role, once a search.
     endpointFor: (role) => llm.forRole(role),
   },

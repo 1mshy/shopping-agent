@@ -15,6 +15,8 @@ export interface Config {
   /** ALLOWED_HOSTS entries that are not host names, as written. */
   rejectedAllowedHosts: string[];
   dataDir: string;
+  /** The operator's SearXNG (the add-on is http://searxng:8080); null: the search has no web search. */
+  searxngUrl: string | null;
   webRoot: string;
   version: string;
 }
@@ -33,6 +35,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     deniedNetworks: parseDeniedNetworks(env.FETCH_DENY_CIDRS),
     rejectedAllowedHosts: allowed.rejected,
     dataDir: resolve(env.DATA_DIR ?? 'data'),
+    searxngUrl: env.SEARXNG_URL?.trim() || null,
     webRoot: env.WEB_ROOT ? resolve(env.WEB_ROOT) : DEFAULT_WEB_ROOT,
     version: env.APP_VERSION ?? '0.0.0-dev',
   };
