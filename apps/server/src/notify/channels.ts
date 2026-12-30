@@ -4,7 +4,9 @@
 //
 // Secrets: a channel's token is encrypted into channel.secret_enc, bound to the channel's id, and
 // never written to config_json. No function here returns it: a view says only whether one is set.
-// Errors name the field that failed, never its value.
+// Errors name the field that failed, never its value. A secret is sent only to the origin (scheme,
+// host and port) it was given for: a change of the address to another one that brings no secret
+// clears the stored one, and the answer to that change says so (`secretCleared`).
 //
 // Removing a channel sets removed_at (a channel with deliveries cannot be deleted: they keep
 // accepted_at, S§2.11). Disabling sets disabled_at. Either way the channel's still-pending
@@ -12,14 +14,21 @@
 // Enabling a channel again does not revive them; it gets the events recorded from then on.
 import { type Database, schema } from '@agentic-dasher/db';
 import { CHANNEL_TYPES, type ChannelType } from '@agentic-dasher/shared';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import type { SecretBox } from '../secrets/index.ts';
 import type { ChannelOutcome } from './adapters/index.ts';
-import { ChannelSecret, CONFIG_SCHEMAS, isBuiltType } from './config.ts';
+import { ChannelSecret, CONFIG_SCHEMAS, isBuiltType, targetOrigin } from './config.ts';
 import { testMessage } from './message.ts';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './outbox.ts';
-import { type ChannelRow, ensureInAppChannel, immediate, iso, PARKED_AT } from './store.ts';
+import {
+  type ChannelRow,
+  ensureInAppChannel,
+  immediate,
+  iso,
+  PARKED_AT,
+  WITHDRAWN_AT,
+} from './store.ts';
 import { resolveTarget, secretContext } from './target.ts';
 
 /** A channel as list and get return it. Never the secret. */
@@ -34,6 +43,11 @@ export interface ChannelView {
   readonly createdAt: string | null;
   readonly disabledAt: string | null;
   readonly removedAt: string | null;
+  /**
+   * Only in the answer to an update, and only where it cleared the stored secret because the address
+   * moved to another origin: the person has to give it again.
+   */
+  readonly secretCleared?: true;
 }
 
 export type ChannelErrorCode =
@@ -77,7 +91,10 @@ export const CreateChannelInput = z.strictObject({
 });
 export type CreateChannelInput = z.input<typeof CreateChannelInput>;
 
-/** What update takes: a field left out is kept; `secret: null` clears the secret. */
+/**
+ * What update takes: a field left out is kept, but for the secret where `config` moves the channel to
+ * another origin (`ChannelView.secretCleared`); `secret: null` clears the secret.
+ */
 export const UpdateChannelInput = z.strictObject({
   name: Name.optional(),
   config: z.record(z.string(), z.unknown()).optional(),
@@ -138,12 +155,21 @@ export function createChannelService(deps: ChannelServiceDeps) {
     return found;
   }
 
-  /** Parks the channel's pending deliveries: never attempted again (store.ts PARKED_AT). */
+  /**
+   * Parks the channel's pending deliveries: never attempted again (store.ts PARKED_AT). A withdrawn
+   * one is that already, and stays known as withdrawn.
+   */
   function park(channelId: number): void {
     db.orm
       .update(delivery)
       .set({ nextAttemptAt: PARKED_AT })
-      .where(and(eq(delivery.channelId, channelId), eq(delivery.state, 'pending')))
+      .where(
+        and(
+          eq(delivery.channelId, channelId),
+          eq(delivery.state, 'pending'),
+          ne(delivery.nextAttemptAt, WITHDRAWN_AT),
+        ),
+      )
       .run();
   }
 
@@ -208,27 +234,41 @@ export function createChannelService(deps: ChannelServiceDeps) {
     update(profileId: number, id: number, input: UpdateChannelInput): ChannelView {
       const parsed = UpdateChannelInput.safeParse(input);
       if (!parsed.success) throw invalid(parsed.error);
-      const current = live(profileId, id);
-      const patch: Partial<typeof channel.$inferInsert> = {};
-      if (parsed.data.name !== undefined) patch.name = parsed.data.name;
-      if (parsed.data.config !== undefined) {
-        if (current.type === 'in_app') {
-          throw new ChannelError('in_app_fixed', 'the in-app channel has no configuration');
+      return immediate(db, () => {
+        const current = live(profileId, id);
+        const patch: Partial<typeof channel.$inferInsert> = {};
+        if (parsed.data.name !== undefined) patch.name = parsed.data.name;
+        if (parsed.data.config !== undefined) {
+          if (current.type === 'in_app') {
+            throw new ChannelError('in_app_fixed', 'the in-app channel has no configuration');
+          }
+          patch.config = validConfig(current.type, parsed.data.config);
         }
-        patch.config = validConfig(current.type, parsed.data.config);
-      }
-      if (parsed.data.secret !== undefined) {
-        if (current.type === 'in_app') {
-          throw new ChannelError('in_app_fixed', 'the in-app channel has no secret');
+        let secretCleared = false;
+        if (parsed.data.secret !== undefined) {
+          if (current.type === 'in_app') {
+            throw new ChannelError('in_app_fixed', 'the in-app channel has no secret');
+          }
+          patch.secretEnc =
+            parsed.data.secret === null
+              ? null
+              : secrets.encrypt(parsed.data.secret, secretContext(id));
+        } else if (patch.config !== undefined && current.secretEnc !== null) {
+          const from = targetOrigin(current.type, current.config);
+          if (from === null || from !== targetOrigin(current.type, patch.config)) {
+            patch.secretEnc = null;
+            secretCleared = true;
+          }
         }
-        patch.secretEnc =
-          parsed.data.secret === null
-            ? null
-            : secrets.encrypt(parsed.data.secret, secretContext(id));
-      }
-      if (Object.keys(patch).length === 0) return view(current);
-      const updated = db.orm.update(channel).set(patch).where(eq(channel.id, id)).returning().get();
-      return view(updated ?? current);
+        if (Object.keys(patch).length === 0) return view(current);
+        const updated = db.orm
+          .update(channel)
+          .set(patch)
+          .where(eq(channel.id, id))
+          .returning()
+          .get();
+        return { ...view(updated ?? current), ...(secretCleared ? { secretCleared } : {}) };
+      });
     },
 
     /** Switches a channel off or on. Off parks its pending deliveries; on does not revive them. */

@@ -500,7 +500,14 @@ export const t = {
   webhookSecret: 'Webhook secret',
   ntfyToken: 'Access token',
   clearChannelSecret: 'Remove stored credential',
-  keepChannelSecret: 'Leave blank to keep the stored credential.',
+  keepChannelSecret:
+    'Leave blank to keep the stored credential. It is kept only while the address stays on the same server.',
+  /** While the form is open; `from` is where the credential is sent today. */
+  channelSecretOtherServer: (from: string) =>
+    `The stored credential was given for ${from}. Saving this address removes it. If the new address needs a credential, type it here.`,
+  /** After the Save, until the channel is changed again. */
+  channelSecretCleared:
+    'The stored credential was removed, because the new address is not on the server it was given for. If the new address needs a credential, give it under “Edit channel”.',
   enableChannel: 'Enable',
   disableChannel: 'Disable',
   removeChannel: 'Remove',
@@ -722,6 +729,9 @@ export const t = {
     coverageNoPrice: (n: number) => `No verified price: ${n} store${n === 1 ? '' : 's'}`,
     coverageUnverified: (n: number) => `Found without a verified price: ${n}`,
     coverageTimedOut: (n: number) => `Timed out: ${n}`,
+    /** The coverage record's `sourcesLeftOut`. */
+    coverageLeftOut: (n: number) =>
+      `An error in this app left ${n} source${n === 1 ? '' : 's'} out of these counts, so they can be too low`,
     coverageEngineLate: (engine: string) => `Search engine "${engine}" did not answer in time`,
     coverageMarketplaceLate: (id: string) => `Marketplace "${id}" did not answer in time`,
     coverageCatalogLate: 'The Shopify catalog did not answer in time',

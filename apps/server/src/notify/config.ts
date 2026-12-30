@@ -1,6 +1,7 @@
 // What each channel type stores in channel.config_json (validated on every write and every read),
 // and what its secret is. Secrets never go in config_json: they are encrypted into
 // channel.secret_enc (S§5.13).
+import type { ChannelType } from '@agentic-dasher/shared';
 import { z } from 'zod';
 
 /**
@@ -82,6 +83,18 @@ export const CONFIG_SCHEMAS = {
 } as const;
 
 export type CreatableType = keyof typeof CONFIG_SCHEMAS;
+
+/**
+ * Where a channel of this configuration sends: scheme, host and port. A stored secret goes there and
+ * nowhere else (channels.ts `update`). Null for a type that sends nowhere and for a configuration
+ * that cannot be read.
+ */
+export function targetOrigin(type: ChannelType, config: unknown): string | null {
+  if (type !== 'ntfy' && type !== 'webhook') return null;
+  const parsed = CONFIG_SCHEMAS[type].safeParse(config);
+  if (!parsed.success) return null;
+  return new URL('serverUrl' in parsed.data ? parsed.data.serverUrl : parsed.data.url).origin;
+}
 
 export function isBuiltType(type: string): type is CreatableType {
   return Object.hasOwn(CONFIG_SCHEMAS, type);

@@ -707,6 +707,17 @@ describe('the coverage strip', () => {
     ]);
   });
 
+  it('says so when the record leaves sources out, since each count can then be too low', () => {
+    const line = (sourcesLeftOut: number) =>
+      coverageItems({ ...coverageRecord, sourcesLeftOut })[5];
+    expect(line(1)).toBe(
+      'An error in this app left 1 source out of these counts, so they can be too low',
+    );
+    expect(line(12)).toBe(
+      'An error in this app left 12 sources out of these counts, so they can be too low',
+    );
+  });
+
   it('comes from the end event, else the stored run', () => {
     expect(board({ live: live([]) }).coverage).toHaveLength(6);
     expect(board({ run: run({}) }).coverage).toHaveLength(6);

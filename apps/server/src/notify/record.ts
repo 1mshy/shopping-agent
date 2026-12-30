@@ -5,7 +5,7 @@
 // event or a second push.
 import { type Database, schema } from '@agentic-dasher/db';
 import { NotificationEvent } from '@agentic-dasher/shared';
-import { and, asc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, ne, type SQL, sql } from 'drizzle-orm';
 import { ADAPTERS } from './adapters/index.ts';
 import {
   type EventRow,
@@ -13,7 +13,9 @@ import {
   eventFromRow,
   immediate,
   iso,
+  PARKED_AT,
   REPLACED_AT,
+  WITHDRAWN_AT,
 } from './store.ts';
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -189,7 +191,7 @@ export function replaceWaiting(db: Database, eventId: number): void {
     .where(
       and(
         eq(delivery.state, 'pending'),
-        lt(delivery.nextAttemptAt, REPLACED_AT),
+        lt(delivery.nextAttemptAt, WITHDRAWN_AT),
         inArray(delivery.channelId, itsChannels),
         sql`${delivery.eventId} in (
           select old.id from notification_event e
@@ -198,6 +200,59 @@ export function replaceWaiting(db: Database, eventId: number): void {
           join price_observation q on q.id = old.observation_id
             and q.effective = p.effective and q.currency = p.currency
           where e.id = ${eventId} and e.kind = 'price_drop')`,
+      ),
+    )
+    .run();
+}
+
+/**
+ * The person no longer wants the alerts of the watch about this listing (they marked it as a wrong
+ * match, or stopped following it), or of the whole watch (`listingId` null: archived). Those that no
+ * push channel has accepted yet are not sent any more (P2-S32). The app keeps them: its own copy is no
+ * push. One that a push channel has accepted goes on to the others. Where a withdrawn alert had taken
+ * the place of an older one at the same price about another listing (`replaceWaiting`), the newest of
+ * those is due again. The caller holds the transaction of the person's act.
+ */
+export function withdrawWaiting(
+  db: Database,
+  of: { readonly watchId: number; readonly listingId: number | null; readonly now: string },
+): void {
+  const { delivery, channel } = schema;
+  const push = db.orm.select({ id: channel.id }).from(channel).where(ne(channel.type, 'in_app'));
+  const waiting = (at: SQL) =>
+    and(eq(delivery.state, 'pending'), at, inArray(delivery.channelId, push));
+  db.orm
+    .update(delivery)
+    .set({ nextAttemptAt: WITHDRAWN_AT })
+    .where(
+      and(
+        waiting(lt(delivery.nextAttemptAt, PARKED_AT)),
+        sql`${delivery.eventId} in (
+          select e.id from notification_event e where e.watch_id = ${of.watchId}
+            and (${of.listingId} is null or e.listing_id = ${of.listingId})
+            and not exists (select 1 from delivery a join channel c on c.id = a.channel_id
+              where a.event_id = e.id and a.state = 'accepted' and c.type <> 'in_app'))`,
+      ),
+    )
+    .run();
+  if (of.listingId === null) return;
+  db.orm
+    .update(delivery)
+    .set({ nextAttemptAt: of.now })
+    .where(
+      and(
+        waiting(eq(delivery.nextAttemptAt, REPLACED_AT)),
+        sql`${delivery.eventId} in (
+          select old.id from notification_event old
+          join price_observation q on q.id = old.observation_id
+          where old.watch_id = ${of.watchId} and old.listing_id <> ${of.listingId}
+            and not exists (select 1 from delivery d
+              join notification_event e on e.id = d.event_id
+              join price_observation p on p.id = e.observation_id
+              where d.channel_id = ${delivery.channelId} and e.watch_id = old.watch_id
+                and e.kind = old.kind and e.id > old.id
+                and p.effective = q.effective and p.currency = q.currency
+                and d.next_attempt_at is not ${WITHDRAWN_AT}))`,
       ),
     )
     .run();
