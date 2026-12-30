@@ -5,6 +5,7 @@
 // facts about the call), as S§4.2 says it does.
 import { schema } from '@agentic-dasher/db';
 import { afterEach, describe, expect, it } from 'vitest';
+import { product, searchReply } from '../../../../packages/sources/test/catalog/fixtures.ts';
 import { World } from './harness.ts';
 
 const LEAD_OK =
@@ -118,6 +119,65 @@ describe('the Catalog in the pipeline (S§5.3)', () => {
       });
     },
   );
+
+  async function answered(body: string | null) {
+    w = new World();
+    w.catalogBody = body;
+    const svc = w.build({ catalog: w.catalog() });
+    const started = svc.start({ input: 'crew sock', origin: 'user' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const source = w.coverage(started.searchRunId).find((s) => s.kind === 'catalog');
+    if (source === undefined) throw new Error('no Catalog entry');
+    return source;
+  }
+
+  it('records what came, what was dropped and why, and what was handed on (P2-V3)', async () => {
+    const at = (path: string) => ({ url: `https://sock-shop.example.ca/products/${path}` });
+    const source = await answered(
+      searchReply([
+        product('a', 'Sock', [at('a'), { ...at('us'), currency: 'USD' }]),
+        // The shop's second place goes to an address the first already is, but for what is taken off.
+        product('b', 'Sock', [at('a?ref=x'), at('b'), at('c')]),
+        // The source takes a link of up to 2,048 characters, a read one of up to 1,000.
+        product('c', 'Sock', [{ url: `https://other.example.ca/p?x=${'a'.repeat(1_100)}` }]),
+        product('d', null, [{}]),
+        product('e', 'Sock', [{}]),
+        '7',
+      ]).replace('"total_count": 6', '"total_count": 20'),
+    );
+    expect(source.answer).toEqual({
+      asked: 20,
+      products: 6,
+      total: 20,
+      offers: 9,
+      dropped: {
+        other_currency: 1,
+        no_link: 0,
+        no_title: 1,
+        duplicate: 1,
+        over_cap: 0,
+        malformed: 1,
+        not_a_link: 1,
+        per_host_cap: 2,
+      },
+      handedOn: 2,
+    });
+    expect((source.foundUnverified as number) + (source.verified as number)).toBe(2);
+    expect(w.readCalls).toHaveLength(2);
+  });
+
+  it('records an answer in which every offer was dropped, and none where the Catalog failed', async () => {
+    const all = await answered(searchReply([product('a', 'Sock', [{ currency: 'USD' }])]));
+    expect(all).toMatchObject({
+      completed: true,
+      answer: { products: 1, offers: 1, dropped: { other_currency: 1 }, handedOn: 0 },
+    });
+    w.dispose();
+    const failed = await answered(null);
+    expect(failed).toMatchObject({ attempted: true, completed: false });
+    expect(failed).not.toHaveProperty('answer');
+  });
 
   it('states the Catalog switched off when no source is configured', async () => {
     w = new World();

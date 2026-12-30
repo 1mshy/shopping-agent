@@ -1,5 +1,6 @@
 // The Shopify Global Catalog lead source (S§5.3); see source.ts. What is not exported here
 // (the ticket book, the reply reader, the cache) stays inside the module.
+export type { CatalogReturned } from './cache.ts';
 export {
   CATALOG_METADATA_HOLD_MS,
   CATALOG_PRICE_HOLD_MS,
