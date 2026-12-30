@@ -2,7 +2,8 @@
 // with the shared schemas (`streamEventOf`, `applyBlockPatch`), applied only when it is the next
 // event. A message that does not validate, an id that is not the next one, a patch to a block
 // never seen or one that leaves it invalid, and anything after `end` are not applied: the state
-// is then `broken`, takes nothing more, and the board reads the run's stored state instead.
+// is then `broken`, takes nothing more, and the board reads the run's stored state instead. A page that
+// is older than its server ends so at the first field it does not know.
 import {
   applyBlockPatch,
   type EndEvent,

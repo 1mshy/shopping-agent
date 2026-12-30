@@ -6,6 +6,10 @@
 .claude
 .serena
 data
+agentic-dasher-backups
+.env
+.env.*
+compose.override.yaml
 docs
 evals
 lab

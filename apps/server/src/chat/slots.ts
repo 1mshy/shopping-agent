@@ -196,13 +196,17 @@ export interface SearchCounts {
   readonly found: number;
 }
 
-/** Null when the search stored no ranked result this version can read. */
+/**
+ * Null when the search stored no ranked result this version can read, or when its record leaves sources
+ * out (P2-V3-f2): a store may be among them, and the count of those read would be too low.
+ */
 export function countsOf(
   view: Pick<SearchRunView, 'result' | 'coverage'> | null,
 ): SearchCounts | null {
   const result = view?.result ?? null;
   const rows = readableRows(result);
   if (!view?.coverage || result?.kind !== 'ranked' || rows === null) return null;
+  if (view.coverage.sourcesLeftOut !== undefined) return null;
   return {
     shops: view.coverage.sources.filter((s) => s.kind === 'store' && s.completed).length,
     qualified: result.result.headline?.qualifiedStores ?? 0,

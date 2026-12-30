@@ -18,6 +18,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-29 · A page left open over an update says so (P2-W4)
+
+- A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".
+- Lost at a reload: text typed and not sent or saved. The line says so; nothing is kept over the reload.
+- A search whose live view this page cannot read was called "interrupted", and could stand as running after it had ended. The page now says that it could not read all of the live view, and reads the search again at its end.
+- A cancel that failed is no longer told once the search has ended.
+- On the built app in Chrome, one page: 0 notices in 200 page loads and in 217 checks after a reconnect with the same build; with another build, the notice came with the first answer that named it, once, and nothing on the page moved. Looked at on 1280 and 390 px, light and dark; the button reached by Tab and pressed by Enter. No screen reader was used.
+- Found in review and mended: in the chat, price boxes lay over the notice and its button on a phone (23 of 108 scroll places at 390 px); and a new tab opened after an update could get the old page from the browser's cache, so the page is now sent with `Cache-Control: no-cache`.
+- Three small behaviours were tried by hand in review and have no test of their own: a chip's refusal that stays on an ended search, the check after a route's code could not be loaded, and the build's name from a refused stream.
+- Not covered: a page from before this change has no name and says nothing, and neither does a new page after a rollback to a server from before it. In the chat, an answer whose stream the page cannot read is still left to "Follow the answer again".
+
 ### 2026-12-29 · A walk through the app in a browser, and the display defects it found (P2-W2)
 
 - Walked on the built app, with scripted shops and a scripted model on loopback, at 390 and 1280 px, light and dark: the wizard, a search and its board, cancel, "Watch this", the watch page in the states that could be scripted, alerts, Settings, the chat, the review queue. By keyboard only: the wizard, the review queue and a search as far as "Watch this". Not walked: a screen reader, a real phone, a browser other than Chrome, an OpenAI-compatible endpoint, a real webhook or ntfy receiver.
@@ -63,6 +74,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - What this does not cover: a miscount that still adds up is stored as before, and a refusal of what every record must hold (a source's own fields, more than 500 sources) still stops the end.
 - The missing test for offers past the most leads an answer gives (`over_cap`) is there; it fails when they are not counted.
 
+### 2026-12-29 · A refused source costs that source, not the search (P2-V3-f2)
+
+- Two ways were left for a search never to end: a source refused for a field every source has (no code does this today), and more than 500 sources. The second could be reached: an external SearXNG that named 495 engines on one hit, an answer of 6.6 kB, held the search open for ever, and at 520 the shops had no place in the record.
+- A refused source is now left out whole. Past 500, engine names go, the last first, and never a shop or a marketplace while an engine name is left. The record says how many sources are missing (`sourcesLeftOut`, a new optional field in the stored JSON, no migration), and the log has one line with that number and no name.
+- Of the engines an answer names that its provider does not list, at most 50 are reported and cached. At most 50 hits are kept from an answer and each is credited to one engine, so no kept hit loses its engine. By the limits in the code a search then has at most 283 sources (100 such engines, 4 others, 171 shops, the Catalog and 7 marketplaces), so no shop is left out for number; a test fills every arm.
+- A person is told. "What was checked" says that an error in this app left sources out and that the counts can be too low; the chat gives no counts of such a search and calls it partial.
+- The log no longer blames an optional part when the fault was elsewhere in its source.
+- Shown on 749 made-up searches, each also run on main. Unbroken, 0 differ, logs included. With a required field broken on purpose in nine ways (of the Catalog, a shop, every shop, an engine, a marketplace; a shop named twice), all end; each loses the broken source and nothing else, has its one line in the log, and says so on the page. With 495, 520 and 5,000 engine names on one hit, from a scripted instance on this machine, both searches end; on main none does.
+- Not covered: a page open since before the update does not know the new field. In that rare case it stops its live view and shows the stored search, without the line about the counts.
+
 ### 2026-12-29 · The work a page can cause is bounded (P2-X2)
 
 - These readers of text from outside do work in proportion to that text, or stop at a stated bound: the sitemap and OpenSearch readers, JSON-LD, microdata, OpenGraph, a page's own currency switches, the home page's signs, WooCommerce variations, Magento's variants and their options, a store's catalogue answer (a product link holds at most 2,048 characters), robots.txt, the wall classifier's path rule, host names, the matcher, and the readers of a model's reply.
@@ -75,6 +96,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The matcher answers `unknown` (`too_long`) where one side holds more than 5,000 characters or a title more than 40 relation words; the longest real listing holds 450 and 2. Its version is not raised: a verdict on any text under the limits is as before, and the cached ones stay true.
 - Tests changed: two pages that a depth or value limit stops now fail the read where they counted as "no markup here", and the fingerprint's test of an over-large home page uses a larger page, because its bound is now one on the parsed tree.
 - Not built here: reading a page in a worker thread.
+
 
 ### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
 
@@ -144,6 +166,22 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Beside what main has learned since.** What a version says is worked out by main's functions when it is asked: a page that states only "used" was not new; a read refused as another product's says nothing; the reads of a product taken with "This is still my product" count while that word holds. **Found in the merge: a page that shows another product, or sends its visitors on to one, is never confirmed gone while it does**, so B has no end there either, as for a version the shop took off a page that is still there, a page that sends its visitors to the shop's home page or a collection without proof from its product endpoint, and one that keeps failing (the last two from the second review: 16 alerts on main, 0 here, in its smallest case). In the spec; another product at the page and a failing page are pinned by tests.
 - Tests for the review's gaps (the lock, a page that is only failing, paused watches and gone pages in the fill, the two sentences on watches from before the upgrade) and for each meeting place. 34 single changes: 27 caught, 7 not, all among those the review found no difference for or no way to reach. The second review made 13 more: 11 caught, and the two left have a test each now.
 - Next, P2-C2-f3: counting "another product found here" as an ended page at the press, and cost C. Not done: a line on the page at the press that starts such alerts; counting a failing page as dead. Not known: how often people press these sequences. Every count is of made-up histories.
+
+### 2026-12-29 · Compose passes the settings a person can set, and an upgrade is copied first (P2-O2)
+
+- From the drill on the built image (P2-O1): the web search add-on ran and was never asked, since Compose dropped `SEARXNG_URL`; seven restarts pushed every older backup out; no copy was made before an upgrade's migrations.
+- **Compose** passes eleven settings where it passed two. A test holds what the server reads against the Compose file, so a new setting is passed or left out with a reason. Left out: `PORT`, `HOST`, `DATA_DIR`, `WEB_ROOT`, `APP_VERSION` (the image's own) and `SECRET_KEY` (a common name: another program's key would stop the start or make the stored secrets unreadable).
+- **No `name:` in the root `compose.yaml`:** the project and its volume are named after the folder, so any fixed name parts existing installs from their data. The README says so.
+- **Backups:** a start copies only when the newest is 20 hours old or more (24 left a day out on a machine that is off at night). Pending migrations run only after a copy named after the level it holds, made inside their write lock; the last two are kept, apart from the seven. No copy, no migration. A start that would write the same copy again keeps the one there is. A failed copy says what to do by what it failed on, and a migration that fails after its copy names the copy and the way back. A `SEARXNG_URL` that cannot be used stops the start as before, now by its name and without its value.
+- Run on the built image, arm64, scripted shops, no outside host:
+  - The README's two lines in `.env` and a scripted engine in the add-on's place: 2 rows. With the real add-on, which had no way out, the core asked all its three engines. Without the lines: no web search, as before.
+  - Level 9 and level 17 to 21: the copies hold every row of the old databases (53 and 77), and the versions that wrote them start on them.
+  - A folder without the right to write, and a full one: after ten restarts each, the database file is the same to the byte.
+  - Seven restarts in 45 s with all seven places taken: every copy the same to the byte, a person's own file too.
+  - Image and rest as before: 96.7 of 110 MB pulled, 304.4 of 320 unpacked, 125 to 131 of 150 at rest, 360 to 710 ms to healthy.
+- `cut-by-us.test.ts` had timed out at 5 s in CI twice. It read the whole delivery table for each of 40 deliveries in every virtual second; now once a second (1.5 s to 0.3 s alone). It waited on nothing, and the product is not slow there.
+- **Not held: a search's memory** (budget 400 MB by process, not checked in CI). See the unit's report; no product change here.
+- Not verified: amd64, a Linux host, a real proxy, a real search engine, a database larger than 0.5 MB on the image, and the log texts changed after the review on the image (tests start the server itself for them). Left as they are: a killed copy can leave a small `.partial-journal` file, and copies named ahead of the clock hold their places until that date.
 
 ### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
 

@@ -3,6 +3,8 @@
 // `Content-Type: application/json`, which the server's CSRF check requires, even when empty (`{}`).
 // Refusals arrive as `{ error: { code, message, fields? } }` and are thrown as ApiFailure. A 401
 // outside the login call means the session ended: the registered handler sends the app to the gate.
+// Every answer also names the web build the server serves (build.ts).
+import { checkBuild, hearBuild } from './build.ts';
 
 export class ApiFailure extends Error {
   readonly status: number;
@@ -57,6 +59,7 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
   } catch {
     throw new ApiFailure(0, 'network', 'The server cannot be reached.', undefined, null);
   }
+  hearBuild(res);
   let data: unknown = null;
   const text = await res.text();
   if (text !== '') {
@@ -96,7 +99,8 @@ export interface StreamMessage {
 /**
  * A same-origin EventSource on `/api${path}` (the session cookie travels with it), listening for
  * the named event kinds. On an error the browser reconnects by itself with `Last-Event-ID` unless
- * the source is closed (a refusal, a 204): `onError` says which.
+ * the source is closed (a refusal, a 204): `onError` says which. Once it is open again the server may be
+ * another one, and a stream shows no header: the build is asked for.
  */
 export function openEventStream(
   path: string,
@@ -111,7 +115,15 @@ export function openEventStream(
       onMessage({ event, id: m.lastEventId, data: m.data });
     });
   }
-  source.onerror = () => onError(source.readyState === EventSource.CLOSED);
+  let lost = false;
+  source.onopen = () => {
+    if (lost) void checkBuild();
+    lost = false;
+  };
+  source.onerror = () => {
+    lost = true;
+    onError(source.readyState === EventSource.CLOSED);
+  };
   return { close: () => source.close() };
 }
 
@@ -119,6 +131,7 @@ export function openEventStream(
 export async function streamStatus(path: string): Promise<number> {
   try {
     const res = await fetch(`/api${path}`, { method: 'HEAD', credentials: 'same-origin' });
+    hearBuild(res);
     return res.status;
   } catch {
     return 0;
