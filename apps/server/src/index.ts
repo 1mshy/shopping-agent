@@ -1,9 +1,7 @@
-import { existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { ensureDefaultProfile, migrate, openDatabase } from '@agentic-dasher/db';
 import { serve } from '@hono/node-server';
-import { serveStatic } from '@hono/node-server/serve-static';
-import { type Context, Hono } from 'hono';
+import type { Context } from 'hono';
 import { createApp } from './app.ts';
 import { type AppEnv, createAuthService, sessionOf } from './auth/index.ts';
 import { createConversationRoutes } from './chat/conversation-routes.ts';
@@ -22,8 +20,9 @@ import { AVAILABLE_RUNGS, createRuntime } from './runtime.ts';
 import { createSearchRoutes } from './search/routes.ts';
 import { createSecretBox, KEY_FILE_NAME, loadOrCreateKey } from './secrets/index.ts';
 import { createSettingsService, userMarket } from './settings/index.ts';
+import { createSite } from './site.ts';
 import { createWatchRoutes, createWatchService, watchLookupJob } from './watches/index.ts';
-import { openWebPage } from './web-page.ts';
+import { findWebPage } from './web-page.ts';
 
 const startedAt = Date.now();
 const config = loadConfig();
@@ -127,9 +126,7 @@ function logFailure(error: unknown, context: string): void {
   console.error(`${context}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
-// The static SPA (production image). In development Vite serves the UI and proxies /api here.
-const indexHtml = join(config.webRoot, 'index.html');
-const webPage = existsSync(indexHtml) ? openWebPage(indexHtml) : null;
+const webPage = findWebPage(config.webRoot);
 
 const api = createApp({
   version: config.version,
@@ -201,15 +198,9 @@ const api = createApp({
   },
 });
 
-const app = new Hono().route('/', api);
+const site = createSite(api, config.webRoot, webPage);
 
-// Static SPA (production image). In development Vite serves the UI and proxies /api here.
-if (webPage !== null) {
-  app.use('/*', serveStatic({ root: relative(process.cwd(), config.webRoot) }));
-  app.get('*', (c) => (c.req.path.startsWith('/api/') ? c.notFound() : c.html(webPage.html())));
-}
-
-const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
+const server = serve({ fetch: site.fetch, port: config.port, hostname: config.host }, (info) => {
   console.info(
     `agentic-dasher ${config.version} listening on :${info.port} (ready in ${Date.now() - startedAt} ms)`,
   );

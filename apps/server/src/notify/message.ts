@@ -2,7 +2,8 @@
 // Every figure is an observation's amount in integer minor units with its currency, written as a
 // decimal by code (no conversion, S§2.2); the store is the listing's store host; the link is the
 // listing's canonical URL. Plain text only. No model text, except the stored text of an `agent`
-// event, which is passed through as plain text (its placeholder contract is Phase 2's, S§2.1).
+// event, which is passed through as plain text (its placeholder contract is Phase 2's, S§2.1). Text
+// that is not the app's own loses its control characters and direction controls (plain-text.ts).
 import { moneyToDecimal, titleConditionOf } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
@@ -30,6 +31,7 @@ import {
   watchById,
 } from '../sweep/rows.ts';
 import type { AlertFacts, LaterRead, MessageLabel, NotifyMessage } from './adapters/types.ts';
+import { plainText } from './plain-text.ts';
 
 /**
  * Minor units and currency as text: `CA$449.99`, `JP¥1,500`, `HUF 1,240.50`. The currency is named
@@ -61,7 +63,7 @@ function httpLink(url: string): string | null {
 }
 
 function clip(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
+  const flat = plainText(text).replace(/\s+/g, ' ').trim();
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }
 
@@ -128,7 +130,7 @@ export function alertFacts(
     watchId: event.watchId,
     listingId: event.listingId,
     observationId: event.observationId,
-    listingTitle: records.listingTitle,
+    listingTitle: plainText(records.listingTitle),
     listingUrl: records.listingUrl,
     storeHost: records.storeHost,
     price,
@@ -342,7 +344,7 @@ export function buildMessage(
       return {
         ...base,
         title: 'Message from your assistant',
-        body: event.text,
+        body: plainText(event.text),
         url: null,
         urgent: false,
         alert: null,
@@ -351,7 +353,7 @@ export function buildMessage(
       return {
         ...base,
         title: 'Agentic Dasher',
-        body: event.text,
+        body: plainText(event.text),
         url: null,
         urgent: false,
         alert: null,
