@@ -3017,7 +3017,8 @@ At most five agents at a time, reviewers included. The owner's message carried t
 - **P2-8d-f27's second trial has run whole (20:43):** four rounds, exit 0, USD 3.79 of 7.50 booked, all 37 fixed files unchanged. The sheets are made; the blind readers read, two since 20:44, the other five as places come free. No figure of the replies is known to anybody yet.
 - **PR 205 (P2-S31):** the ruled timetable was built and does not hold in three points (more requests than the limit allows, one kind's drops, one kind worse than main). Ruled at 20:40 on the builder's figures alone, before any of the unseen set: after such a page the next check comes after 30 minutes, then after an hour. The verdict is on that head.
 - **P2-O2 is in (20:47): PR 215,** head `07a75b71`, holds PR 209, in review. On the built image: an install by the README gives rows with a scripted engine, upgrades from levels 9 and 17 leave a readable copy, a failed copy stops the migration. **MISSED: a search's peak memory, 593 MB in one run of three searches for a budget of 400;** proposed, not built: limits on V8's heap (312 MB peak in one run), as **P2-O3,** tried first with two searches at once.
-- **Next as places come free:** the readers; the review of PR 217; P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
+- **P2-W4 is in (20:52): PR 219,** head `aba547dd`, CI green, to be reviewed. The page learns the server's web build from a header on answers it gets anyway; one line with "Reload", never by itself; 0 notices in 200 loads and 217 checks with the same build. **Three small tests are missing:** the auto-mode check refused the one command that held them, and they were not added another way.
+- **Next as places come free:** the reviews of PRs 219 and 217; P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
 
