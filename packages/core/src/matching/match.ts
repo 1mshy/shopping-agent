@@ -5,6 +5,7 @@ import type { MatchRelation } from '@agentic-dasher/shared';
 import { analyseAsked, analyseListing } from './analyse.ts';
 import { mpnConflict, tier1 } from './identifiers.ts';
 import { attributeKey, checkMustHave } from './must-have.ts';
+import { chosenAgainst } from './option.ts';
 import { applyRules } from './rules.ts';
 import { prepare } from './text.ts';
 import type { MatchDecision, MatchInput, MatchOptions, MatchOutput, Reading } from './types.ts';
@@ -81,6 +82,14 @@ function decideAs(input: MatchInput, reading: Reading): MatchDecision {
     if (mpnConflict(asked.mpn, a.codes, listing.mpn)) {
       return decision('unknown', [], 'rules', 'mpn_differs');
     }
+  }
+  // Last, the chosen options, which speak before the title.
+  const against = chosenAgainst(a, l, asked, listing);
+  if (against !== null) {
+    // An equal identifier and an option for another version disagree, so neither decides.
+    return byIdentifier
+      ? decision('unknown', [], 'rules', `${ids.kind}_vs_${against.rule}`)
+      : decision(against.relation, against.attrs, 'rules', against.rule);
   }
   return decision('exact', [], decidedBy, byIdentifier ? ids.kind : title.rule);
 }
