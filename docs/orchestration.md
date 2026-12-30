@@ -3049,6 +3049,8 @@ At most five agents at a time, reviewers included. The owner's message carried t
 
 - **PR 210 (P2-H7) back from its builder,** head `356cbcf9`, CI green, my checks 210p all exit 0 (3,975 tests). Ruled: a working endpoint is one that the job had last found working; that line is met. By the server's truth 13 namings are left in 900 sequences, written as a limit (`ruling-p2-h7.md`, last part; open to the owner). One of them, sequence 1310, is not explained; the reviewer traces it before a merge.
 
+- **PR 218 (P2-V6) merged 21:38,** head `7d06ce46`: confirmed by its reviewer (5 of the 6 silent name watches alert again; the sixth, PLA for PLA+, is the known loss; own right pairs lost 902 > 112 of 8,840; nothing worse than main), my checks 218p (6,308 tests) and combo5 (7,435) all exit 0. CI green on the second attempt: the first failed on a 5 s limit in `apps/server/test/notify/cut-by-us.test.ts`, which this change does not touch and which had run over on PR 210 too. **Owed: that test needs its own time limit.** Follow-up P2-V6-f1 (a watch's band size read as its case size, as on main) is with its builder. PR 207 merges second and must change the helper of two tests in `lenient-forms.test.ts`.
+
 - **Next as places come free:** P2-O3; P2-W3 after P2-H7, P2-C2-f3 and P2-S32; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
