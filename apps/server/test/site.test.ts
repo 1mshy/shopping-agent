@@ -109,6 +109,23 @@ it('carries them on the page, on its files and on a path of the app’s own', as
   expectHeaders(api, 'no page for a path of the API');
 });
 
+it('has the page asked for again each time, from the file and for any other address, and no other file', async () => {
+  const site = createSite(new Hono(), webRoot);
+  const kept = async (path: string, method = 'GET') => {
+    const res = await site.request(path, { method });
+    await res.body?.cancel();
+    return res.headers.get('cache-control');
+  };
+  // The first two are the file itself; the others are answered with the page in its place.
+  for (const path of ['/', '/index.html', '/watches/of/mine', '/assets/of-an-older-build.js']) {
+    expect(await kept(path), path).toBe('no-cache');
+    expect(await kept(path, 'HEAD'), path).toBe('no-cache');
+  }
+  for (const path of ['/assets/a.js', '/assets/a.css', '/api/nothing-here']) {
+    expect(await kept(path), path).toBeNull();
+  }
+});
+
 it('serves the API alone where no web app is built', async () => {
   const site = createSite(
     new Hono().get('/api/x', (c) => c.text('x')),

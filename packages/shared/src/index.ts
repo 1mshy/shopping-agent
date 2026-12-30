@@ -20,3 +20,4 @@ export * from './settings.ts';
 export * from './stream.ts';
 export * from './vocab.ts';
 export * from './watch-api.ts';
+export * from './web-build.ts';

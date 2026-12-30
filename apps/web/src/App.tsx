@@ -3,6 +3,7 @@
 // alerts, settings and diagnostics, and the review queue behind diagnostics. No router library: the view lives in `location.hash` so back and forward work.
 import type { AuthStatusResponse, SetupStatusResponse } from '@agentic-dasher/shared';
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from 'react';
+import { checkBuild } from './build.ts';
 import { describeFailure, request, setSessionEndedHandler } from './http.ts';
 import { stepFor } from './llm/endpoints.ts';
 import { t } from './strings.ts';
@@ -11,6 +12,7 @@ import { AlertsView } from './views/Alerts.tsx';
 import { Login, Setup } from './views/Gate.tsx';
 import { LocaleStep } from './views/Locale.tsx';
 import { LlmStep } from './views/llm/LlmStep.tsx';
+import { PageReplaced } from './views/PageReplaced.tsx';
 import { DiagnosticsView, SettingsView } from './views/Settings.tsx';
 import { RunView } from './views/search/RunView.tsx';
 import { SearchView } from './views/search/SearchView.tsx';
@@ -31,6 +33,9 @@ const ReviewView = lazy(() =>
 
 /** The route's code did not arrive: an update may have replaced it, which only a reload mends. */
 function NotLoaded({ text }: { text: string }) {
+  useEffect(() => {
+    void checkBuild();
+  }, []);
   return (
     <>
       <Message kind="error" text={text} />
@@ -281,6 +286,7 @@ export function App() {
         )}
       </header>
       {body}
+      <PageReplaced />
     </main>
   );
 }

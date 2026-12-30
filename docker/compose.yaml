@@ -13,9 +13,22 @@ services:
     ports:
       - "${PORT:-8080}:8080"
     environment:
+      # Every setting the environment can give, from the shell or a `.env` file; empty is not set. A
+      # value saved in the app wins over MARKET_*, FETCH_ROBOTS, AUTH_* and LLM_PREFILL. Not passed, and
+      # why: apps/server/test/ops/compose.test.ts, which fails when a new setting is missing here.
       # Host names the API answers for besides IP addresses and local names (README, "Run it").
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       FETCH_DENY_CIDRS: ${FETCH_DENY_CIDRS:-}
+      # The web search add-on is http://searxng:8080 (README, "Web search"). Empty: no web search.
+      SEARXNG_URL: ${SEARXNG_URL:-}
+      MARKET_COUNTRY: ${MARKET_COUNTRY:-}
+      MARKET_CURRENCY: ${MARKET_CURRENCY:-}
+      MARKET_LANGUAGE: ${MARKET_LANGUAGE:-}
+      FETCH_ROBOTS: ${FETCH_ROBOTS:-}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-}
+      AUTH_TRUST_PROXY: ${AUTH_TRUST_PROXY:-}
+      LLM_PREFILL: ${LLM_PREFILL:-}
+      SETUP_LLM_STEP_DONE: ${SETUP_LLM_STEP_DONE:-}
     volumes:
       - data:/data
     networks:
