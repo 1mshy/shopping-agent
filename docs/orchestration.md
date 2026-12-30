@@ -2990,7 +2990,9 @@ At most five agents at a time, reviewers included. The owner's message carried t
 - **PR 206 (P2-G1-f8) reviewed:** the twelve answers are right (206a all exit 0, 14,519 tests); one case is missing, the 1 % limit on the cheaper side; the builder adds it.
 - **P2-8d-f27's second trial:** all 132 histories come out dry after the mend. Its review: the code is ready to merge if the bars are met; the harness needed changes first, among them a line of the readers' guide that leaned to the candidate. Ruled on, nothing sent; the builder makes them, the reviewer looks once more, then the run starts.
 - **P2-X3 started 19:00.** Open and not yet handed back: PRs 205 (P2-C2-f3), 209 (P2-O1), 210 (P2-H7), 211 (P2-W2).
-- **Next as places come free:** the reviews of PRs 205, 207, 209, 210 and 211; P2-V5 after P2-S31; P2-V3-f1; P2-8d-f22 after P2-8d-f27.
+- **PR 206 (P2-G1-f8) merged 19:09 as `b580a84c`,** head `fddc3cc8`: thirteen cases; 206a all exit 0 on the head before the thirteenth (14,519 tests), CI green and the reviewer's confirmation on the merged head. **From now until the baseline is taken again (once, after P2-V4 and P2-V6) the corpus drill fails on main on one check, by design;** its 1,022 baseline cases and the 13 outside pass. P2-V3-f1 started 19:09.
+- **P2-W2 is in: PR 211,** head `578ea715`, CI green, under review, as is PR 207. 32 findings on the walk (`reports/p2-w2.md`), the clear display defects mended there. Left, for **P2-W3** (planned, after P2-H7, P2-C2-f3 and P2-S32): a push channel that refuses for good is told nowhere; a cancelled search counts shops as checked and as timed out; the Watches list says "active" of a shop that failed three reads; a followed page that went from new to refurbished, or stands for another product, does not say at the head why no alert comes; the drop rule cannot be switched off and says "Rules saved."
+- **Next as places come free:** the reviews of PRs 205, 209 and 210; P2-W3; P2-V5 after P2-S31; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
 
