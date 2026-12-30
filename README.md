@@ -16,24 +16,28 @@ The API answers when it is opened by an IP address, `localhost`, a single-label 
 
 Docker exposes the container’s interfaces to the fetch guard. Set `FETCH_DENY_CIDRS` to your router’s current WAN address and any local public prefixes, including your delegated IPv6 prefix. Use a comma-separated list of IP addresses or CIDRs in the environment or Compose `.env`. For example, `FETCH_DENY_CIDRS=192.0.2.40,2001:db8:1234::/48` uses documentation addresses. Replace them with your own values. Invalid entries stop startup. Recreate the container when the addresses change. These refusals apply alongside the built-in ranges and interface checks on each request and redirect.
 
+Compose hands the core these settings from your environment or `.env`: `ALLOWED_HOSTS`, `FETCH_DENY_CIDRS`, `SEARXNG_URL`, `MARKET_COUNTRY`, `MARKET_CURRENCY`, `MARKET_LANGUAGE`, `FETCH_ROBOTS`, `AUTH_COOKIE_SECURE`, `AUTH_TRUST_PROXY`, `LLM_PREFILL` and `SETUP_LLM_STEP_DONE`. From `MARKET_COUNTRY` on they are defaults: a value saved in the app wins. Recreate the container (`docker compose up -d`) after a change. `SECRET_KEY` is not handed over; [docs/restore.md](docs/restore.md) says why and how to set it.
+
+Compose names the `data` volume after the folder that holds the root `compose.yaml`. Rename or move that folder to another name and the app starts with a new, empty volume; the old one is still there under the old name.
+
+An upgrade is a `git pull` and the first command again. The app copies its database before it changes it ([docs/restore.md](docs/restore.md)).
+
 ## Web search
 
-Open-web discovery is optional; the core works without it. The bundled add-on is a private [SearXNG](https://docs.searxng.org/) instance with DuckDuckGo, Yahoo and Bing (Google off), started as a Compose profile:
+Open-web discovery is optional; the core works without it. The bundled add-on is a private [SearXNG](https://docs.searxng.org/) instance with DuckDuckGo, Yahoo and Bing (Google off), behind a Compose profile. It takes two settings, one that starts the add-on and one that tells the core to ask it. Put both in a file named `.env` beside the root `compose.yaml` (add them to the file if you have one):
 
 ```sh
-docker compose --profile searxng up -d
+COMPOSE_PROFILES=searxng
+SEARXNG_URL=http://searxng:8080
 ```
 
-Starting the add-on is not enough: the core asks it only when `SEARXNG_URL` is set in the core's container, and `docker/compose.yaml` does not set it yet. Put this in a file named `compose.override.yaml` beside the root `compose.yaml` before you run the command above (Compose reads it by itself):
+Then start the app as before; from then on the same command keeps the add-on:
 
-```yaml
-services:
-  core:
-    environment:
-      SEARXNG_URL: http://searxng:8080
+```sh
+docker compose up -d --build
 ```
 
-It publishes no port: the core reaches it at `http://searxng:8080` on a Compose network of its own, `searxng`, which only the add-on and the core join. On that network the add-on can also reach the core's HTTP port (8080); the core's API is behind its login (every route except `/api/health` needs a session), as it is from anywhere else. The container runs as the image's own `searxng` user (uid 977) rather than root, with no new privileges, every Linux capability dropped, a read-only root file system (with in-memory file systems where the image writes: its config and cache directories, and `/tmp` capped at 64 MB), 512 MB of memory and 256 processes at most. Its settings are [`addons/searxng/settings.yml`](addons/searxng/settings.yml) (JSON only, limiter and anything that calls out off); restart the service after editing them. Set `SEARXNG_SECRET` to keep a fixed secret key; otherwise a random one is generated at each start, and the service refuses to start if it cannot make one. Instead of the add-on you can point `SEARXNG_URL` at your own SearXNG instance (its `search.formats` must include `json`; its URL may have a path, but not `//`, a backslash, a query or login details). There is no setting for a Tavily or Exa key yet. Each engine gets at most 20 queries an hour, an engine that refuses (too many requests, a CAPTCHA) rests for 10 minutes, and a query asked again within 24 hours is answered from a cache. Public engines throttle at real use, so a search may report engines that did not answer. Watch sweeps never search the web; a watch looks for new stores at most once a day (one lookup of up to four searches; a lookup where every search failed lets another try, but a watch makes at most eight searches a day).
+With only the first line the add-on runs and is never asked. It publishes no port: the core reaches it at `http://searxng:8080` on a Compose network of its own, `searxng`, which only the add-on and the core join. On that network the add-on can also reach the core's HTTP port (8080); the core's API is behind its login (every route except `/api/health` needs a session), as it is from anywhere else. The container runs as the image's own `searxng` user (uid 977) rather than root, with no new privileges, every Linux capability dropped, a read-only root file system (with in-memory file systems where the image writes: its config and cache directories, and `/tmp` capped at 64 MB), 512 MB of memory and 256 processes at most. Its settings are [`addons/searxng/settings.yml`](addons/searxng/settings.yml) (JSON only, limiter and anything that calls out off); restart the service after editing them. Set `SEARXNG_SECRET` to keep a fixed secret key; otherwise a random one is generated at each start, and the service refuses to start if it cannot make one. Instead of the add-on you can point `SEARXNG_URL` at your own SearXNG instance (its `search.formats` must include `json`; its URL may have a path, but not `//`, a backslash, a query or login details). There is no setting for a Tavily or Exa key yet. Each engine gets at most 20 queries an hour, an engine that refuses (too many requests, a CAPTCHA) rests for 10 minutes, and a query asked again within 24 hours is answered from a cache. Public engines throttle at real use, so a search may report engines that did not answer. Watch sweeps never search the web; a watch looks for new stores at most once a day (one lookup of up to four searches; a lookup where every search failed lets another try, but a watch makes at most eight searches a day).
 
 ## Develop
 

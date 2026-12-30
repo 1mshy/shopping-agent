@@ -4,7 +4,11 @@ Agentic Dasher keeps everything in one SQLite file on the `data` volume (`/data/
 
 ## What the app backs up
 
-Once a day (03:15 UTC), and each time it starts, the app writes a complete copy of the database with SQLite's `VACUUM INTO`, while it keeps running. The copies land in `/data/backups/` as `agentic-dasher-<UTC date>T<UTC time>Z.db`, and the seven newest are kept. Starts count: seven restarts in a row leave only the copies made at those starts, so copy an older one out first if you may need it. A copy is written under a `.partial` name and renamed when it is complete, so a file with the final name is always a whole database.
+Once a day (03:15 UTC), the app writes a complete copy of the database with SQLite's `VACUUM INTO`, while it keeps running. The copies land in `/data/backups/` as `agentic-dasher-<UTC date>T<UTC time>Z.db`, and the seven newest are kept. A start makes one too when the newest is more than a day old, so restarts do not push older copies out. A copy is written under a `.partial` name and renamed when it is complete, so a file with the final name is always a whole database.
+
+Before an upgrade changes the database, the app writes one more copy, named after the schema level it holds: `agentic-dasher-level-17-before-upgrade-20261125T100000Z.db` is the database as the version with level 17 left it. The last two of these are kept, apart from the seven. If the upgrade fails and the container starts over and over, the copy is not made again. The app deletes only copies that it named itself; a file you put there under another name stays.
+
+If that copy cannot be written (the disk is full, or the folder does not allow it), the upgrade does not run and the app does not start. The log then begins `The database was not upgraded.` and says what to do. Nothing was changed: make room or put the rights in order and start again, or go back to the version you had.
 
 These copies protect you from a bad write or a failed upgrade. They sit on the same volume as the live database, so they do not protect you from losing the volume. Copy them somewhere else on your own schedule:
 
@@ -13,7 +17,16 @@ docker compose cp core:/data/backups/. ./agentic-dasher-backups
 docker compose cp core:/data/secret.key ./agentic-dasher-backups/secret.key
 ```
 
-Keep `secret.key` with the backups and treat it like a password. Without it the database still opens and your watches and price history are intact, but stored channel tokens cannot be read and have to be entered again. If you set `SECRET_KEY` in the environment instead, there is no key file: keep that value safe.
+Keep `secret.key` with the backups and treat it like a password. Without it the database still opens and your watches and price history are intact, but stored channel tokens cannot be read and have to be entered again. If you set `SECRET_KEY` in the core's environment instead, there is no key file: keep that value safe.
+
+Compose does not hand `SECRET_KEY` over from your shell or `.env`: the name is a common one, and another program's key would stop the start or make the stored tokens unreadable. To set it on purpose, put this in `compose.override.yaml` beside the root `compose.yaml`, and `DASHER_SECRET_KEY` in `.env`: 32 bytes in base64 (`openssl rand -base64 32`), or on an install that already has a `secret.key` the text of that file.
+
+```yaml
+services:
+  core:
+    environment:
+      SECRET_KEY: ${DASHER_SECRET_KEY:?}
+```
 
 ## Never open the live database from the host
 
@@ -66,6 +79,10 @@ Do not run `sqlite3`, a database browser or a copy command against `agentic-dash
 4. Check `http://localhost:8080/api/health`. `db` should be `ok`, and `migrationLevel` shows the schema level. A backup made by an older build is upgraded at start-up; a backup made by a newer build than the one you are running is refused, and the log says so.
 
 When the restored app looks right, delete `agentic-dasher.db.before-restore`.
+
+### Go back to the version before an upgrade
+
+An older version refuses a database that a newer one has upgraded. To go back, stop the app, check out and build the version you had (`git checkout <commit>`, `docker compose build`), and restore the `-before-upgrade-` copy with the steps above. What was recorded since the upgrade is not in it. With the newer version still installed the same copy is only upgraded again.
 
 ## When a table takes no more rows
 

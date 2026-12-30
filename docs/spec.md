@@ -725,7 +725,7 @@ As built (P2-7b and its fix round 1, the orchestrator's to overrule): `GET /api/
 ### 5.14 Packaging and operations
 
 - **Images:** `core` (amd64 + arm64, non-root, `node:26-trixie-slim`); `browser` add-on; SearXNG upstream at a pinned tag. The HTTP client's native addon ships as one package per platform, so the multi-arch build installs the target platform's package.
-- **Compose:** one file with profiles `browser` and `searxng`; one named data volume and one browser-profile volume; healthchecks; `init: true`; `shm_size: 1gb` for the browser.
+- **Compose:** one file with profiles `browser` and `searxng`; one named data volume and one browser-profile volume; every setting a person can set in the environment is passed to the core, or named with the reason in `apps/server/test/ops/compose.test.ts` (P2-O2); healthchecks; `init: true`; `shm_size: 1gb` for the browser.
 - **Release budgets (CI-enforced):**
 
   | Metric | Target |
@@ -738,8 +738,8 @@ As built (P2-7b and its fix round 1, the orchestrator's to overrule): `GET /api/
   | Browser add-on, Chrome stopped | ~20 MB |
   | Browser add-on, page open | 0.7-1.2 GB |
 
-- **Backup and restore:** online SQLite backup (`VACUUM INTO`) on a schedule, plus documented restore. A host-side `sqlite3` must never open the live DB; the docs say so.
-- **Upgrades:** migrations run at start-up. The build version and migration level are in health. An update check is optional and off by default (§9).
+- **Backup and restore:** online SQLite backup (`VACUUM INTO`) daily, the seven newest kept, plus documented restore. A start makes one only when the newest is more than a day old, so restarts push nothing out (P2-O2). Only files the app named are deleted. A host-side `sqlite3` must never open the live DB; the docs say so.
+- **Upgrades:** migrations run at start-up, after a copy of the database whose name says the level it holds (P2-O2). The copy is made inside the migrations' write lock, so it is the state they change; the last two are kept, apart from the daily ones, and a start that would write the same copy again keeps the one there is. Where the copy fails, no migration runs, the start ends and the log says what to do. The build version and migration level are in health. An update check is optional and off by default (§9).
 - **Retention:** bounded evidence excerpts, run payloads for 14 days, and price observations, with the titles they stated, kept forever (they are small).
 
 ### 5.15 Security
