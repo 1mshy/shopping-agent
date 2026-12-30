@@ -105,9 +105,8 @@ function wholeCard(c: Obj, per: 'token' | 'million', names: readonly string[]): 
   return read as WholeCard;
 }
 
-const sameCard = (a: LongPrompt, b: LongPrompt) =>
-  a.aboveInputTokens === b.aboveInputTokens &&
-  (Object.keys(a.card) as (keyof WholeCard)[]).every((k) => a.card[k] === b.card[k]);
+/** Equal for two cards of the same size and prices (`card` writes the prices in one order). */
+const cardKey = (c: LongPrompt) => [c.aboveInputTokens, ...Object.values(c.card)].join(' ');
 
 /**
  * The long-prompt cards a price record lists, and what kept any other out, in words. models.dev
@@ -122,7 +121,7 @@ function longPromptCards(
   per: 'token' | 'million',
   names: readonly string[],
 ): { cards: LongPrompt[]; unreadable: boolean; notes: string[] } {
-  const cards: LongPrompt[] = [];
+  const cards = new Map<string, LongPrompt>();
   const notes: string[] = [];
   let unreadable = false;
   const take = (where: string, size: number | null, from: Obj) => {
@@ -138,7 +137,8 @@ function longPromptCards(
       return;
     }
     const found = { aboveInputTokens: size, card: second };
-    if (!cards.some((k) => sameCard(k, found))) cards.push(found);
+    const key = cardKey(found);
+    if (!cards.has(key)) cards.set(key, found);
   };
   for (const k of Object.keys(c)) {
     const m = /^context_over_([0-9]{1,6})k$/.exec(k);
@@ -160,7 +160,7 @@ function longPromptCards(
       take(`tiers[${i}]`, count(tier.size), obj(t));
     }
   }
-  return { cards, unreadable, notes };
+  return { cards: [...cards.values()], unreadable, notes };
 }
 
 /**
@@ -201,7 +201,7 @@ function pricesOf(
   }
   const long = longPromptCards(c, per, names);
   const { cards, unreadable } = long;
-  notes.push(...long.notes);
+  for (const note of long.notes) notes.push(note);
   let longPrompt: EndpointPrices['longPrompt'] = null;
   if (cards.length > 1) {
     notes.push(`${cards.length} long-prompt cards listed and the price record holds one`);

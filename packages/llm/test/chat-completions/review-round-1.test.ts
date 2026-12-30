@@ -17,6 +17,7 @@ import {
   type WireRequest,
   type WireResult,
 } from '../../src/index.ts';
+import { cpuClock } from '../thread-cpu.ts';
 import {
   chunk,
   DONE,
@@ -101,6 +102,18 @@ describe('1. <think>: only a leading block is reasoning, and only where the flag
     const r = await read(['<think>a<think>b</think>c</think>d']);
     expect(textOf(r.content)).toBe('c</think>d');
     expect(thoughts(r)).toEqual([{ field: 'think_tags', text: 'a<think>b' }]);
+  });
+
+  it('takes many leading blocks in time in proportion to the text', async () => {
+    const count = 20_000;
+    const text = '<Think>A</THINK> '.repeat(count);
+    const spent = cpuClock();
+    const r = await read([`${text}Answer`]);
+    expect(spent()).toBeLessThan(1_000);
+    expect(textOf(r.content)).toBe('Answer');
+    expect(thoughts(r)).toEqual([
+      { field: 'think_tags', text: Array.from({ length: count }, () => 'A').join('\n\n') },
+    ]);
   });
 
   it('makes the whole text reasoning when a leading block never closes', async () => {

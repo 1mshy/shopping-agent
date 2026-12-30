@@ -445,6 +445,10 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
         if (answer.state === 'failed' && answer.outcome.kind === 'network_error') {
           return done({ kind: 'network_error', rung, code: answer.outcome.code }, { robots });
         }
+        // Nor was it when the rules were read and matching them would take too long (robots/parse.ts).
+        if (answer.state === 'parsed' && robots.verdict === 'unknown') {
+          return done(refusal(rung, 'robots'), { robots });
+        }
       }
     }
 

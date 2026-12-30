@@ -155,6 +155,41 @@ it('bounds returned candidates and reads only the first catalog page', async () 
   expect(f.sent).toHaveLength(1);
 });
 
+it('takes a product link of up to 2,048 characters, and none that is longer', async () => {
+  const link = (length: number) => `${origin}/products/beans?ref=`.padEnd(length, 'x');
+  const urls = async (url: string, own?: string) => {
+    const variants = [{ ...product.variants[0], ...(own === undefined ? {} : { url: own }) }];
+    const result = await searchUcp(
+      input,
+      reply(JSON.stringify(rpc([{ ...product, url, variants }]))),
+    );
+    return result.kind === 'results' ? result.candidates.map((c) => c.url) : result.kind;
+  };
+  expect(await urls(link(2048))).toHaveLength(1);
+  expect(await urls(link(2049))).toEqual([]);
+  expect(await urls(link(2049), product.url)).toEqual([candidate.url]);
+  expect(await urls(product.url, link(2049))).toEqual([]);
+});
+
+it('reads many variants that share the link of their product in time in proportion to them', async () => {
+  const row = product.variants[0];
+  const variants = [...Array.from({ length: 40_000 }, () => ({})), row, row];
+  const url = `${origin}/products/beans?ref=`.padEnd(2048, 'é');
+  const context = reply(JSON.stringify(rpc([{ ...product, url, variants }])));
+  const spent = process.threadCpuUsage();
+  const result = await searchUcp(input, context);
+  const { user, system } = process.threadCpuUsage(spent);
+  expect((user + system) / 1_000).toBeLessThan(1_000);
+  const plain = new URL(url.replace('/products/', '/en-ca/products/')).href;
+  expect(result).toMatchObject({
+    kind: 'results',
+    candidates: [
+      { url: plain, sku: null, variant: {} },
+      { url: `${plain}&variant=123`, sku: 'FT-12OZ', variant: { 'Bag size': '12 oz' } },
+    ],
+  });
+});
+
 it.each([
   ['Anker <b>737</b> Power Bank', 'Anker 737 Power Bank'],
   ['Anker &lt;b&gt;737&lt;/b&gt;', 'Anker &lt;b&gt;737&lt;/b&gt;'],

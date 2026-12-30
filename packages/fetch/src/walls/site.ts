@@ -59,9 +59,9 @@ export function isIpHost(host: string): boolean {
   return IPV4.test(host) || host.includes(':') || host.startsWith('[');
 }
 
-/** A domain lower-cased, without leading or trailing dots. */
+/** A domain lower-cased, without leading or trailing dots (each run of dots is looked at once). */
 export function bareDomain(domain: string): string {
-  return domain.toLowerCase().replace(/^\.+|\.+$/g, '');
+  return domain.toLowerCase().replace(/^\.+|(?<!\.)\.+$/g, '');
 }
 
 /** True when `domain` (bare) is a public suffix under the rule of the module comment. */

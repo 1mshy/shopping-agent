@@ -13,6 +13,7 @@ import {
   prefillFromCatalogues,
   probeEndpoint,
 } from '../../src/index.ts';
+import { cpuClock } from '../thread-cpu.ts';
 import { MODEL, messagesRoute, routed } from './helpers.ts';
 
 const REAL = readFileSync(
@@ -234,5 +235,29 @@ describe("the prefill's second rate card", () => {
       }),
       /not a list/,
     );
+  });
+});
+
+describe('a record that lists very many cards', () => {
+  const many = (size: (i: number) => number) =>
+    catalogueWith((cost) => {
+      cost.tiers = Array.from({ length: 50_000 }, (_, i) =>
+        tier({ tier: { type: 'context', size: size(i) } }),
+      );
+    });
+
+  it('counts the different ones in time in proportion to their number', async () => {
+    const spent = cpuClock();
+    await noSecondCard(
+      many((i) => i + 1),
+      /50000 long-prompt cards listed/,
+    );
+    expect(spent()).toBeLessThan(1_500);
+  });
+
+  it('takes one card listed many times as one', async () => {
+    expect((await prefillOf(many(() => 100_000))).prefill?.prices?.longPrompt).toMatchObject({
+      aboveInputTokens: 100_000,
+    });
   });
 });

@@ -204,18 +204,21 @@ function thinkTags(text: string, think: ThinkTags): { text: string; thought: str
   if (think === 'off') return { text, thought: '' };
   const thoughts: string[] = [];
   let rest = text;
+  /** The whole text in lower case, made once: a letter keeps its place in it. */
+  let lower: string | null = null;
   for (;;) {
-    const start = rest.length - rest.trimStart().length;
-    if (asciiLower(rest.slice(start, start + OPEN.length)) !== OPEN) break;
+    const start = text.length - rest.trimStart().length;
+    if (asciiLower(text.slice(start, start + OPEN.length)) !== OPEN) break;
     const after = start + OPEN.length;
-    const close = asciiLower(rest).indexOf(CLOSE, after);
+    lower ??= asciiLower(text);
+    const close = lower.indexOf(CLOSE, after);
     if (close === -1) {
-      thoughts.push(rest.slice(after));
+      thoughts.push(text.slice(after));
       rest = '';
       break;
     }
-    thoughts.push(rest.slice(after, close));
-    rest = rest.slice(close + CLOSE.length);
+    thoughts.push(text.slice(after, close));
+    rest = text.slice(close + CLOSE.length);
   }
   if (thoughts.length === 0) {
     const close = think === 'leading_or_close' ? asciiLower(text).indexOf(CLOSE) : -1;

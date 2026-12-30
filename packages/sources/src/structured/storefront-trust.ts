@@ -53,7 +53,13 @@ const streets = [
 
 // The policy links and statements sit in the footer, after the menus and product tiles, so the
 // walk covers the whole visible page a fingerprint accepts (its body cap is 512 KiB).
-const LIMITS = { nodes: 50_000, links: 2_000, prepaidTexts: 500, climb: 8 } as const;
+const LIMITS = {
+  nodes: 50_000,
+  links: 2_000,
+  addresses: 500,
+  prepaidTexts: 500,
+  climb: 8,
+} as const;
 
 const inline = new Set([
   'a',
@@ -163,6 +169,7 @@ export function inspectStorefront(
   const base = (baseHref === null ? null : URL.parse(baseHref, page)) ?? page;
   const locale = storefrontLocale(page.pathname);
   let links = 0;
+  let addresses = 0;
   let prepaidTexts = 0;
   for (const node of visibleNodes(doc, LIMITS.nodes, SHOWN)) {
     if (node.nodeName === '#text') {
@@ -194,7 +201,11 @@ export function inspectStorefront(
       const label = shortText(node);
       if (returns.test(label)) signals.returnPolicy = true;
       if (imprint.test(label)) signals.imprint = true;
-    } else if (node.tagName === 'address' && !signals.postalAddress) {
+    } else if (
+      node.tagName === 'address' &&
+      !signals.postalAddress &&
+      addresses++ < LIMITS.addresses
+    ) {
       const text = shortText(node);
       if (streets.some((street) => street.test(text))) signals.postalAddress = true;
     }

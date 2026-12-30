@@ -122,21 +122,27 @@ describe('hostile pages', () => {
     expect(['not_applicable', 'no_read', 'read']).toContain(outcome.kind);
   });
 
-  it('JSON-LD blocks beyond the block cap are not read', () => {
+  it('a page with more JSON-LD blocks than the cap is not read, rather than read without the rest', () => {
     const filler = Array.from({ length: LIMITS.jsonLdBlocks }, () => '{"@type":"Thing"}');
     const html = ldPage(...filler, GOOD);
-    expect(jsonLdReader.read(request(URL_), page(html, URL_)).kind).toBe('not_applicable');
+    expect(jsonLdReader.read(request(URL_), page(html, URL_))).toMatchObject({
+      kind: 'no_read',
+      detail: expect.stringContaining('the page was not read: it has too many JSON-LD blocks'),
+    });
     const within = ldPage(...filler.slice(1), GOOD);
     expect(expectRead(jsonLdReader.read(request(URL_), page(within, URL_))).sticker).toBe(999);
   });
 
-  it('many microdata items are bounded', () => {
+  it('a page with more microdata items than the cap is not read, rather than read without the rest', () => {
     const items =
       '<div itemscope itemtype="https://schema.org/Thing"><span itemprop="name">x</span></div>'.repeat(
         LIMITS.microdataItems + 10,
       );
     const html = `<html><body>${items}<div itemscope itemtype="https://schema.org/Product"><span itemprop="price" content="1.00"></span><meta itemprop="priceCurrency" content="CAD"></div></body></html>`;
-    expect(microdataReader.read(request(URL_), page(html, URL_)).kind).toBe('not_applicable');
+    expect(microdataReader.read(request(URL_), page(html, URL_))).toMatchObject({
+      kind: 'no_read',
+      detail: expect.stringContaining('the page was not read: it has too many microdata items'),
+    });
   });
 
   it('nothing on a page is fetched, evaluated or followed', () => {

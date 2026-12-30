@@ -296,6 +296,54 @@ describe('magentoReader.read: configurable products', () => {
     expect(read.sticker).toBe(2450);
     expect(performance.now() - started).toBeLessThan(2_000);
   });
+
+  it('names a variant by its labels in the order of the options, a code of no option first', async () => {
+    const body = JSON.parse(TEE);
+    const item = body.data.products.items[0];
+    item.configurable_options = [
+      { attribute_code: 'Size', label: 'Size' },
+      { attribute_code: 'color', label: 'Color' },
+      { attribute_code: 'SIZE', label: 'Size again' },
+    ];
+    for (const v of item.variants) {
+      v.attributes = [...v.attributes, { code: 'material', label: 'Cotton' }];
+    }
+    const { context } = fakeContext({ [TEE_URL]: ok(JSON.stringify(body)) });
+    const read = expectRead(
+      await magentoReader.read(
+        magento(`${SHOP}/gym-tee.html`, { variant: { sku: 'GT01-M-Red' } }),
+        context,
+      ),
+    );
+    expect(read.variants?.chosen?.label).toBe('Cotton / M / Red');
+  });
+
+  it.each([
+    ['the place of each option', 2_000, 32, { sku: 'V-1999' }, 'read'],
+    ['the option an asked name stands for', 60_000, 0, { options: { Fit: 'v1' } }, 'no_read'],
+  ])('looks up %s once for all the variants', async (_, count, attributes, variant, kind) => {
+    const body = JSON.parse(TEE);
+    const item = body.data.products.items[0];
+    const template = item.variants[0];
+    const code = (i: number) => `${'e\u0301'.repeat(45)}${i}`;
+    item.configurable_options = Array.from({ length: 32 }, (_, i) => ({
+      attribute_code: code(i),
+      label: null,
+    }));
+    item.variants = Array.from({ length: count }, (_, i) => ({
+      attributes: Array.from({ length: attributes }, (_, k) => ({
+        code: code(31 - k),
+        label: `v${i}`,
+      })),
+      product: attributes === 0 ? {} : { ...template.product, id: 20_000 + i, sku: `V-${i}` },
+    }));
+    const { context } = fakeContext({ [TEE_URL]: ok(JSON.stringify(body)) });
+    const spent = process.threadCpuUsage();
+    const outcome = await magentoReader.read(magento(`${SHOP}/gym-tee.html`, { variant }), context);
+    const { user, system } = process.threadCpuUsage(spent);
+    expect((user + system) / 1_000).toBeLessThan(1_000);
+    expect(outcome.kind).toBe(kind);
+  });
 });
 
 describe('magentoReader.read: failures and hostile input', () => {

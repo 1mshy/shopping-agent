@@ -6,7 +6,9 @@ import { analyseAsked, analyseListing } from './analyse.ts';
 import { mpnConflict, tier1 } from './identifiers.ts';
 import { attributeKey, checkMustHave } from './must-have.ts';
 import { applyRules } from './rules.ts';
+import { prepare } from './text.ts';
 import type { MatchDecision, MatchInput, MatchOptions, MatchOutput, Reading } from './types.ts';
+import { RELATION_RE } from './vocabulary.ts';
 
 /** Title relations that deny identity outright (a variant still names the product). */
 const REJECTIONS: ReadonlySet<MatchRelation> = new Set([
@@ -83,6 +85,38 @@ function decideAs(input: MatchInput, reading: Reading): MatchDecision {
   return decision('exact', [], decidedBy, byIdentifier ? ids.kind : title.rule);
 }
 
+/**
+ * The longest text of either side the rules read, all its fields together, and the most relation
+ * words ("for", "fits") a title may hold: some rules read the text again at each of them. The most
+ * among the listings of 513 kept pages and 23 searches (2026-12-29) is 450 characters and 2 words.
+ */
+export const MATCH_LIMITS = { characters: 5_000, relationWords: 40 } as const;
+
+/** False for a text too long to be a name. Its title is never cut: the end may say what it is. */
+function readable({ asked, listing }: MatchInput): boolean {
+  const fits = (side: MatchInput['asked'] | MatchInput['listing']): boolean => {
+    let characters = 0;
+    const count = (value: unknown): void => {
+      if (typeof value === 'string') characters += value.length;
+      else if (typeof value === 'object' && value !== null) {
+        for (const [key, held] of Object.entries(value)) {
+          characters += key.length;
+          count(held);
+        }
+      }
+    };
+    for (const value of Object.values(side)) count(value);
+    return characters <= MATCH_LIMITS.characters;
+  };
+  if (!fits(asked) || !fits(listing)) return false;
+  let words = 0;
+  for (const _ of prepare(listing.title).matchAll(new RegExp(RELATION_RE.source, 'g'))) {
+    words += 1;
+    if (words > MATCH_LIMITS.relationWords) return false;
+  }
+  return true;
+}
+
 /** The lenient pass's two rules that only restrict (both say `unknown`): they take an `exact` back. */
 const RESTRICTING: ReadonlySet<string> = new Set(['code_shorter', 'loosely_named']);
 
@@ -92,11 +126,13 @@ const RESTRICTING: ReadonlySet<string> = new Set(['code_shorter', 'loosely_named
  *   where only a lenient reading names the product, is `unknown`. For every caller.
  * - With `openRejections`, another model or line that the lenient pass takes for the product is
  *   `unknown` (`lenient_only`).
+ * A text past `MATCH_LIMITS` is not read by the rules: `unknown` (`too_long`), whatever it holds.
  * So no lenient reading ever makes a listing `exact`: the lenient pass can only move a verdict to
  * `unknown`. The two passes meet here and not in the title rules, because an equal MPN or GTIN
  * turns a title's `unknown` into `exact` (`decideAs`), and would do so with an opened rejection.
  */
 export function decideMatch(input: MatchInput, options: MatchOptions = {}): MatchDecision {
+  if (!readable(input)) return decision('unknown', [], 'rules', 'too_long');
   const strict = decideAs(input, 'strict');
   if (strict.relation === 'exact') {
     const { rule } = decideAs(input, 'lenient');

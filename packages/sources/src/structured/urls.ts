@@ -1,5 +1,7 @@
 // URL comparison for variant coupling (S§5.2). URLs from the page are only parsed and compared:
-// nothing here fetches or follows one (S§2.7).
+// nothing here fetches or follows one (S§2.7). Parsing and keying a URL charges the read's budget
+// (work.ts) for its length.
+import { spend } from './work.ts';
 
 /**
  * Query parameters that name a variant on the platforms we read (Shopify `variant`, `id`, `sku`…),
@@ -18,6 +20,7 @@ export const VARIANT_PARAMS: ReadonlySet<string> = new Set([
 
 export function parseUrl(raw: string, base: string): URL | null {
   if (typeof raw !== 'string' || raw.length > 4096) return null;
+  spend(50 + (raw.length >> 1));
   try {
     const url = base === '' ? new URL(raw.trim()) : new URL(raw.trim(), base);
     return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
@@ -32,8 +35,10 @@ function hostKey(url: URL): string {
 }
 
 function pathKey(url: URL): string {
-  const p = url.pathname.replace(/\/+$/, '');
-  return p === '' ? '/' : p;
+  const p = url.pathname;
+  let end = p.length;
+  while (end > 0 && p[end - 1] === '/') end -= 1;
+  return end === 0 ? '/' : p.slice(0, end);
 }
 
 /** Same storefront page: host (without www.) and path (without a trailing slash). Query ignored. */
@@ -44,6 +49,7 @@ export function samePage(a: URL, b: string | URL): boolean {
 
 /** A comparable form of a URL: host, path and sorted query, no fragment. */
 export function urlKey(url: URL): string {
+  spend(url.href.length);
   const params = [...url.searchParams].map(([k, v]) => `${k}=${v}`).sort();
   return `${hostKey(url)}${pathKey(url)}?${params.join('&')}`;
 }
@@ -51,13 +57,12 @@ export function urlKey(url: URL): string {
 /** The values of the variant-naming parameters of a URL ("?variant=42" → ["42"]). */
 export function variantHints(url: URL | null): string[] {
   if (url === null) return [];
-  const out: string[] = [];
+  const out = new Set<string>();
   for (const [k, v] of url.searchParams) {
     const value = v.trim();
-    if (VARIANT_PARAMS.has(k.toLowerCase()) && value !== '' && !out.includes(value))
-      out.push(value);
+    if (VARIANT_PARAMS.has(k.toLowerCase()) && value !== '') out.add(value);
   }
-  return out;
+  return [...out];
 }
 
 /**
@@ -82,9 +87,20 @@ export function urlNamesVariant(url: URL | null, optionNames: readonly string[])
 
 /** True when `unit` is the same page as `target` and every query parameter of `unit` is in `target`. */
 export function within(unit: URL, target: URL): boolean {
-  if (!samePage(unit, target)) return false;
-  for (const [k, v] of unit.searchParams) {
-    if (!target.searchParams.getAll(k).includes(v)) return false;
+  return withinPage(target)(unit);
+}
+
+/** `within` for one target and many units: the target's parameters are read once. */
+export function withinPage(target: URL): (unit: URL) => boolean {
+  const asked = new Map<string, Set<string>>();
+  for (const [k, v] of target.searchParams) {
+    const values = asked.get(k);
+    if (values === undefined) asked.set(k, new Set([v]));
+    else values.add(v);
   }
-  return true;
+  return (unit) => {
+    if (!samePage(unit, target)) return false;
+    for (const [k, v] of unit.searchParams) if (asked.get(k)?.has(v) !== true) return false;
+    return true;
+  };
 }
