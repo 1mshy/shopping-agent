@@ -54,6 +54,15 @@ export const t = {
   languageLabel: 'Language (BCP 47, e.g. en, fr-CA, de)',
   localeSubmit: 'Save market',
   localeRefused: (field: string, message: string) => `${field}: ${message}`,
+  /** What was typed is no such code, in place of the server's one sentence for every setting. */
+  localeInvalid: {
+    country: (typed: string) =>
+      `“${typed}” is not a country code. Type its two letters, such as US, CA or DE (the United Kingdom is GB).`,
+    currency: (typed: string) =>
+      `“${typed}” is not a currency code. Press one above, or type its three letters, such as USD, CAD or EUR.`,
+    language: (typed: string) =>
+      `“${typed}” is not a language code. Type one such as en, fr-CA or de.`,
+  },
   localeChange: 'Change market',
 
   // Watches

@@ -25,8 +25,8 @@ import {
 } from '../../search/follow.ts';
 import { applyMessage, EMPTY_LIVE, type LiveState } from '../../search/live.ts';
 import { t, type Worded } from '../../strings.ts';
-import { formatTime, Message, SearchNamed, WordedText } from '../../ui.tsx';
-import { Chip, CoverageStrip, HeadlineCard, RowCard } from './parts.tsx';
+import { formatTime, SearchNamed, WordedText } from '../../ui.tsx';
+import { Chip, CoverageStrip, HeadlineCard, RowCard, type WatchSaid } from './parts.tsx';
 
 const s = t.search;
 const KINDS = ['block', 'patch', 'end'] as const;
@@ -189,12 +189,13 @@ export function RunView({
     gaveUp,
     refollow,
   } = useSearchRun(id);
-  // An action's refusal (cancel, refine, watch); the read's and the stream's errors are apart.
+  // An action's refusal (cancel, refine); a watch's answer stands at its row. The read's and the stream's errors are apart.
   const [error, setError] = useState<Worded | null>(null);
   const [nowMs, setNowMs] = useState(Date.now);
   const [busyWith, setBusyWith] = useState<'cancel' | 'other' | null>(null);
   const busy = busyWith !== null;
-  const [notice, setNotice] = useState<string | null>(null);
+  /** What each row's "Watch this" was answered, by listing. */
+  const [said, setSaid] = useState<ReadonlyMap<number, WatchSaid>>(new Map());
   const resultsRef = useRef<HTMLHeadingElement>(null);
   const board = buildBoard({ live, run, nowMs, time: formatTime });
 
@@ -210,18 +211,13 @@ export function RunView({
     }
   }, [board.phase]);
 
-  async function act(
-    action: () => Promise<void>,
-    what: 'cancel' | 'other' = 'other',
-    words: (err: unknown) => Worded = failureWords,
-  ) {
+  async function act(action: () => Promise<void>, what: 'cancel' | 'other' = 'other') {
     setBusyWith(what);
     setError(null);
-    setNotice(null);
     try {
       await action();
     } catch (err) {
-      setError(words(err));
+      setError(failureWords(err));
       if (err instanceof ApiFailure && err.code === 'market_not_set') onMarketNotSet();
     } finally {
       setBusyWith(null);
@@ -242,19 +238,32 @@ export function RunView({
       });
       onOpen(res.searchRunId);
     });
-  const watch = (url: string) =>
-    act(
-      async () => {
-        const res = await request<CreateWatchResponse>('POST', '/watches', { input: url });
-        setNotice(res.created ? s.watchAdded : s.watchExists);
-      },
-      'other',
+  /**
+   * The answer stands at the row pressed until that row is pressed again. Nothing else goes at a
+   * press, not another row's answer nor an error above: every button stays where it is.
+   */
+  async function watch(listingId: number, url: string) {
+    const say = (answer: WatchSaid | null) =>
+      setSaid((all) => {
+        const next = new Map(all);
+        if (answer === null) next.delete(listingId);
+        else next.set(listingId, answer);
+        return next;
+      });
+    setBusyWith('other');
+    say(null);
+    try {
+      const res = await request<CreateWatchResponse>('POST', '/watches', { input: url });
+      say({ kind: 'ok', text: res.created ? s.watchAdded : s.watchExists });
+    } catch (err) {
       // The watch intake's own words, as the watches view shows them.
-      (err) =>
-        err instanceof ApiFailure && err.code === 'market_not_set'
-          ? { text: t.marketNotSet, code: null }
-          : { text: describeFailure(err), code: null },
-    );
+      const noMarket = err instanceof ApiFailure && err.code === 'market_not_set';
+      say({ kind: 'error', text: noMarket ? t.marketNotSet : describeFailure(err) });
+      if (noMarket) onMarketNotSet();
+    } finally {
+      setBusyWith(null);
+    }
+  }
 
   const running = board.phase !== 'ended';
   const hasResult = board.groups.length > 0 || board.apart.length > 0;
@@ -310,7 +319,6 @@ export function RunView({
             ),
         )}
       </div>
-      <Message kind="ok" text={notice} />
       {board.notes.map((n) => (
         <p key={n} className="msg warn">
           {n}
@@ -378,7 +386,13 @@ export function RunView({
         <section key={g.key}>
           <h2>{g.title}</h2>
           {g.rows.map((r) => (
-            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} />
+            <RowCard
+              key={r.listingId}
+              row={r}
+              busy={busy}
+              onWatch={watch}
+              said={said.get(r.listingId) ?? null}
+            />
           ))}
         </section>
       ))}
@@ -386,7 +400,13 @@ export function RunView({
         <section>
           <h2>{s.apartTitle}</h2>
           {board.apart.map((r) => (
-            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} />
+            <RowCard
+              key={r.listingId}
+              row={r}
+              busy={busy}
+              onWatch={watch}
+              said={said.get(r.listingId) ?? null}
+            />
           ))}
         </section>
       )}
@@ -394,7 +414,13 @@ export function RunView({
         <section>
           <h2>{s.foundTitle}</h2>
           {board.found.map((r) => (
-            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} />
+            <RowCard
+              key={r.listingId}
+              row={r}
+              busy={busy}
+              onWatch={watch}
+              said={said.get(r.listingId) ?? null}
+            />
           ))}
         </section>
       )}
