@@ -14,14 +14,21 @@
 // Enabling a channel again does not revive them; it gets the events recorded from then on.
 import { type Database, schema } from '@agentic-dasher/db';
 import { CHANNEL_TYPES, type ChannelType } from '@agentic-dasher/shared';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import type { SecretBox } from '../secrets/index.ts';
 import type { ChannelOutcome } from './adapters/index.ts';
 import { ChannelSecret, CONFIG_SCHEMAS, isBuiltType, targetOrigin } from './config.ts';
 import { testMessage } from './message.ts';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './outbox.ts';
-import { type ChannelRow, ensureInAppChannel, immediate, iso, PARKED_AT } from './store.ts';
+import {
+  type ChannelRow,
+  ensureInAppChannel,
+  immediate,
+  iso,
+  PARKED_AT,
+  WITHDRAWN_AT,
+} from './store.ts';
 import { resolveTarget, secretContext } from './target.ts';
 
 /** A channel as list and get return it. Never the secret. */
@@ -148,12 +155,21 @@ export function createChannelService(deps: ChannelServiceDeps) {
     return found;
   }
 
-  /** Parks the channel's pending deliveries: never attempted again (store.ts PARKED_AT). */
+  /**
+   * Parks the channel's pending deliveries: never attempted again (store.ts PARKED_AT). A withdrawn
+   * one is that already, and stays known as withdrawn.
+   */
   function park(channelId: number): void {
     db.orm
       .update(delivery)
       .set({ nextAttemptAt: PARKED_AT })
-      .where(and(eq(delivery.channelId, channelId), eq(delivery.state, 'pending')))
+      .where(
+        and(
+          eq(delivery.channelId, channelId),
+          eq(delivery.state, 'pending'),
+          ne(delivery.nextAttemptAt, WITHDRAWN_AT),
+        ),
+      )
       .run();
   }
 

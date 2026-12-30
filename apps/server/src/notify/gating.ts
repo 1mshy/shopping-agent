@@ -14,11 +14,13 @@
 //   "awaiting delivery" forever because a channel was switched off. Accepted and failed deliveries
 //   always count, whatever their channel's state now: a failed push still means "not delivered by
 //   push", and the in-app acceptance does not stand in for it.
+// - An alert withdrawn before any push channel accepted it (WITHDRAWN_AT) was told to nobody: it is
+//   never the last accepted one, and it holds no later alert back (`lastStandingAlert`).
 import { type Database, schema } from '@agentic-dasher/db';
 import type { ChannelType, DeliveryState, Money } from '@agentic-dasher/shared';
-import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, type SQL, sql } from 'drizzle-orm';
 import { sweepObservation } from '../sweep/rows.ts';
-import { PARKED_AT } from './store.ts';
+import { PARKED_AT, WITHDRAWN_AT } from './store.ts';
 
 export type GatedKind = 'price_drop' | 'restock';
 
@@ -66,7 +68,7 @@ export function lastAcceptedAlert(
       and (c.type <> 'in_app' or not exists (
         select 1 from delivery p join channel pc on pc.id = p.channel_id
         where p.event_id = e.id and pc.type <> 'in_app'
-          and not (p.state = 'pending' and (
+          and not (p.state = 'pending' and p.next_attempt_at <> ${WITHDRAWN_AT} and (
             pc.disabled_at is not null or pc.removed_at is not null
             or p.next_attempt_at = ${PARKED_AT}))))
     group by e.id
@@ -84,6 +86,25 @@ export function lastAcceptedAlert(
   };
 }
 
+/** SQL: the event (by its id) was withdrawn, and no push channel had accepted it (P2-S32). */
+export const withdrawnEvent = (eventId: SQL): SQL => sql`(
+  exists (select 1 from delivery wd where wd.event_id = ${eventId}
+    and wd.state = 'pending' and wd.next_attempt_at = ${WITHDRAWN_AT})
+  and not exists (select 1 from delivery ad join channel ac on ac.id = ad.channel_id
+    where ad.event_id = ${eventId} and ad.state = 'accepted' and ac.type <> 'in_app'))`;
+
+/** The newest event of the watch and kind (by id) that was not withdrawn, or undefined. */
+export function lastStandingAlert(db: Database, watchId: number, kind: GatedKind) {
+  const e = schema.notificationEvent;
+  return db.orm
+    .select()
+    .from(e)
+    .where(and(eq(e.watchId, watchId), eq(e.kind, kind), sql`not ${withdrawnEvent(sql`${e.id}`)}`))
+    .orderBy(desc(e.id))
+    .limit(1)
+    .get();
+}
+
 /** One delivery of an event, in the shape of alert-delivery-gating's GatingDelivery. */
 export interface EventDelivery {
   readonly channelId: number;
@@ -96,8 +117,9 @@ export interface EventDelivery {
 
 /**
  * The deliveries of an event that the gating decision should see: every delivery except a pending
- * one that will never be attempted (see the rule above). The alert rules (packages/core/src/alerts,
- * `GateOnDelivery`) take these as `deliveries`.
+ * one that will never be attempted (see the rule above). A withdrawn one is given as failed: it was
+ * not delivered and will not be. The alert rules (packages/core/src/alerts, `GateOnDelivery`) take
+ * these as `deliveries`.
  */
 export function gatingDeliveries(db: Database, eventId: number): EventDelivery[] {
   const { delivery, channel } = schema;
@@ -118,6 +140,11 @@ export function gatingDeliveries(db: Database, eventId: number): EventDelivery[]
     .orderBy(delivery.channelId)
     .all();
   return rows
+    .map((r) =>
+      r.nextAttemptAt === WITHDRAWN_AT
+        ? { ...r, state: 'failed' as const, nextAttemptAt: null }
+        : r,
+    )
     .filter(
       (r) =>
         r.state !== 'pending' ||
@@ -167,13 +194,11 @@ export function deliveryStatus(deliveries: readonly EventDelivery[]): AlertDeliv
 
 /**
  * The status that decides whether the watch's next price alert is held back (evaluate.ts
- * `recordAlert`). Once a push channel gave up on the event for want of an answer it is `unanswered`,
- * whatever still waits on another: one that is refused for ever must not keep the next alert from the
- * channel that is well again (P2-S21b).
+ * `recordAlert`). Once the event has ended on one push channel, by a refusal for good or for want of an
+ * answer, it is judged by those it ended on, whatever still waits on another: one that is refused for
+ * ever must not keep the next alert from the channel that is well (P2-S21b, P2-S32).
  */
 export function holdStatus(deliveries: readonly EventDelivery[]): AlertDeliveryStatus {
-  const status = deliveryStatus(deliveries);
-  return status === 'awaiting_delivery' && deliveries.some((d) => d.unanswered)
-    ? 'unanswered'
-    : status;
+  const ended = deliveries.some((d) => d.channelType !== 'in_app' && d.state === 'failed');
+  return deliveryStatus(ended ? deliveries.filter((d) => d.state !== 'pending') : deliveries);
 }
