@@ -109,7 +109,7 @@ The folder `/data/before-restore` can stay: it only takes space. The next restor
 
 ### Go back to the version before an upgrade
 
-An older version refuses a database that a newer one has upgraded. To go back, stop the app, check out and build the version you had (`git checkout <commit>`, `docker compose build`), and restore the `-before-upgrade-` copy with the steps above. Where the log said that nothing was changed, there is nothing to restore: build the version you had and start it. What was recorded since the upgrade is not in it. With the newer version still installed the same copy is only upgraded again.
+An older version refuses a database that a newer one has upgraded. To go back, stop the app, check out and build the version you had (`git checkout <commit>`, `docker compose build`), and restore the `-before-upgrade-` copy with the steps above. What was recorded since the upgrade is not in it. Where the log said that nothing was changed, there is nothing to restore: build the version you had and start it. With the newer version still installed the same copy is only upgraded again.
 
 ## When a table takes no more rows
 

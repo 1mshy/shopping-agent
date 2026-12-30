@@ -6,7 +6,8 @@
 //
 // A start makes a copy only when the newest is 20 hours old: restarts would otherwise push the older
 // copies out. Not 24: a machine that is off at the daily slot and started a little earlier than the
-// day before would go a day without one. The copies made before an upgrade have names and a number of their own (upgrade.ts).
+// day before would go a day without one. The copies made before an upgrade have names and a number
+// of their own (upgrade.ts).
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Database } from '@agentic-dasher/db';
