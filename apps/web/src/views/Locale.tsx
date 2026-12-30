@@ -2,7 +2,7 @@
 // currency (S§2 invariant 2): nothing is pre-selected; common codes are offered as shortcuts.
 import type { SettingsResponse } from '@agentic-dasher/shared';
 import { type FormEvent, useEffect, useState } from 'react';
-import { describeFailure, request } from '../http.ts';
+import { ApiFailure, describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
 import { Message } from '../ui.tsx';
 
@@ -45,17 +45,21 @@ export function LocaleStep({ onDone }: { onDone: () => void }) {
     e.preventDefault();
     setError(null);
     setBusy(true);
-    const entries: [string, string, string][] = [
-      [KEYS.country, country.trim().toUpperCase(), t.countryLabel],
-      [KEYS.currency, currency.trim().toUpperCase(), t.currencyLabel],
-      [KEYS.language, language.trim(), t.languageLabel],
-    ];
+    const entries = [
+      ['country', country.trim(), country.trim().toUpperCase(), t.countryLabel],
+      ['currency', currency.trim(), currency.trim().toUpperCase(), t.currencyLabel],
+      ['language', language.trim(), language.trim(), t.languageLabel],
+    ] as const;
     try {
-      for (const [key, value, label] of entries) {
+      for (const [field, typed, value, label] of entries) {
         try {
-          await request('PUT', `/settings/${key}`, { value });
+          await request('PUT', `/settings/${KEYS[field]}`, { value });
         } catch (err) {
-          setError(t.localeRefused(label, describeFailure(err)));
+          setError(
+            err instanceof ApiFailure && err.code === 'invalid'
+              ? t.localeInvalid[field](typed)
+              : t.localeRefused(label, describeFailure(err)),
+          );
           return;
         }
       }

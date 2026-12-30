@@ -196,6 +196,7 @@ form.row input {
   padding: 0.5rem 0.75rem;
   border-radius: 6px;
   margin: 0.5rem 0;
+  overflow-wrap: break-word;
 }
 
 .msg.error {
@@ -414,6 +415,11 @@ th {
   font-size: 1rem;
   margin: 0 0 0.25rem;
   overflow-wrap: anywhere;
+}
+
+/* Its height is measured (RowCard), so the margins of what it says belong to it. */
+.result .answer {
+  display: flow-root;
 }
 
 .card.headline {
