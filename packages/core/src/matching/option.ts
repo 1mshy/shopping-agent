@@ -82,6 +82,8 @@ const AMOUNT_NAME_RE =
   /\b(?:storage|speicher|capacity|kapazität|weight|gewicht|power|leistung|wattage|volume|volumen|ram|memory)\b/;
 const YEAR_RE = /^20[12]\d$/;
 const BAND_NAME_RE = /\b(?:band|strap|armband|bracelet)\b/;
+const CASE_NAME_RE = /\b(?:case|gehäuse|boîtier)\b/;
+const STRAP_MEASURE_RE = /\b(?:width|length|breite|länge|largeur|longueur)\b/;
 const COLOUR_NAME_RE = /\b(?:colou?rs?|farben?|couleurs?)\b/;
 const RAM_NAME_RE = /\b(?:ram|memory|arbeitsspeicher)\b/;
 /** Words of a value that say "the plain one". */
@@ -402,7 +404,15 @@ function amountSaid({ a, l, asked, options }: Sides): Say {
         // a watch's case counts, and not where the asked size stands beside it ("44/45/46/49mm").
         const band =
           dim === 'length' && BAND_NAME_RE.test(o.name) && !BAND_NAME_RE.test(a.prepared);
+        const cased = CASE_NAME_RE.test(o.name);
+        if (band && !cased && STRAP_MEASURE_RE.test(o.name)) return [];
         if (band && o.tokens.some((t) => mine.includes(Number(t.key)))) return [];
+        // "Strap: 38mm wide" with a 50mm lens: where its name says no size, only what the title offers.
+        const sized = cased || SIZE_NAME_RE.test(o.name);
+        const caseSize = (x: Amount) =>
+          x.value >= 30 &&
+          x.value <= 60 &&
+          (sized || inTitle.some((i) => i.dim === dim && i.value === x.value));
         const optionRam = RAM_NAME_RE.test(o.name);
         const optionStorage = /\b(?:storage|ssd|speicher)\b/.test(o.name);
         if (dim === 'storage' && ram === true && optionStorage) return [];
@@ -416,7 +426,7 @@ function amountSaid({ a, l, asked, options }: Sides): Say {
         return [
           ...amounts(read)
             .filter((x) => sameDim(x.dim, dim))
-            .filter((x) => !band || (x.value >= 30 && x.value <= 60))
+            .filter((x) => !band || caseSize(x))
             // "330m" of a 1.75mm filament is no other diameter.
             .filter((x) => !(dim === 'length' && x.value >= 1000 && mine.every((v) => v < 10)))
             // "20,100mAh" is sold as the 20K.
