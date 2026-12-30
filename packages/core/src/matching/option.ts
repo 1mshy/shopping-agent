@@ -74,12 +74,15 @@ const VERSION_NAME_RE =
  * is. Not read at all, unless the asked name has the word itself (a cable, a charger).
  */
 const BESIDE_NAME_RE =
-  /\b(?:condition|zustand|conditie|état|grade|warranty|garantie|protection|insurance|delivery|versand|shipping|ships?|warehouse|supplier|gift|engraving|language|sprache|carrier|network|sim|voltage|plug|region|country|adapter|charger|cable|filament|nozzle|build plate|operating system|os|compatibility|chip|processor|cpu)\b/g;
+  /\b(?:condition|zustand|conditie|état|grade|warranty|garantie|protection|insurance|delivery|versand|shipping|ships?|warehouse|supplier|gift|engraving|language|sprache|carrier|network|sim|voltage|plug|region|country|adapter|charger|cable|filament|nozzle|build plate|operating system|os|compatibility|chip|processor|cpu|gross weight|bruttogewicht)\b/g;
 const SIZE_NAME_RE =
   /\b(?:size|größe|screen|display|diameter|durchmesser|taille|length|länge|bildschirm\w*)\b/;
 /** What an option is called whose value is an amount of the product itself. */
 const AMOUNT_NAME_RE =
   /\b(?:storage|speicher|capacity|kapazität|weight|gewicht|power|leistung|wattage|volume|volumen|ram|memory)\b/;
+const YEAR_RE = /^20[12]\d$/;
+const BAND_NAME_RE = /\b(?:band|strap|armband|bracelet)\b/;
+const COLOUR_NAME_RE = /\b(?:colou?rs?|farben?|couleurs?)\b/;
 const RAM_NAME_RE = /\b(?:ram|memory|arbeitsspeicher)\b/;
 /** Words of a value that say "the plain one". */
 const PLAIN_WORDS: ReadonlySet<string> = new Set(
@@ -142,7 +145,9 @@ function modelSaid({ a, l, options }: Sides): Say {
   for (const o of options) {
     if (o.named) continue;
     // "Controller: DJI RC-N2": a code under another name, beside no word of the asked one.
-    const mine = (t: Token) => a.words.has(t.key) && !a.brand.includes(t.key);
+    // "Size: EU 41" for the Pegasus 41: a size shares the number by chance.
+    const byChance = (t: Token) => t.kind === 'number' && SIZE_NAME_RE.test(o.name);
+    const mine = (t: Token) => a.words.has(t.key) && !a.brand.includes(t.key) && !byChance(t);
     if (!VERSION_NAME_RE.test(o.name) && !o.tokens.some(mine) && !sharesFamily(a, o.view)) continue;
     const codes = o.view.own.filter((t) => t.kind === 'code' && !isFormFactor(t));
     const agrees = codes.some((t) =>
@@ -169,7 +174,10 @@ function modelSaid({ a, l, options }: Sides): Say {
     const [only, more] = o.tokens;
     if (only?.kind === 'number' && more === undefined && VERSION_NAME_RE.test(o.name)) {
       const numbered = a.designators.some((d) => d.kind === 'number');
-      if (numbered && !a.words.has(only.key)) {
+      // "Model: 2024" adds nothing to a title that says 2024 and no other year.
+      const years = new Set(l.own.filter((t) => YEAR_RE.test(t.key)).map((t) => t.key));
+      const year = years.size === 1 && years.has(only.key);
+      if (numbered && !year && !a.words.has(only.key)) {
         return say('other_model', 'model', l.ownForms.has(only.key));
       }
     }
@@ -189,12 +197,13 @@ function endingSaid({ a, asked, options, pieces }: Sides): Say {
     // The Combo has a reader of its own.
     t.key !== 'combo' &&
     !a.brand.includes(t.key);
-  const last = tokenise(prepare(asked.model ?? asked.name)).findLast(names);
+  const model = tokenise(prepare(asked.model ?? asked.name));
+  const last = model.findLast(names);
   if (last === undefined) return null;
   for (const o of options) {
     if (!VERSION_NAME_RE.test(o.name) || has(o.tokens, last.key)) continue;
     const words = o.tokens.filter(names);
-    if (!words.some((t) => t.kind === 'word' && a.words.has(t.key))) continue;
+    if (!words.some((t) => t.kind === 'word' && has(model, t.key))) continue;
     const all = (p: readonly Token[]) => words.every((t) => has(p, t.key));
     const ends = (p: readonly Token[]) => p.findLast(names)?.key === words.at(-1)?.key;
     // "Emberton", where the title offers "Emberton and Emberton II".
@@ -224,12 +233,16 @@ function qualifierSaid(s: Sides): Say {
         return say('other_model', 'model', o.named || has(l.own, t.key));
       }
     }
-    const words = o.tokens.filter((t) => QUALIFIERS.has(t.key)).map((t) => t.key);
+    // "Ultra White" is a colour, unless the title offers an Ultra.
+    const spoken = (t: Token) => !COLOUR_NAME_RE.test(o.name) || has(l.own, t.key);
+    const words = o.tokens.filter((t) => QUALIFIERS.has(t.key) && spoken(t)).map((t) => t.key);
     const alone = o.tokens.every(
       (t) => QUALIFIERS.has(t.key) || GENERIC.has(t.key) || FILLER.has(t.key) || COLOURS.has(t.key),
     );
     if (words.length > 0 && alone) {
-      const extra = words.find((w) => !a.qualifiers.has(w));
+      // "XL" beside a 305XL is the end of the asked code.
+      const ofCode = (w: string) => a.codes.some((c) => c.endsWith(w));
+      const extra = words.find((w) => !a.qualifiers.has(w) && !ofCode(w));
       if (extra !== undefined) return say('other_model', 'model', has(l.own, extra));
       // "Max" for the Pro Max says enough; "Pro" does not.
       const last = [...a.qualifiers].at(-1);
@@ -289,6 +302,8 @@ function extrasSaid(s: Sides): Say {
       continue;
     }
     for (const o of options) {
+      // "PC / Mac" is what it works with, not an edition for the Mac.
+      if (w === 'mac' && (has(o.tokens, 'pc') || has(o.tokens, 'windows'))) continue;
       const at = o.tokens.findIndex((t) => t.key === w);
       const before = o.tokens[at - 1]?.key ?? '';
       if (
@@ -338,9 +353,15 @@ function amountOf(t: Token): Amount | null {
 const amounts = (tokens: readonly Token[]): Amount[] =>
   tokens.map(amountOf).filter((x): x is Amount => x !== null);
 
-/** Tokens of a text whose inches are written out: 65", 65 Zoll. */
-const inchTokens = (text: string): Token[] =>
-  tokenise(text.replace(/(\d)[\s-]*(?:zoll\b|")/g, '$1 inch '));
+/** Tokens of a text to read amounts in: inches written out (65", 65 Zoll), "20.000 mAh" as 20000. */
+const amountTokens = (text: string): Token[] =>
+  tokenise(
+    text
+      .replace(/(?<![\d.])([1-9]\d{0,2})\.(\d{3})(?=\s*(?:mah|mwh|w|g|ml)\b)/g, '$1$2')
+      .replace(/(\d)[\s-]*(?:zoll\b|")/g, '$1 inch '),
+  );
+
+const thousands = (x: number): number => Math.round(x / 1000) * 1000;
 
 /** A thousand-count ("20K") is also a charge ("20000mAh"). */
 const sameDim = (x: string, y: string): boolean =>
@@ -359,23 +380,30 @@ const ATTRIBUTE: Readonly<Record<string, string>> = {
 /** 128GB, 20000mAh, 1kg, 13 inch: the option gives another amount than the asked one. */
 function amountSaid({ a, l, asked, options }: Sides): Say {
   const wanted = [
-    { tokens: inchTokens(a.prepared), ram: null as boolean | null, attribute: 'capacity' },
+    { tokens: amountTokens(a.prepared), ram: null as boolean | null, attribute: 'capacity' },
     ...asked.mustHave.map((m) => {
       const attribute = attributeKey(m.attribute);
-      return { tokens: inchTokens(prepare(m.value)), ram: RAM_NAME_RE.test(attribute), attribute };
+      return {
+        tokens: amountTokens(prepare(m.value)),
+        ram: RAM_NAME_RE.test(attribute),
+        attribute,
+      };
     }),
   ];
-  const inTitle = amounts(inchTokens(l.prepared));
+  const inTitle = amounts(amountTokens(l.prepared));
   for (const { tokens, ram, attribute } of wanted) {
     const want = amounts(tokens);
     for (const dim of new Set(want.map((w) => w.dim))) {
       const mine = want.filter((w) => w.dim === dim).map((w) => w.value);
       const theirs = options.flatMap((o) => {
+        // The wrists a band fits, beside a 46mm watch.
+        if (dim === 'length' && BAND_NAME_RE.test(o.name) && !BAND_NAME_RE.test(a.prepared))
+          return [];
         const optionRam = RAM_NAME_RE.test(o.name);
         const optionStorage = /\b(?:storage|ssd|speicher)\b/.test(o.name);
         if (dim === 'storage' && ram === true && optionStorage) return [];
         if (dim === 'storage' && ram === false && optionRam) return [];
-        const stated = inchTokens(o.value);
+        const stated = amountTokens(o.value);
         const read = ram === null ? stated : titleMeasures(ram ? 'ram' : 'capacity', stated);
         const inches =
           dim === 'inch' && SIZE_NAME_RE.test(o.name)
@@ -384,7 +412,10 @@ function amountSaid({ a, l, asked, options }: Sides): Say {
         return [
           ...amounts(read)
             .filter((x) => sameDim(x.dim, dim))
-            .map((x) => x.value),
+            // "330m" of a 1.75mm filament is no other diameter.
+            .filter((x) => !(dim === 'length' && x.value >= 1000 && mine.every((v) => v < 10)))
+            // "20,100mAh" is sold as the 20K.
+            .map((x) => (mine.includes(x.value) || dim !== 'k' ? x.value : thousands(x.value))),
           ...inches,
         ]
           .filter(Number.isFinite)
@@ -472,13 +503,22 @@ function materialSaid(s: Sides): Say {
     if (have.has(m) && plus(said, m) !== plus(wanted, m)) return say('variant', 'material', true);
   }
   const lines = (tokens: readonly Token[]) =>
-    tokens.flatMap((t) => [t.key, ...t.parts]).filter((k) => MATERIAL_LINES.has(k));
-  const extra = lines(said).find((w) => !lines(wanted).includes(w) && !a.words.has(w));
-  if (extra !== undefined) return say('variant', 'material', have.size > 0 || has(l.own, extra));
-  const missing = lines(wanted).find((w) => !has(said, w));
+    tokens
+      .flatMap((t) => [t.key, ...t.parts])
+      .filter((k) => MATERIAL_LINES.has(k))
+      .map((k) => (k === 'matt' ? 'matte' : k));
+  // "Galaxy Black", "Neon Green": in a colour the word is the colour's, unless the title has it too.
+  const colour = (o: Option) => COLOUR_NAME_RE.test(o.name) && materialsIn(o.tokens).size === 0;
+  const titled = lines(l.own);
+  const spoken = options.flatMap((o) =>
+    lines(o.tokens).filter((w) => !colour(o) || titled.includes(w)),
+  );
+  const extra = spoken.find((w) => !lines(wanted).includes(w) && !a.words.has(w));
+  if (extra !== undefined) return say('variant', 'material', have.size > 0 || titled.includes(extra));
+  const missing = lines(wanted).find((w) => !lines(said).includes(w));
   if (missing === undefined || have.size === 0) return null;
-  const plain = s.pieces.some((p) => materialsIn(p).size > 0 && !has(p, missing));
-  return say('variant', 'material', plain && s.pieces.some((p) => has(p, missing)));
+  const plain = s.pieces.some((p) => materialsIn(p).size > 0 && !lines(p).includes(missing));
+  return say('variant', 'material', plain && s.pieces.some((p) => lines(p).includes(missing)));
 }
 
 /** The bare tool, or the kit with its batteries. */

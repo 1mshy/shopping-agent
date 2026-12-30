@@ -14,18 +14,20 @@ const COMBO = 'Bambu Lab P1S Combo';
 let tmp: TempDb;
 let clock: Clock;
 let found: Record<string, string>;
+let title: string;
 let service: ReturnType<typeof createWatchService>;
 beforeEach(() => {
   tmp = new TempDb();
   clock = new Clock();
   found = {};
+  title = TITLE;
   service = createWatchService({
     db: tmp.db,
     now: clock.now,
     market: () => CA,
     discover: async () => [
       {
-        ...{ url: PAGE, storeHost: 'shop.example.ca', marketPrefix: '', title: TITLE },
+        ...{ url: PAGE, storeHost: 'shop.example.ca', marketPrefix: '', title },
         ...{ brand: null, mpn: null, sku: null, gtin: null, variant: found },
       },
     ],
@@ -45,7 +47,7 @@ async function watchOn(input: string) {
 }
 
 async function sweep(listingId: number, variant: Record<string, string>): Promise<void> {
-  const read = readOf({ title: TITLE, sticker: 54_900, variant });
+  const read = readOf({ title, sticker: 54_900, variant });
   const deps = depsOf(tmp, clock, async () => ({
     kind: 'read',
     read,
@@ -83,7 +85,40 @@ describe('a watch on the P1S Combo, and a page that sells both', () => {
   );
 });
 
-describe('a watch a person set up does not fall silent', () => {
+describe('a found listing of the asked product still alerts, however its shop writes the option', () => {
+  const POWER_BANK = 'Anker Prime Power Bank 20K 220W';
+  it.each([
+    ['Overture PETG 1kg', 'Overture PETG Filament 1.75mm 1kg', { Color: 'Rock White' }],
+    ['Overture PETG 1kg', 'Overture PETG Filament 1.75mm 1kg', { Color: 'Galaxy Black' }],
+    ['Overture PETG 1kg', 'Overture PETG Filament 1.75mm 1kg', { Color: 'Neon Green' }],
+    ['Prusament PETG 1kg', 'Prusament PETG 1kg', { Color: 'Prusa Galaxy Black' }],
+    [POWER_BANK, 'Anker Prime Power Bank (20K, 220W)', { Kapazität: '20.000 mAh' }],
+    ['HP 305XL Black Ink Cartridge', 'HP 305XL Black Ink Cartridge', { Size: 'XL' }],
+    ['Breville BES500', 'Breville Bambino Plus Espresso BES500', { Model: 'BES500BSS' }],
+    ['DeWalt DCD796', 'DeWalt DCD796 20V MAX Hammer Drill', { Model: 'DCD796B' }],
+    ['Sony WH-1000XM5', 'Sony WH-1000XM5 Wireless Headphones', { Color: 'Black' }],
+    [
+      'Samsung Galaxy S25 Ultra',
+      'Samsung Galaxy S25 Ultra 256GB',
+      { Color: 'Titanium Black', Storage: '256GB' },
+    ],
+  ])('%s, "%s", %o', async (input, page, variant) => {
+    title = page;
+    const { listingId, role } = await watchOn(input);
+    expect(role).toBe('tracked');
+    await sweep(listingId, variant as Record<string, string>);
+    expect(eventsOf(tmp.db)).toMatchObject([{ listingId, kind: 'price_drop' }]);
+  });
+
+  it('but not a PLA+ whose option says PLA: a shop with both writes the same (known loss)', async () => {
+    title = 'eSUN PLA+ Filament 1.75mm 1kg';
+    const { listingId } = await watchOn('eSUN PLA+ 1kg');
+    await sweep(listingId, { Material: 'PLA' });
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+  });
+});
+
+describe('a listing a person gave or chose does not fall silent', () => {
   it('on a pasted link, whichever option the page has chosen', async () => {
     const { watchId, listingId } = await watchOn(PAGE);
     await sweep(listingId, { Version: 'P1S' });

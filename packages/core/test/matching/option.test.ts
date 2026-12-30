@@ -139,6 +139,60 @@ block('a grade of it', { name: 'Acme PLA 1kg', model: 'PLA' }, [
   ['Acme PLA Filament 1kg', { Material: 'PLA+' }, VARIANT],
   ['Acme PLA Filament 1kg', { Material: 'Silk PLA' }, VARIANT],
 ]);
+block('a colour with a word of a filament line', { name: 'Acme PETG 1kg', model: 'PETG' }, [
+  ['Acme PETG Filament 1kg', { Color: 'Galaxy Black' }, 'exact'],
+  ['Acme PETG Filament 1kg', { Farbe: 'Neon Green' }, 'exact'],
+  ['Acme PETG / Galaxy PETG 1kg', { Color: 'Galaxy Black' }, 'variant'],
+  ['Acme PETG Filament 1kg', { Color: 'Galaxy PETG Black' }, VARIANT],
+  ['Acme PETG Filament 1kg', { Type: 'Galaxy' }, OPEN],
+]);
+block('a thousand with a point', { name: 'Acme Bank 20K 220W', model: 'Bank 20K' }, [
+  ['Acme Bank (20K, 220W)', { Kapazität: '20.000 mAh' }, 'exact'],
+  ['Acme Bank (20K, 220W)', { Kapazität: '10.000 mAh' }, MODEL],
+]);
+block('a word that ends the asked code', { name: 'Acme 305XL Black Ink', model: '305XL' }, [
+  ['Acme 305XL Black Ink', { Size: 'XL' }, 'exact'],
+  ['Acme 305XL Black Ink', { Size: 'Max' }, OPEN],
+]);
+block('a colour called Ultra', { name: 'Acme Strato 3', model: 'Strato 3' }, [
+  ['Acme Strato 3', { Color: 'Ultra White' }, 'exact'],
+  ['Acme Strato 3', { Color: 'Strato 3 Ultra White' }, MODEL],
+  ['Acme Strato 3', { Style: 'Ultra White' }, OPEN],
+]);
+block('a year', { name: 'Acme Strato 3', model: 'Strato 3' }, [
+  ['Acme Strato 3 (2024)', { Model: '2024' }, 'exact'],
+  ['Acme Strato 3', { Model: '2020' }, OPEN],
+  ['Acme Strato 3 2020 / 2024', { Model: '2020' }, 'other_model'],
+]);
+block('what it works with', { name: 'Acme Keys K2', model: 'Keys K2' }, [
+  ['Acme Keys K2', { Platform: 'PC / Mac' }, 'exact'],
+  ['Acme Keys K2', { Version: 'Keys K2 for Mac' }, VARIANT],
+]);
+block('a size that shares the number', { name: 'Acme Runner 41', model: 'Runner 41' }, [
+  ['Acme Runner 41', { Size: 'EU 41' }, 'exact'],
+  ['Acme Runner 41 / 40', { Size: 'Runner 40' }, MODEL],
+]);
+block('a German matt', { name: 'Acme PLA Matte 1kg', model: 'PLA Matte' }, [
+  ['Acme PLA Matte 1kg', { Typ: 'PLA Matt' }, 'exact'],
+  ['Acme PLA Basic / PLA Matte 1kg', { Typ: 'PLA Basic' }, VARIANT],
+]);
+block('a case beside the model', { name: 'Acme Buds 2 USB-C', model: 'Buds 2' }, [
+  ['Acme Buds 2 USB-C', { Style: 'MagSafe Case (USB-C)' }, 'exact'],
+  ['Acme Buds 2 USB-C', { Style: 'Buds Lite' }, OPEN],
+]);
+block('a charge near the thousand', { name: 'Acme Bank 20K', model: 'Bank 20K' }, [
+  ['Acme Bank 20K', { Capacity: '20,100mAh' }, 'exact'],
+  ['Acme Bank 20K', { Capacity: '26,800mAh' }, MODEL],
+]);
+block('a band beside the watch', { name: 'Acme Watch 9 46mm', model: 'Watch 9' }, [
+  ['Acme Watch 9 46mm', { 'Band Size': 'S/M - fits 140-190mm wrists' }, 'exact'],
+  ['Acme Watch 9 46mm', { 'Case Size': '42mm' }, VARIANT],
+]);
+block('a length beside the diameter', { name: 'Acme PLA 1.75mm 1kg', model: 'PLA' }, [
+  ['Acme PLA 1.75mm 1kg', { Length: '330m' }, 'exact'],
+  ['Acme PLA 1.75mm 1kg', { 'Gross Weight': '1.25kg' }, 'exact'],
+  ['Acme PLA 1kg', { Diameter: '2.85mm' }, VARIANT],
+]);
 block('an edition', { name: 'Acme Play 5 Digital Edition', model: 'Play 5 Digital Edition' }, [
   ['Acme Play 5 Disc / Digital Edition', { Edition: 'Digital Edition' }, 'exact'],
   ['Acme Play 5 Disc / Digital Edition', { Edition: 'Disc Edition' }, VARIANT],
