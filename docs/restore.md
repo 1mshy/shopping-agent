@@ -19,7 +19,7 @@ docker compose cp core:/data/secret.key ./agentic-dasher-backups/secret.key
 
 Keep `secret.key` with the backups and treat it like a password. Without it the database still opens and your watches and price history are intact, but stored channel tokens cannot be read and have to be entered again. If you set `SECRET_KEY` in the core's environment instead, there is no key file: keep that value safe.
 
-Compose does not hand `SECRET_KEY` over from your shell or `.env`: the name is a common one, and another program's key would stop the start or make the stored tokens unreadable. To set it on purpose, put this in `compose.override.yaml` beside the root `compose.yaml`, and `DASHER_SECRET_KEY` in `.env`: 32 bytes in base64 (`openssl rand -base64 32`), or on an install that already has a `secret.key` the text of that file.
+Compose does not hand `SECRET_KEY` over from your shell or `.env`: the name is a common one, and another program's key would stop the start or make the stored tokens unreadable. To set it on purpose, put this in `compose.override.yaml` beside the root `compose.yaml`, and `DASHER_SECRET_KEY` in `.env`: 32 bytes in base64 (`openssl rand -base64 32`), or, on an app that already has a key file, the text of that file, or the stored secrets cannot be read.
 
 ```yaml
 services:
@@ -62,11 +62,18 @@ Run these commands in the folder you start the app from. Compose names the volum
 
    If it reports an error, do not start the app before you have read it. With a wrong file name, nothing was moved. If it says that `before-restore` exists, nothing was moved either: an earlier restore left that folder. Look at what is in it before you remove or rename it, then run the command again. (A file `restored.db` that is left over is replaced by the next run.)
 
-   To restore from a copy on the host, write it into the volume first, then run the command above with its name. Do not use `docker compose cp` for this: it needs a container, which `down` removed, and the file keeps your host user's id, so the app may not be able to read it.
+   ```sh
+   docker compose run --rm --no-deps --entrypoint ls core -l /data/before-restore
+   docker compose run --rm --no-deps --entrypoint mv core /data/before-restore /data/before-restore-1
+   ```
+
+   The second command renames it to `before-restore-1` (or another free name): where that name is taken, the folder would land inside the older one.
+
+   To restore from a copy on the host, write it into the volume first, then run the restore command of this step with its name. Do not use `docker compose cp` for this: it needs a container, which `down` removed, and the file keeps your host user's id, so the app may not be able to read it.
 
    ```sh
    docker compose run --rm -T --no-deps --entrypoint sh core -c '
-     umask 077 && cat > /data/backups/agentic-dasher-20261125T031500Z.db
+     umask 077 && mkdir -p /data/backups && cat > /data/backups/agentic-dasher-20261125T031500Z.db
    ' < ./agentic-dasher-backups/agentic-dasher-20261125T031500Z.db
    ```
 
@@ -74,9 +81,13 @@ Run these commands in the folder you start the app from. Compose names the volum
 
    ```sh
    docker compose run --rm -T --no-deps --entrypoint sh core -c '
-     umask 077 && cat > /data/secret.key
+     cd /data && umask 077 && cat > restored.key &&
+     if [ -e secret.key ]; then mv secret.key secret.key.$(date +%Y%m%dT%H%M%S); fi &&
+     mv restored.key secret.key
    ' < ./agentic-dasher-backups/secret.key
    ```
+
+   A key that was there is kept beside it, with the time in its name.
 
    On a new volume, before the app's first start, there is no old database to move and no backups folder. Write the key with the command above and the database straight into place. If this one says `File exists`, the volume has a database already and nothing was written: use the commands before it.
 
@@ -94,7 +105,7 @@ Run these commands in the folder you start the app from. Compose names the volum
 
 4. Check `http://localhost:8080/api/health`. `db` should be `ok`, and `migrationLevel` shows the schema level. A backup made by an older build is upgraded at start-up; a backup made by a newer build than the one you are running is refused, and the log says so.
 
-When the restored app looks right, delete the folder `/data/before-restore`. While it is there, the next restore refuses to run.
+The folder `/data/before-restore` can stay: it only takes space. The next restore refuses to run until it is renamed, with the command in step 2.
 
 ### Go back to the version before an upgrade
 
