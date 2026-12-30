@@ -112,6 +112,22 @@ describe('the budget of one read', () => {
     expect(read(html)).toMatchObject(refused);
     expect(performance.now() - started).toBeLessThan(2000);
   });
+
+  it("a seller's address is charged for what comparing it costs, for each offer", () => {
+    const html = (length: number) =>
+      ldPage({
+        '@graph': [
+          {
+            '@type': 'Product',
+            name: 'Widget',
+            offers: many(8, (i) => offer('9.99', { sku: `S${i}`, seller: { '@id': '#s' } })),
+          },
+          { '@type': 'Thing', '@id': '#s', url: 'é'.repeat(length) },
+        ],
+      });
+    expect(expectRead(read(html(1000))).sticker).toBe(999);
+    expect(read(html(200_000))).toMatchObject(refused);
+  });
 });
 
 describe('no list of a product is cut', () => {
@@ -165,6 +181,13 @@ describe('a count past its cap refuses the page', () => {
     expect(expectRead(read(ldPage(good, filler))).sticker).toBe(999);
   });
 
+  it('JSON-LD blocks: a page of very many small ones is read', () => {
+    const thing = { '@type': 'Thing', name: 'x' };
+    const blocks = (n: number) => read(ldPage(...many(n, () => thing), good));
+    expect(expectRead(blocks(LIMITS.jsonLdBlocks - 1)).sticker).toBe(999);
+    expect(blocks(LIMITS.jsonLdBlocks)).toMatchObject(refused);
+  });
+
   it('JSON-LD nesting', () => {
     const deep = `${'['.repeat(70)}${']'.repeat(70)}`;
     expect(read(ldPage(good, deep))).toMatchObject(refused);
@@ -211,6 +234,17 @@ describe('microdata items under several names', () => {
     const outcome = expectRead(microdataReader.read(request(URL_), page(html, URL_)));
     expect(outcome).toMatchObject({ sticker: 999, identifiers: { sku: 'S1', mpn: 'S1' } });
   });
+});
+
+it('a name written twice in one itemprop gives its value once', () => {
+  const html = (names: (name: string) => string) =>
+    `<div itemscope itemtype="https://schema.org/Product"><b itemprop="name">Widget</b><b itemprop="${names('sku')}">S1</b><div itemprop="${names('offers')}" itemscope itemtype="https://schema.org/Offer"><b itemprop="${names('price')}">9.99</b><meta itemprop="priceCurrency" content="CAD"></div></div>`;
+  for (const names of [(n: string) => n, (n: string) => `${n} ${n}`]) {
+    const at = page(html(names), URL_);
+    const outcome = expectRead(microdataReader.read(request(URL_), at));
+    expect(outcome).toMatchObject({ sticker: 999, identifiers: { sku: 'S1' } });
+    expect(microdataReader.read(request(URL_, { sku: 'S1' }), at).kind).toBe('read');
+  }
 });
 
 describe('text and URLs', () => {
@@ -265,5 +299,5 @@ describe('text and URLs', () => {
 });
 
 it('LIMITS still names the caps a reader keeps to', () => {
-  expect(LIMITS).toEqual({ jsonLdBlocks: 64, microdataItems: 5000, candidatesPerMethod: 20 });
+  expect(LIMITS).toEqual({ jsonLdBlocks: 1000, microdataItems: 5000, candidatesPerMethod: 20 });
 });

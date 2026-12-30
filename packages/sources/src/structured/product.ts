@@ -481,7 +481,8 @@ function sellersOf(o: Node, input: ProductInput): string[] {
         single(prop(d, 'url')) ??
         single(prop(d, '@id')))
       : scalar(d);
-    spend(raw?.length ?? 0);
+    // Charged for the longest form it can be compared in: NFKC writes one character as up to 18.
+    spend(18 * (raw?.length ?? 0));
     const key =
       raw
         ?.normalize('NFKC')

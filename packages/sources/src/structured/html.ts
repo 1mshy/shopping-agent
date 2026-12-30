@@ -31,7 +31,7 @@ export const HTML_LIMITS = {
   /** Characters of page text parsed. The fetch body cap is 6 MiB; a reader given more reads this much. */
   chars: 8 * 1024 * 1024,
   /** JSON-LD blocks kept, in document order. */
-  jsonLdBlocks: 64,
+  jsonLdBlocks: 1000,
   /** Characters of all JSON-LD blocks together. */
   jsonLdChars: 6 * 1024 * 1024,
   /** Microdata items (elements with itemscope) kept, in document order. */
