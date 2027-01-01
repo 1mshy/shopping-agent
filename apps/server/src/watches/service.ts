@@ -50,6 +50,7 @@ import {
   type ReferenceKind,
   type TrustTier,
   type UnblockResponse,
+  type UntoldDrop,
   type VariantPin,
   type VariantsSeen,
   WATCH_LOOKUP_ERRORS,
@@ -74,7 +75,7 @@ import { deliveryStatus, gatingDeliveries, lastAcceptedAlert } from '../notify/g
 import { withdrawWaiting } from '../notify/record.ts';
 import { storeWideGone } from '../sweep/check.ts';
 import { askOnFollow, askOnLeave, conditionHoldOf, shownConditionOf } from '../sweep/condition.ts';
-import { refreshReference } from '../sweep/evaluate.ts';
+import { dropNotTold, refreshReference } from '../sweep/evaluate.ts';
 import { pageUrlOf } from '../sweep/gone.ts';
 import {
   askedOf,
@@ -88,7 +89,7 @@ import {
 import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
 import { refusedNumber, takeNumber, takeNumberBack, takenNumber } from '../sweep/other-product.ts';
 import { hasHadTitle, titleKey } from '../sweep/own.ts';
-import { GONE_RECHECK_MS, readWatchRules } from '../sweep/policy.ts';
+import { GONE_RECHECK_MS, REDISCOVERY_AFTER_ERRORS, readWatchRules } from '../sweep/policy.ts';
 import {
   activeTrackingWatchIds,
   checkOf,
@@ -428,6 +429,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       .all()) {
       counts[r.role] = r.n;
     }
+    const members = trackedMembers(db, w.id);
     return {
       id: w.id,
       kind: w.kind,
@@ -444,9 +446,10 @@ export function createWatchService(deps: WatchServiceDeps) {
       alerts: watchOutlook({
         rules: outlookRules(w),
         status: statusOf(w),
-        listings: trackedMembers(db, w.id).map((m) => listingAlerts(w, m)),
+        listings: members.map((m) => listingAlerts(w, m)),
         looking: w.lookupState === 'queued',
       }),
+      noShopReadable: statusOf(w) === 'active' && noneReadable(members),
       createdAt: w.createdAt,
       pausedAt: w.pausedAt,
       archivedAt: w.archivedAt,
@@ -474,6 +477,19 @@ export function createWatchService(deps: WatchServiceDeps) {
         restock: lastAlert(w.profileId, w.id, 'restock'),
       },
     };
+  }
+
+  /**
+   * Whether every page of these failed its last reads, as many in a row as make the sweep look for
+   * the product elsewhere. Not a page confirmed gone, nor where each was only refused for another
+   * product number: there the shop answers.
+   */
+  function noneReadable(members: readonly Member[]): boolean {
+    const there = members.filter((m) => m.listing.goneAt === null);
+    return (
+      there.every((m) => m.listing.consecutiveErrors >= REDISCOVERY_AFTER_ERRORS) &&
+      there.some((m) => refusedNumber(m.listing, m.check) === null)
+    );
   }
 
   /** A listing's row in a watch, with what the UI shows; every figure is a stored observation. */
@@ -580,6 +596,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       observationId: row.id,
     });
     const condition = shownConditionOf(db, l.listing);
+    const alerts = r.role === 'tracked' ? alertsOf(watchId, l.listing, l.store) : null;
     return {
       listingId: r.listingId,
       role: r.role,
@@ -595,7 +612,8 @@ export function createWatchService(deps: WatchServiceDeps) {
         : [],
       condition,
       conditionUnknown: condition === 'unknown',
-      alerts: r.role === 'tracked' ? alertsOf(watchId, l.listing, l.store) : null,
+      alerts,
+      dropNotTold: alerts?.can === true ? dropNotToldOf(watchId, r.listingId) : null,
       currency: l.currency,
       price: priced === undefined ? null : priceRead(priced),
       freshness,
@@ -642,7 +660,14 @@ export function createWatchService(deps: WatchServiceDeps) {
       .where(and(eq(watchListing.watchId, watchId), eq(watchListing.listingId, l.id)))
       .get();
     if (w === undefined || linkRow === undefined) return null;
-    return listingAlerts(w, { link: linkRow, listing: l, store: s });
+    return listingAlerts(w, { link: linkRow, listing: l, store: s, check: checkOf(db, l.id) });
+  }
+
+  /** For a listing that alerts can come of; nothing is read for a watch that is not active. */
+  function dropNotToldOf(watchId: number, listingId: number): UntoldDrop | null {
+    const w = o.select().from(watch).where(eq(watch.id, watchId)).get();
+    if (w === undefined || statusOf(w) !== 'active') return null;
+    return dropNotTold(db, deps.now(), w, listingId);
   }
 
   /** What the sweep decides the watch's alerts by, from the watch's own row. */
@@ -662,10 +687,7 @@ export function createWatchService(deps: WatchServiceDeps) {
   }
 
   /** Whether the sweep's alert rules can send an alert of a followed listing, by their own checks. */
-  function listingAlerts(
-    w: WatchRow,
-    m: Pick<Member, 'link' | 'listing' | 'store'>,
-  ): ListingAlerts {
+  function listingAlerts(w: WatchRow, m: Member): ListingAlerts {
     const { listing: l, store: s } = m;
     const member = { watch: w, link: m.link, listing: l, store: s };
     const identity = identityOf(db, { ...member, versions: CODE_ONLY_VERSIONS });
@@ -673,6 +695,7 @@ export function createWatchService(deps: WatchServiceDeps) {
     if (!identity.confirmed) return { can: false, reason: 'unconfirmed' };
     if (l.goneAt !== null) return { can: false, reason: 'gone' };
     if (s.trustTier === 'blocked') return { can: false, reason: 'store_blocked' };
+    if (refusedNumber(l, m.check) !== null) return { can: false, reason: 'other_product' };
     const says = conditionHoldOf(db, { ...member, identity }, null);
     if (says !== null) return { can: false, reason: 'condition', says };
     const newest = o

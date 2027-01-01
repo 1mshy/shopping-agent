@@ -14,7 +14,7 @@
 // Enabling a channel again does not revive them; it gets the events recorded from then on.
 import { type Database, schema } from '@agentic-dasher/db';
 import { CHANNEL_TYPES, type ChannelType } from '@agentic-dasher/shared';
-import { and, asc, eq, isNull, ne } from 'drizzle-orm';
+import { and, asc, count, eq, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { SecretBox } from '../secrets/index.ts';
 import type { ChannelOutcome } from './adapters/index.ts';
@@ -31,6 +31,16 @@ import {
 } from './store.ts';
 import { resolveTarget, secretContext } from './target.ts';
 
+/**
+ * The messages of a channel that were refused, or could not be sent at all, and are not tried again
+ * (S§5.11), each recorded after the channel last accepted one. When a try was made is not stored, so
+ * `since` is when the first of them was recorded. Why is not stored either: the Test button asks.
+ */
+export interface ChannelRefused {
+  readonly since: string;
+  readonly messages: number;
+}
+
 /** A channel as list and get return it. Never the secret. */
 export interface ChannelView {
   readonly id: number;
@@ -43,6 +53,8 @@ export interface ChannelView {
   readonly createdAt: string | null;
   readonly disabledAt: string | null;
   readonly removedAt: string | null;
+  /** What failed for good since the channel last accepted a message; null for nothing. */
+  readonly refused: ChannelRefused | null;
   /**
    * Only in the answer to an update, and only where it cleared the stored secret because the address
    * moved to another origin: the person has to give it again.
@@ -111,7 +123,29 @@ function invalid(error: z.ZodError, prefix = ''): ChannelError {
   );
 }
 
-function view(row: ChannelRow): ChannelView {
+/** See `ChannelRefused`. One given up on for want of an answer is none: it may have arrived. */
+function refusedOf(db: Database, channelId: number): ChannelRefused | null {
+  const { delivery, notificationEvent: event } = schema;
+  const row = db.orm
+    .select({ since: sql<string | null>`min(${event.createdAt})`, messages: count() })
+    .from(delivery)
+    .innerJoin(event, eq(event.id, delivery.eventId))
+    .where(
+      and(
+        eq(delivery.channelId, channelId),
+        eq(delivery.state, 'failed'),
+        isNull(delivery.endReason),
+        sql`${event.createdAt} > coalesce((select max(a.accepted_at) from delivery a
+          where a.channel_id = ${channelId}), '')`,
+      ),
+    )
+    .get();
+  return row === undefined || row.since === null
+    ? null
+    : { since: row.since, messages: row.messages };
+}
+
+function viewOf(db: Database, row: ChannelRow): ChannelView {
   return {
     id: row.id,
     type: row.type,
@@ -122,6 +156,7 @@ function view(row: ChannelRow): ChannelView {
     createdAt: row.createdAt,
     disabledAt: row.disabledAt,
     removedAt: row.removedAt,
+    refused: refusedOf(db, row.id),
   };
 }
 
@@ -138,6 +173,7 @@ function validConfig(type: ChannelType, config: unknown): Record<string, unknown
 export function createChannelService(deps: ChannelServiceDeps) {
   const { db, secrets } = deps;
   const { channel, delivery } = schema;
+  const view = (row: ChannelRow): ChannelView => viewOf(db, row);
 
   function row(profileId: number, id: number): ChannelRow {
     const found = db.orm

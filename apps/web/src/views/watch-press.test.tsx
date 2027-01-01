@@ -55,6 +55,7 @@ beforeEach(() => {
     cooldownSeconds: 43_200,
     status: 'active',
     alerts: { can: true },
+    noShopReadable: false,
     createdAt: '2026-11-20T09:00:00.000Z',
     pausedAt: null,
     archivedAt: null,
@@ -88,7 +89,10 @@ beforeEach(() => {
       if (given !== undefined && watch.currency !== null && given !== watch.currency) {
         return refuse('currency_mismatch', `The server refused a target in ${given}.`);
       }
-      watch = { ...watch, rules: { ...watch.rules, ...body } };
+      const rules = { ...watch.rules, ...body };
+      // As core watches/intake.ts: a watch with no rule left gets the default.
+      const none = rules.dropBasisPoints === null && rules.targetPrice === null && !rules.restock;
+      watch = { ...watch, rules: none ? { ...rules, dropBasisPoints: 500 } : rules };
       return Response.json({ watch: served() });
     }
     if (path === '/watches/7') {
@@ -171,6 +175,34 @@ describe('what is typed and not saved', () => {
     watch = { ...watch, rules: { ...watch.rules, targetPrice: cad(8_000) } };
     await page.press('Check now');
     expect(page.field('target')).toBe('80.00');
+  });
+
+  it('a drop emptied with no other rule on: what was stored instead, why, and what to do', async () => {
+    const page = await open();
+    await page.type('drop', '');
+    await page.submit();
+    const SAID =
+      'Rules saved, with a drop of at least 5%: a watch always has a rule, and no other one is set here. To be rid of the drop, set a target price or tick “Alert when back in stock”, and empty the drop again. To get no alerts at all, pause the watch.';
+    expect(page.text()).toContain(SAID);
+    expect(page.field('drop')).toBe('5');
+    // As it says: beside the restock alert the drop is off, and the notice of the Save before goes.
+    await page.tick(true);
+    await page.type('drop', '');
+    await page.submit();
+    expect(watch.rules).toEqual({ targetPrice: null, dropBasisPoints: null, restock: true });
+    expect(page.text()).toContain('Rules saved.');
+    expect(page.text()).not.toContain(SAID);
+    expect(page.field('drop')).toBe('');
+  });
+
+  it('and that notice goes with the next Save, also one that saves nothing', async () => {
+    const page = await open();
+    await page.type('drop', '');
+    await page.submit();
+    await page.type('drop', '200');
+    await page.submit();
+    expect(page.text()).not.toContain('Rules saved');
+    expect(page.text()).toContain(t.dropInvalid);
   });
 
   it('is not lost to a save under way when it was typed', async () => {
@@ -1101,7 +1133,7 @@ describe('the card of a listing held because it is not new', () => {
       ...{ freshness: 'current', otherCurrencyRead: null, availability: 'in' },
       ...{ availabilityAt: NEXT, lastObservedAt: NEXT, lastReadAt: NEXT, consecutiveErrors: 0 },
       ...{ lastError: null, nextCheckAt: null, variant: null, gone: null, goneRun: null },
-      ...{ blocked: false, product: null },
+      ...{ blocked: false, product: null, dropNotTold: null },
     }) as WatchListingView;
   const held = { can: false, reason: 'condition', says: 'refurbished' } as const;
 
@@ -1159,7 +1191,7 @@ describe('"This is still my product" (P2-S18)', () => {
       ...{ freshness: 'current', otherCurrencyRead: null, availability: 'in' },
       ...{ availabilityAt: NEXT, lastObservedAt: NEXT, lastReadAt: NEXT, consecutiveErrors: 0 },
       ...{ lastError, nextCheckAt: null, variant: null, gone: null, goneRun: null },
-      ...{ blocked: false, product },
+      ...{ blocked: false, product, dropNotTold: null },
     }) as WatchListingView;
   const REFUSED = card({ now: '900', refused: '700', taken: null, ended: null }, 'other_id_here');
   const TAKEN = card(

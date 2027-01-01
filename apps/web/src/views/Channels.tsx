@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
-import { Message } from '../ui.tsx';
+import { formatTime, Message } from '../ui.tsx';
 
 export interface Channel {
   id: number;
@@ -10,6 +10,8 @@ export interface Channel {
   enabled: boolean;
   removedAt: string | null;
   hasSecret: boolean;
+  /** What failed for good since it last accepted a message (apps/server notify/channels.ts). */
+  refused: { since: string; messages: number } | null;
   /** Only in the answer to a change that moved the channel and so cleared its stored credential. */
   secretCleared?: true;
   config: {
@@ -226,10 +228,16 @@ export function ChannelRow({ channel, changed }: { channel: Channel; changed: Pr
       setTesting(false);
     }
   }
+  // Nothing is sent to a channel that is off.
+  const refused = channel.enabled ? channel.refused : null;
   return (
     <li className="card">
       <strong>{channel.name}</strong> <span className="badge">{channel.type}</span>{' '}
       <span className="badge">{channel.enabled ? t.enabled : t.disabled}</span>
+      <Message
+        kind="warn"
+        text={refused ? t.channelRefused(refused.messages, formatTime(refused.since)) : null}
+      />
       <div className="actions">
         <button type="button" disabled={busy} onClick={() => act('test')}>
           {t.test}

@@ -149,6 +149,12 @@ export interface WatchView {
   readonly status: WatchStatus;
   /** Whether an alert can come of the watch as things were last read, and if not, why. */
   readonly alerts: WatchAlerts;
+  /**
+   * An active watch that gets no price at the moment: of every page it follows that is not confirmed
+   * gone, the last three reads or more failed. False where the one reason is another product number
+   * at those addresses, which `alerts` says.
+   */
+  readonly noShopReadable: boolean;
   readonly createdAt: Timestamp;
   readonly pausedAt: Timestamp | null;
   readonly archivedAt: Timestamp | null;
@@ -276,7 +282,9 @@ export type RulesAlerts =
  * Whether a watch's alert rules can send an alert of a listing it follows, as things were last
  * read, and if not, the first reason they find (S§5.8): `marked_wrong`, a person said it is another
  * product; `unconfirmed`, nothing has confirmed that it is this one (S§5.4); `gone`, its page is;
- * `store_blocked`; `condition`, it says it is not new (`says`) and the watch does not ask for that,
+ * `store_blocked`; `other_product`, its last read was answered with another product number and
+ * refused, which ends by itself if its own product comes back, or by the person's word that it is
+ * still theirs; `condition`, it says it is not new (`says`) and the watch does not ask for that,
  * which the person ends for this listing by `track`; the watch's rules (`RulesAlerts`); and
  * `other_currency`, its newest price was read in another currency than the watch's, which a read in
  * the watch's ends by itself. `can: null` is not known yet: it depends on the next price read (no
@@ -288,7 +296,7 @@ export type ListingAlerts =
   | { readonly can: null; readonly reason: 'no_price_yet' }
   | {
       readonly can: false;
-      readonly reason: 'marked_wrong' | 'unconfirmed' | 'gone' | 'store_blocked';
+      readonly reason: 'marked_wrong' | 'unconfirmed' | 'gone' | 'store_blocked' | 'other_product';
     }
   | { readonly can: false; readonly reason: 'condition'; readonly says: NotNew }
   | {
@@ -311,6 +319,16 @@ export type WatchAlerts =
       readonly reason: 'archived' | 'paused' | 'nothing_followed' | 'each_listing';
     };
 
+/**
+ * A drop that the watch's rule finds at a listing's newest read and does not tell, because the page
+ * changed what it sells: the goods never cost more in the condition they have now (S§5.8 "A drop is
+ * of the same goods"). `from` is what the drop is measured from, the listing's own recent prices.
+ */
+export interface UntoldDrop {
+  readonly price: Money;
+  readonly from: Money;
+}
+
 export interface WatchListingView {
   readonly listingId: number;
   readonly role: WatchListingRole;
@@ -330,6 +348,8 @@ export interface WatchListingView {
   readonly conditionUnknown: boolean;
   /** Whether alerts can come of it, and if not, why; null for a listing the watch does not follow. */
   readonly alerts: ListingAlerts | null;
+  /** Null for none, for a listing no alert can come of, and on a watch that is not active. */
+  readonly dropNotTold: UntoldDrop | null;
   /**
    * The listing's own currency (S§2.2: currency belongs to the listing), recorded by its first
    * priced read; `unknown` until then. `price` is only ever in this currency once it is known.

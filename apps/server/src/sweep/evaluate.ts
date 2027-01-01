@@ -111,6 +111,7 @@ import {
   type MinorUnitCurrency,
   MinorUnitCurrency as MinorUnitCurrencySchema,
   type Money,
+  type UntoldDrop,
 } from '@agentic-dasher/shared';
 import type { Market } from '@agentic-dasher/sources';
 import { eq, sql } from 'drizzle-orm';
@@ -673,15 +674,10 @@ function evaluatePrice(
   if (conditionHoldOf(db, { ...self, watch }, evaluated) !== null)
     return held('condition_not_asked');
 
-  const reads = readsOf(db, self.listing.id, {
-    sinceIso,
-    upTo: evaluated,
-    failedAt: target.failedBeforeAt,
-    nowIso,
-  });
-  // The app was off for longer than the window after this read was stored: too old to judge. The
-  // rule refuses an empty list, and a throw here would come again at every later check.
-  if (reads.length === 0) {
+  const at = { sinceIso, nowIso, failedAt: target.failedBeforeAt };
+  const judgement = judgePrice(db, watch, rules, self.listing.id, evaluated, at, stated);
+  // The app was off for longer than the window after this read was stored: too old to judge.
+  if (judgement === null) {
     ctx.log({
       level: 'warn',
       event: 'no_read_in_window',
@@ -692,31 +688,9 @@ function evaluatePrice(
     });
     return held('no_read_in_window');
   }
-  const last = lastAcceptedAlert(db, {
-    profileId: watch.profileId,
-    watchId: watch.id,
-    kind: 'price_drop',
-  });
-  const decision = evaluatePriceAlert({
-    now: nowIso,
-    watch: {
-      currency: watch.currency,
-      referencePrice: dropBaseline(watch, evaluated, reads),
-      targetPrice: rules.targetPrice,
-      dropBasisPoints: rules.dropBasisPoints,
-      cooldownSeconds: watch.cooldownS,
-    },
-    reads,
-    lastAcceptedPriceAlert:
-      last !== null && last.price !== null
-        ? { price: last.price, acceptedAt: last.acceptedAt }
-        : null,
-  });
+  const { reads, decision } = judgement;
   if (!decision.fire) return held(decision.silence);
-  const dropAlone = !decision.rules.includes('target_reached');
-  if (dropAlone && !fellInItsCondition(watch, self.listing.id, reads, stated)) {
-    return held('never_dearer_in_condition');
-  }
+  if (judgement.ofOtherGoods) return held('never_dearer_in_condition');
 
   // The outlier rule (S§5.5): an outlier needs a second read within 1% before it can alert.
   const outlier = outlierCheck(db, members, self, evaluated, reads, ctx.market.country);
@@ -728,6 +702,74 @@ function evaluatePrice(
     observationId: decision.observationId,
     price: decision.price,
   });
+}
+
+/**
+ * What the price rules say of one read of a listing that nothing else holds: the decision, what a
+ * drop was measured from, and whether it is a drop of goods that never cost more in the condition
+ * they have now, which is not told. Null where no read is in the window: the rule refuses an empty
+ * list, and a throw here would come again at every later check.
+ */
+function judgePrice(
+  db: Database,
+  watch: WatchRow,
+  rules: ReturnType<typeof readWatchRules>,
+  listingId: number,
+  evaluated: ObservationRow,
+  at: { readonly sinceIso: string; readonly nowIso: string; readonly failedAt: string | null },
+  stated: StatedAsOf,
+) {
+  const reads = readsOf(db, listingId, { ...at, upTo: evaluated });
+  if (reads.length === 0) return null;
+  const last = lastAcceptedAlert(db, {
+    profileId: watch.profileId,
+    watchId: watch.id,
+    kind: 'price_drop',
+  });
+  const baseline = dropBaseline(watch, evaluated, reads);
+  const decision = evaluatePriceAlert({
+    now: at.nowIso,
+    watch: {
+      currency: watch.currency,
+      referencePrice: baseline,
+      targetPrice: rules.targetPrice,
+      dropBasisPoints: rules.dropBasisPoints,
+      cooldownSeconds: watch.cooldownS,
+    },
+    reads,
+    lastAcceptedPriceAlert:
+      last !== null && last.price !== null
+        ? { price: last.price, acceptedAt: last.acceptedAt }
+        : null,
+  });
+  const dropAlone = decision.fire && !decision.rules.includes('target_reached');
+  const ofOtherGoods = dropAlone && !fellInItsCondition(watch, listingId, reads, stated);
+  return { reads, baseline, decision, ofOtherGoods };
+}
+
+/**
+ * The drop that the rules find at a listing's newest read and do not tell, since its page changed
+ * what it sells (S§5.8 "A drop is of the same goods"); null where there is none. For the view of a
+ * listing that nothing else holds: the same judgement as the sweep's, and it writes nothing. A failed
+ * check before that read is not known any more, so the drop can be one whose confirmation that check
+ * still kept waiting; it would not have been told either.
+ */
+export function dropNotTold(
+  db: Database,
+  now: number,
+  watch: WatchRow,
+  listingId: number,
+): UntoldDrop | null {
+  const sinceIso = iso(now - HISTORY_WINDOW_MS);
+  const [newest] = historyOf(db, listingId, { sinceIso, upTo: null, limit: 1 });
+  if (newest === undefined) return null;
+  const nowIso = iso(Math.max(now, Date.parse(newest.observedAt)));
+  const at = { sinceIso, nowIso, failedAt: null };
+  const rules = readWatchRules(watch.rules);
+  const judged = judgePrice(db, watch, rules, listingId, newest, at, statedAsOf(db));
+  if (judged === null || !judged.ofOtherGoods) return null;
+  const { decision, baseline } = judged;
+  return decision.fire && baseline !== null ? { price: decision.price, from: baseline } : null;
 }
 
 /** Null when the read may alert; otherwise why it is held. */
