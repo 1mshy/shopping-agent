@@ -31,6 +31,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - A checkout on Windows needs LF line endings (`CONTRIBUTING.md`, "Setup").
 - Not verified: nothing of this was run on macOS, and on Linux only CI will have run it.
 
+### 2027-01-01 · What a quiet watch or channel does not tell, said where it is shown (P2-W3a)
+
+- The browser walk (P2-W2) left four things the app knew and did not say. Only what is said changed: no rule, timing or delivery of an alert.
+- A push channel that refuses for good says so on its card: how many messages failed since it last accepted one, when the first of them was recorded, and what to do. When a try was refused, and why, is not stored, so the card does not say it; the Test button shows what the channel answers now.
+- The list of watches says beside "active" that no shop can be read at the moment, once every page a watch follows has failed three reads or more in a row. One page that can be read, and it is not said.
+- The head of a watch's page says that no alert can come while the store answers with another product number, by the record the sweep refuses by.
+- The head of the page also says when the rule found a drop and did not tell it, because the page changed what it sells (new to refurbished, used to new): the price, what it fell from, and that a target can be set. The sweep and the page ask one function. A watch by name still holds a listing the lookup found while that reads as not new, its target too (P2-C2), and the head then says that.
+- The drop that "cannot be switched off" is no defect. Beside a target or the restock alert it stays off, and a drop then sends nothing (now tested). With no other rule the 5% default is stored again, as the intake rule has it since Phase 0. The form said only "Rules saved."; it now says what was stored, why, and how to be rid of it.
+- Against the sources of before, 24 of the new tests failed, in 6 files (three more came with the review). The stored events and deliveries of the sweep and notify tests are the same before and after: 683 tests that store into a database, compared row by row, 0 differ.
+- Not covered: a page that is no product's page any more is still told on the listing's card only. A channel whose refused messages were recorded just before one it accepted says nothing until it refuses the next.
+- Not verified: none of it was looked at in a browser or with a screen reader, and no real channel was asked.
+
 ### 2026-12-29 · A page left open over an update says so (P2-W4)
 
 - A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".
@@ -551,6 +563,26 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 25 tests, 14 of which fail on main; two are named as known faults. 14 single breaks, each caught, the three among them that the review found uncaught.
 - Pins that searches made before this stay without options and alert as before.
 - **Not mended, stated in S§5.8: a product with one variant only.** Nothing is pinned there, so "Condition: Good" on it still alerts, without the word. The cure tried keeps every read's options with its price: it needs a migration, and in 47 histories it stopped 25 alerts, 7 of them true. None of 1,495 recorded rows has such an option without the word in its title too, so it was not built. How many shops sell so is not known: no stored row says how many variants a product has.
+
+### 2026-12-25 · The chat is told who started each search (P2-8d-f27)
+
+- **Why:** a look at a listing names searches of the person's own, from the search page, and nothing told the model that it had not made them. It said "my search" of the person's in two of five such replies (live, P2-8d-f25).
+- **Now each search that a look gives says who started it** (`started_by`: `the person` or `the chat`), also in what is carried of earlier turns and in the list of ids without a shop. One that the person narrowed on the search page is the person's, whoever started the search it was narrowed from. A search made any other way has no such word.
+- **The first thing left out:** it takes only room that nothing else took, and only money that is left, for every search that is carried in a request or for none (a look that the run itself makes has it in any case, so carried searches without it can stand beside one). No row, title, record or fact given last (P2-8d-f18) gives way to it. **So in a long conversation it is mostly not there:** those facts fill the room. What is left there is a look of the run itself, and the note below.
+- **The note a refused reply is sent back with** offered "my search" for any search that has no name to show. Where the person's own search is in view, it now says not to use that search's placeholder, that the person started it, and to say "your search on the search page". Where none is, it is to the byte what it was. It names the search by that placeholder and not as "search 4": a rewrite that copies either is left out, and only of the placeholder does the note say not to use it.
+- **Whether it is needed is a close call.** Of the stored replies of main that name a maker, 14 of 653 (2.14 %) name the wrong one; the line for going on was 2 %. The builder read them, and then a second reader who did not know the builder's labels: 14 of 647 (2.16 %), the same 14. Where the person had searched on the page it is 8 of 11.
+- **Stands on main alone.** The labels for search words that the chat chose (P2-8d-f26) are not merged and nothing of them is in here. The changed note is this unit's own.
+- **Known cost:** the few bytes are not counted when a run's output limit is chosen. At a price where the money just covers the last call, a run with tool calls ends without its last round, so an answer that main would have kept, mended or not, and the searches of that round are lost: in bands of price, each under 1 % wide in the conversations measured, from about four times the price of Claude Haiku 5.5 up. The last review met it in 1 of 383 generated turns at 1 to 40 times that price. No record is lost. Counting them would have taken the word away at many more prices, so it stays.
+- **The first live trial missed three of its bars (2026-12-29)**, so it was not merged then. Two builds, 60 short and 10 long conversations, 580 last turns, USD 0.75, each reply read by two readers who were not told which build wrote it. The field said `you` then.
+  - What it is for, it did: the person's search was called the chat's own in 31 of 108 replies on main and in none here. Asked who made which search, main had it right in none of 20, this in 15.
+  - Missed: the chat's search called the person's in 9 of 180 replies, main 6, at most 2 more allowed; questions answered 130 of 180 against 138, at most 3 points fewer allowed, by the worse of the two readers; and "started by the person" once in a writing, which was sent back and shown to nobody.
+  - In the long conversations, where an earlier note of this kind had made it worse (P2-8d-f25: 10 replies against 2), the chat's search was called the person's in 2 of 90, main 4.
+- **So the field says `the chat` and no longer `you`:** two of the nine wrong replies had copied it as "a search you started". Whether that was the cause is not shown: a rise from 6 to 9 comes by chance in about one trial of four.
+- **The second and last live trial, with `the chat`, met nine of its ten bars and MISSED one (2026-12-29).** 132 new conversations by an author who was not told the change, four rounds, USD 3.79; each reply read by blind readers, a third where two differed.
+  - Of 852 turns that speak of the person's search, main calls it the chat's in 215, this in 2. Asked which searches were whose, main is wrong or does not say in 76 of 78, this in 20 of 78. Questions answered: 844 of 1,428 on main, 892 here. The chat's search called the person's: 32 on main, 35 here (at most 15 more allowed).
+  - **MISSED: no reply shown may say "started by the person"; 2 of 1,866 do,** both to one question. Beside the bars, "the person" is said to the person in 11 replies and "the chat" in 40, none on main.
+- **Merged with that bar missed, on the owner's word (2027-01-01).** The rule fixed before the trial was to drop it at any bar missed. The bar guards the wording and not the fault, and the fault goes from one such reply in four to one in 426.
+- The trial ran on `94600253`, against main `dd7a68c2`. Main was merged in after it; what was merged was not tried live, and the missed bar was not counted again, because the trial's replies are on another computer.
 
 ### 2026-12-25 · A carried fact says as of when it is so, and a stub keeps a first offer's condition and stock (P2-8d-f18)
 

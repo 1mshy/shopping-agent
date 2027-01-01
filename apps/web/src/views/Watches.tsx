@@ -62,6 +62,7 @@ export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => v
           <WordedText value={worded(t.status, watch.status, t.statusUnknown)} />
         </span>
         {mark !== null && <span className="badge warn">{mark}</span>}
+        {watch.noShopReadable && <span className="badge warn">{t.noShopReadable}</span>}
         <LookupLine watch={watch} />
       </div>
       <p className="muted">

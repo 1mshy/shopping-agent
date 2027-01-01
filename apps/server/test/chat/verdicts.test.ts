@@ -57,15 +57,15 @@ describe('get_listing', () => {
     expect(json.searches).toEqual([
       {
         ...{ by_search: 3, looked_for: query('Widget Pro strap') },
-        ...{ match: 'accessory_or_part', match_decided_by: 'rules' },
+        ...{ match: 'accessory_or_part', match_decided_by: 'rules', started_by: 'the person' },
       },
       {
         ...{ by_search: 2, looked_for: query('Widget Max') },
-        ...{ match: 'other_model', match_decided_by: 'rules' },
+        ...{ match: 'other_model', match_decided_by: 'rules', started_by: 'the person' },
       },
       {
         ...{ by_search: 1, looked_for: query('Widget Pro') },
-        ...{ match: 'exact', match_decided_by: 'rules' },
+        ...{ match: 'exact', match_decided_by: 'rules', started_by: 'the person' },
       },
     ]);
     expect(json.a_match_is).toBe(A_MATCH_IS);
