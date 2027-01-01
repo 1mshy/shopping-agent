@@ -69,7 +69,7 @@ function watched(shops = 1, rules: Record<string, unknown> = {}) {
   });
   return { watch, id: ids[0] as number, ids };
 }
-async function fails(id: number, n: number, fail: (Scripted & { fail: string })['fail']) {
+async function fails(id: number, n: number, fail: Extract<Scripted, { fail: unknown }>['fail']) {
   for (let i = 0; i < n; i++) {
     clock.advance(DAY);
     const deps = depsOf(tmp, clock, async () => resultOf({ fail }));
