@@ -121,6 +121,50 @@ describe('buildCoverage', () => {
     expect(StreamEvent.safeParse(end).success).toBe(true);
   });
 
+  // P2-W3b: a cancel stops what was under way. It neither checked that nor timed it out.
+  it('a cancel marks only what it stopped, and nothing as timed out', () => {
+    const { record, refused } = buildCoverage([
+      ev('source_enabled', catalog),
+      ev('source_attempted', catalog),
+      ev('source_stopped', catalog),
+      ...['a', 'b', 'c', 'd'].flatMap((h) => [
+        ev('source_enabled', store(`${h}.example.ca`)),
+        ev('source_attempted', store(`${h}.example.ca`)),
+      ]),
+      ev('source_completed', store('a.example.ca')),
+      // Failed before the cancel, and timed out before it.
+      ev('source_timed_out', store('c.example.ca')),
+      ev('source_stopped', store('d.example.ca')),
+      listingEv(true, store('d.example.ca'), 'url:https://d.example.ca/p/1'),
+      { type: 'run_cut', by: 'cancel' },
+    ]);
+    expect(refused).toEqual([]);
+    const at = (host: string, over: object) => ({
+      kind: 'store',
+      host: `${host}.example.ca`,
+      storeId: null,
+      ...flags(over as Partial<Record<string, unknown>>),
+    });
+    expect(record.sources).toEqual([
+      { kind: 'catalog', ...flags({ stopped: true }) },
+      at('a', { completed: true }),
+      at('b', {}),
+      at('c', { timedOut: true }),
+      at('d', { stopped: true, verified: 1 }),
+    ]);
+    expect(CoverageRecord.safeParse(record).success).toBe(true);
+  });
+
+  it('a source that completed was not stopped, whatever was said of it before', () => {
+    const { record } = buildCoverage([
+      ev('source_enabled', catalog),
+      ev('source_attempted', catalog),
+      ev('source_stopped', catalog),
+      ev('source_completed', catalog),
+    ]);
+    expect(record.sources[0]).toEqual({ kind: 'catalog', ...flags({ completed: true }) });
+  });
+
   it('lets a completion stand over a timeout of the same source', () => {
     const { record } = buildCoverage([
       ev('source_enabled', catalog),
@@ -185,6 +229,7 @@ describe('buildCoverage', () => {
     expect(refusal(enabled.state, ev('source_completed', catalog))).toBe('not_attempted');
     expect(refusal(enabled.state, ev('source_walled', catalog))).toBe('not_attempted');
     expect(refusal(enabled.state, ev('source_timed_out', catalog))).toBe('not_attempted');
+    expect(refusal(enabled.state, ev('source_stopped', catalog))).toBe('not_attempted');
     expect(refusal(enabled.state, listingEv(true, catalog, 'k'))).toBe('not_attempted');
     expect(refusal(start, ev('source_enabled', store('Not A Host')))).toBe('invalid_event');
     expect(refusal(start, ev('source_enabled', engine('')))).toBe('invalid_event');
@@ -313,7 +358,7 @@ describe('buildCoverage', () => {
 });
 
 // A causal event log: per source, enabled, then attempted, then its results in any order.
-type Log = { readonly sources: CoverageEvent[][]; readonly cut: boolean };
+type Log = { readonly sources: CoverageEvent[][]; readonly cut: 'no' | 'deadline' | 'cancel' };
 
 const SOURCES: readonly CoverageSourceRef[] = [
   catalog,
@@ -355,12 +400,13 @@ function randomLog(seed: number): Log {
       }
     }
     if (rand(3) === 0) chain.push(ev('source_walled', source));
+    if (rand(4) === 0) chain.push(ev('source_stopped', source));
     const end = rand(4);
     if (end === 0) chain.push(ev('source_completed', source));
     if (end === 1) chain.push(ev('source_timed_out', source));
     if (end === 2) chain.push(ev('source_timed_out', source), ev('source_completed', source));
   }
-  return { sources, cut: rand(2) === 0 };
+  return { sources, cut: pick(rand, ['no', 'deadline', 'cancel'] as const) };
 }
 
 /** One interleaving of the log that keeps each source's enabled and attempted first. */
@@ -375,7 +421,8 @@ function interleave(log: Log, rand: (n: number) => number): CoverageEvent[] {
     if (open.length === 0) break;
     out.push(pick(rand, open).shift() as CoverageEvent);
   }
-  if (log.cut) out.push({ type: 'run_cut' });
+  if (log.cut === 'deadline') out.push({ type: 'run_cut' });
+  if (log.cut === 'cancel') out.push({ type: 'run_cut', by: 'cancel' });
   return out;
 }
 

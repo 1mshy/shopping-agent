@@ -162,6 +162,32 @@ describe('a CAD listing whose newest read was in USD (H1)', () => {
   });
 });
 
+// A database written by a newer build and then read by this one (P2-W3b added a cause): the code is
+// handed on for the page to word, and nothing the server does depends on knowing it.
+it('a failed read whose cause this build does not know is served, and ends with a good read', async () => {
+  const { watchId, listingId } = watchedListing();
+  await readAfter(listingId, 5, priced('CAD', 12_999));
+  await readAfter(listingId, 60, step({ fail: 'no_price' }));
+  const known = await listingView(watchId, listingId);
+  tmp.db.orm
+    .update(schema.listingCheck)
+    .set({ lastError: 'brand_new_code' as never })
+    .where(eq(schema.listingCheck.listingId, listingId))
+    .run();
+  expect(await listingView(watchId, listingId)).toEqual({ ...known, lastError: 'brand_new_code' });
+  await readAfter(listingId, 60, step({ fail: 'no_price' }));
+  expect(await listingView(watchId, listingId)).toMatchObject({
+    consecutiveErrors: 2,
+    lastError: 'no_price',
+  });
+  await readAfter(listingId, 60, priced('CAD', 12_999));
+  expect(await listingView(watchId, listingId)).toMatchObject({
+    consecutiveErrors: 0,
+    lastError: null,
+    freshness: 'current',
+  });
+});
+
 describe('a gone listing shows its last stock as a past fact (H2)', () => {
   it('gives the date of the read that said in stock', async () => {
     const { watchId, listingId } = watchedListing();

@@ -289,7 +289,9 @@ export interface ListingRead {
  * cheapest has nothing to name it by. `converted_currency`: the figure is in a currency the store
  * converted for the visitor (S§2.3). `unreadable_price`: a figure was there and the price-text
  * rules refused it. `no_price`: the method's data is there and carries no price and no stock
- * signal. `fetch_failed`: the reader's own request did not end `ok` (the outcome says how).
+ * signal. `too_much_work`: the page was refused unread, for the work that reading it would ask
+ * (structured/work.ts). `fetch_failed`: the reader's own request did not end `ok` (the outcome says
+ * how).
  */
 export type NoReadReason =
   | 'multiple_prices'
@@ -297,6 +299,7 @@ export type NoReadReason =
   | 'converted_currency'
   | 'unreadable_price'
   | 'no_price'
+  | 'too_much_work'
   | 'fetch_failed';
 
 /**

@@ -56,7 +56,122 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     expect(w.run(started.searchRunId)?.status).toBe('cancelled');
     expect(w.coverage(started.searchRunId).find((s) => s.kind === 'catalog')).toMatchObject({
       attempted: true,
-      timedOut: true,
+      completed: false,
+      timedOut: false,
+      stopped: true,
+    });
+  });
+
+  // P2-W3b: a cancel said of every shop it cut that it was checked and that it had timed out.
+  describe('a cancel tells what was read from what it stopped', () => {
+    const DONE = { attempted: true, completed: true, timedOut: false };
+    const OPEN = { attempted: true, completed: false, timedOut: false };
+    /** A search with every kind of end, cut at 10 s by a cancel or at 40 s by the deadline. */
+    async function searched(by: 'cancel' | 'deadline') {
+      w = new World();
+      const hosts = ['priced', 'silent', 'refused', 'late', 'slow'];
+      w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...hosts.map(page)) } });
+      w.webAnswers.set('Widget Pro Canada', { hang: true, outcome: {} });
+      w.reads.set(page('priced'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
+      w.reads.set(page('silent'), [{ fail: 'no_price' }]);
+      w.reads.set(page('refused'), [{ fail: 'wall' }]);
+      w.reads.set(page('late'), [{ fail: 'timeout' }]);
+      w.reads.set(page('slow'), [{ hang: true, read: {} }]);
+      w.directoryStores = ['looking', 'cached'].map((h, i) => ({
+        storeId: 50 + i,
+        host: `${h}.example.ca`,
+        marketPrefix: '',
+      }));
+      w.directoryAnswers.set('looking.example.ca', { hang: true, report: { state: 'skipped' } });
+      // Asks the shop nothing, so the cut finds nothing to stop there.
+      w.directoryAnswers.set('cached.example.ca', {
+        hang: true,
+        silent: true,
+        report: { state: 'skipped' },
+      });
+      w.catalogTiming = { hang: true };
+      const svc = w.build({ catalog: w.catalog(), limits: { readsPerSearch: 5 } });
+      const started = svc.start({ input: 'Widget Pro', origin: 'user' });
+      if (!started.ok) throw new Error('not started');
+      await w.advance(10 * SEC);
+      if (by === 'cancel') svc.cancel(started.searchRunId);
+      await w.finish(started.searchRunId);
+      expect(w.logs).toEqual([]);
+      return w.coverage(started.searchRunId);
+    }
+    const of = (sources: Record<string, unknown>[], host: string) =>
+      sources.find((s) => s.host === `${host}.example.ca`);
+
+    it('each shop is done, failed, or stopped, and nothing it stopped timed out', async () => {
+      const sources = await searched('cancel');
+      expect(of(sources, 'priced')).toMatchObject({ ...DONE, verified: 1 });
+      expect(of(sources, 'silent')).toMatchObject(DONE);
+      expect(of(sources, 'refused')).toMatchObject({ ...OPEN, walled: true });
+      // It did time out, before the cancel.
+      expect(of(sources, 'late')).toMatchObject({ ...OPEN, timedOut: true });
+      expect(of(sources, 'slow')).toMatchObject({ ...OPEN, stopped: true });
+      expect(of(sources, 'looking')).toMatchObject({ ...OPEN, stopped: true });
+      expect(of(sources, 'cached')).toMatchObject({ attempted: false });
+      const stopped = sources.filter((s) => s.stopped === true);
+      expect(stopped.map((s) => s.host ?? s.engine ?? s.kind)).toEqual([
+        'catalog',
+        'web-search',
+        'looking.example.ca',
+        'slow.example.ca',
+      ]);
+    });
+
+    it('at the deadline the record is as it was: cut is timed out, and nothing is stopped', async () => {
+      const sources = await searched('deadline');
+      for (const host of ['slow', 'looking', 'refused', 'late']) {
+        expect(of(sources, host), host).toMatchObject({ ...OPEN, timedOut: true });
+      }
+      expect(sources.find((s) => s.kind === 'catalog')).toMatchObject({ timedOut: true });
+      for (const s of sources) expect(s).not.toHaveProperty('stopped');
+    });
+
+    it('a web search and a Catalog that had failed by then are not stopped', async () => {
+      w = new World();
+      w.directoryStores = [{ storeId: 50, host: 'looking.example.ca', marketPrefix: '' }];
+      w.directoryAnswers.set('looking.example.ca', { hang: true, report: { state: 'skipped' } });
+      const search = async () => {
+        throw new Error('broken');
+      };
+      const real = w.catalog();
+      const source = { search } as unknown as typeof real.source;
+      const catalog = { source, issuer: real.issuer };
+      const svc = w.build({ webSearch: { search }, catalog });
+      const started = svc.start({ input: 'Widget Pro', origin: 'user' });
+      if (!started.ok) throw new Error('not started');
+      await w.advance(5 * SEC);
+      svc.cancel(started.searchRunId);
+      await w.finish(started.searchRunId);
+      const sources = w.coverage(started.searchRunId);
+      expect(of(sources, 'looking')).toMatchObject({ ...OPEN, stopped: true });
+      for (const kind of ['web_search', 'catalog']) {
+        const failed = sources.filter((s) => s.kind === kind);
+        expect(failed, kind).toMatchObject([OPEN]);
+        expect(failed[0], kind).not.toHaveProperty('stopped');
+      }
+    });
+
+    it('a cancel once every shop had answered stops none of them', async () => {
+      w = new World();
+      w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+      w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
+      const svc = w.build({ models: { summarise: () => new Promise(() => {}) } });
+      const started = svc.start({ input: 'Widget Pro', origin: 'user' });
+      if (!started.ok) throw new Error('not started');
+      await w.advance(5 * SEC);
+      svc.cancel(started.searchRunId);
+      await w.finish(started.searchRunId);
+      expect(w.run(started.searchRunId)?.status).toBe('cancelled');
+      const sources = w.coverage(started.searchRunId);
+      expect(of(sources, 'a')).toMatchObject(DONE);
+      for (const s of sources) {
+        expect(s).toMatchObject({ timedOut: false });
+        expect(s).not.toHaveProperty('stopped');
+      }
     });
   });
 
@@ -249,6 +364,11 @@ describe('random interleavings of arms, reads, failures, a cancel and the deadli
             `seed ${seed}`,
           ).toEqual([]);
         }
+        // P2-W3b: only a cancel stops a source, and a search it ended timed none out by itself.
+        const sources = w.coverage(started.searchRunId);
+        const marked = (key: string) => sources.filter((s) => s[key] === true);
+        if (row?.status === 'cancelled') expect(marked('timedOut'), `seed ${seed}`).toEqual([]);
+        else expect(marked('stopped'), `seed ${seed}`).toEqual([]);
         // Every read the pipeline got back before the cut is in the record, under its store.
         const cut = Math.min(
           cancelledAt ?? Number.POSITIVE_INFINITY,

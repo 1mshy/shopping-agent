@@ -86,6 +86,23 @@ describe('CoverageRecord (S§2.8)', () => {
     expectRefused(CoverageRecord, one({ timedOut: true }), 'sources.0.timedOut');
   });
 
+  it('says what a cancel stopped: asked, not completed, and absent otherwise (P2-W3b)', () => {
+    const one = (o: object) => ({ sources: [{ ...store, completed: false, ...o }] });
+    expectValid(CoverageRecord, one({ stopped: true }));
+    // A read there had timed out, or failed, before the cancel stopped another.
+    expectValid(
+      CoverageRecord,
+      one({ stopped: true, timedOut: true, readFailures: ['timed_out'] }),
+    );
+    expectRefused(CoverageRecord, one({ stopped: true, completed: true }), 'sources.0.stopped');
+    expectRefused(
+      CoverageRecord,
+      one({ stopped: true, attempted: false, ...counts }),
+      'sources.0.stopped',
+    );
+    expectRefused(CoverageRecord, one({ stopped: false }), 'sources.0.stopped');
+  });
+
   it('holds counts as non-negative integers and refuses model-shaped extras', () => {
     expectRefused(CoverageRecord, { sources: [{ ...store, verified: 1.5 }] }, 'sources.0.verified');
     expectRefused(CoverageRecord, { sources: [{ ...store, verified: -1 }] }, 'sources.0.verified');

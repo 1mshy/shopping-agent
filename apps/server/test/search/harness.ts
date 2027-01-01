@@ -49,7 +49,7 @@ export type ReadStep = Timing & {
   readonly again?: true;
 } & (
     | { readonly read: Partial<ListingRead> }
-    | { readonly fail: 'wall' | 'no_price' | 'network' | 'timeout' }
+    | { readonly fail: 'wall' | 'no_price' | 'too_much_work' | 'network' | 'timeout' }
     | { readonly throws: true }
   );
 
@@ -345,7 +345,8 @@ function resultOf(step: ReadStep, url: string): ListingReadResult {
             : null;
     return {
       kind: 'failed',
-      reason: fetch === null ? 'no_price' : 'fetch_failed',
+      reason:
+        fetch !== null ? 'fetch_failed' : step.fail === 'too_much_work' ? step.fail : 'no_price',
       detail: 'scripted',
       fetch,
       methods: [],

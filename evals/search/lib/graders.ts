@@ -553,12 +553,16 @@ const sourceKey = (s: Source): string => {
   if (s.kind === 'store') return `store:${s.host}`;
   return s.kind === 'marketplace' ? `marketplace:${s.adapterId}` : 'catalog';
 };
-/** The one state a source is counted under. `failed`: asked, and it neither answered nor timed out. */
+/**
+ * The one state a source is counted under. `stopped`: a cancel cut it. `failed`: asked, and it neither
+ * answered, timed out nor was stopped.
+ */
 export function sourceState(s: Source): string {
   if (!s.enabled) return 'off';
   if (!s.attempted) return 'not_attempted';
   if (s.completed) return s.walled ? 'completed_with_a_wall' : 'completed';
   if (s.walled) return 'walled';
+  if (s.stopped) return 'stopped';
   return s.timedOut ? 'timed_out' : 'failed';
 }
 
