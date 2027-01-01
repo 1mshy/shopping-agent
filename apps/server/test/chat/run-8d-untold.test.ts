@@ -2,11 +2,13 @@
 // said once, in a list of code's beside the person's new message. Since P2-8d-f5 the list also gives what
 // every search made of a listing that a reply named: run-8d-verdicts.test.ts.
 import { schema } from '@agentic-dasher/db';
+import type { Message } from '@agentic-dasher/llm';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CARRIED_MAX_BYTES, CARRIED_MORE_BYTES } from '../../src/chat/carried-fit.ts';
 import { knownIds } from '../../src/chat/reply.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
+import { withStarters } from '../../src/chat/starters.ts';
 import { storedReads } from '../../src/chat/stored.ts';
 import { noteBytes, UNTOLD_MAX_BYTES, untoldBy } from '../../src/chat/untold.ts';
 import { A, urlOf } from './harness.ts';
@@ -17,15 +19,32 @@ const look = (listing: number): Call => ['get_listing', { listing_id: listing }]
 const NOTE = 'Note from code: these ';
 const asked = (text: string) => `<data name="query">${JSON.stringify(text)}</data>`;
 /** What the searches for the XM5 and the XM4 made of a page with an XM4. */
-const BOTH = [
+const both = [
   { by_search: 2, looked_for: asked('Sonex XM5'), match: 'other_model' },
   { by_search: 1, looked_for: asked('Sonex XM4'), match: 'exact' },
 ];
+/** The same with who started each: the second one `second`, the first the model. */
+const bothBy = (second: 'the person' | 'the chat') =>
+  both.map((s) => ({ ...s, started_by: s.by_search === 2 ? second : 'the chat' }));
 interface Said {
   readonly listing_id?: number;
   readonly search_id?: number;
   readonly store?: string;
   readonly [field: string]: unknown;
+}
+/**
+ * That who started each search has no room left in what was sent (P2-8d-f27): said in the list alone it
+ * is past the bytes of all of it. The facts given last (P2-8d-f18) take what there is before it.
+ */
+function expectNoRoomForStarters(calls: readonly Message[], note: string | undefined) {
+  const starters = (ids: readonly number[]) => new Map(ids.map((id) => [id, 'the chat'] as const));
+  const said = withStarters({ calls: new Map(), list: note ?? null }, starters).list;
+  expect(said).toContain('started_by');
+  const beside = (list: string | null) =>
+    Buffer.byteLength(JSON.stringify(calls)) + noteBytes(list);
+  const most = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES;
+  expect(beside(note ?? null)).toBeLessThanOrEqual(most);
+  expect(beside(said)).toBeGreaterThan(most);
 }
 /** The list in a note. */
 const listIn = (note: string | undefined): Said[] =>
@@ -157,8 +176,9 @@ describe('in a conversation', () => {
     const store = (shop: number) => expect.stringContaining(`"shop-${shop}-a.example.ca"`);
     expect(listIn(note)).toEqual([
       { search_id: 1, headline: { store: store(0) } },
-      { listing_id: other, searches: BOTH },
+      { listing_id: other, searches: both },
     ]);
+    expectNoRoomForStarters(calls, note);
     // Search 1 is no longer among the messages. The stub of search 2 names the offer a reply named, with
     // its shop and what that search made of it, below the call that says what it looked for.
     const at = results.findIndex((m) => JSON.parse(m.content).search_id === 2);
@@ -206,7 +226,7 @@ describe('in a conversation', () => {
     expect(JSON.stringify(results)).not.toContain('other_model');
     // The stub of search 1 names it, with its shop and what search 1 made of it. What search 2 made of it
     // stands in no record, so the list says both, and no shop again.
-    expect(listIn(note)).toEqual([{ listing_id: its.listing_id, searches: BOTH }]);
+    expect(listIn(note)).toEqual([{ listing_id: its.listing_id, searches: bothBy('the person') }]);
     expect(JSON.parse(results[0]?.content ?? '{}')).toMatchObject({
       ...{ search_id: 1, other_offers: expect.arrayContaining([{ ...its, match: 'exact' }]) },
     });
@@ -231,8 +251,11 @@ describe('in a conversation', () => {
     // The list says of search 2 its first offer's shop. What it made of the offer that the reply named
     // stands in the list alone, with its text: search 1's stub says what that one did.
     expect(listIn(note)).toEqual([
-      { search_id: 2, headline: { store: expect.stringContaining('"shop-0-b.example.ca"') } },
-      { listing_id: its.listing_id, searches: BOTH },
+      {
+        ...{ search_id: 2, started_by: 'the person' },
+        headline: { store: expect.stringContaining('"shop-0-b.example.ca"') },
+      },
+      { listing_id: its.listing_id, searches: bothBy('the person') },
     ]);
     expect(note?.split('XM5')).toHaveLength(2);
     expect(records[0]).toMatchObject({
@@ -267,7 +290,8 @@ describe('in a conversation', () => {
     await filled('CDEFG');
     const later = await next();
     expect(later.results.map((m) => JSON.parse(m.content).search_id)).not.toContain(2);
-    expect(listIn(later.note)).toEqual([{ ...its, searches: BOTH }]);
+    expect(listIn(later.note)).toEqual([{ ...its, searches: both }]);
+    expectNoRoomForStarters(later.calls, later.note);
   });
 
   it('of an offer whose title alone says that it is refurbished: that it does', async () => {
@@ -307,7 +331,10 @@ describe('in a conversation', () => {
     const { note, words } = await next('{headline:1}, {listing:2}.');
     // A search the listing's record names: its first offer's shop, and no id of that offer.
     expect(listIn(note)).toEqual([
-      { search_id: 1, headline: { store: expect.stringContaining('shop.example.ca') } },
+      {
+        ...{ search_id: 1, started_by: 'the person' },
+        headline: { store: expect.stringContaining('shop.example.ca') },
+      },
     ]);
     expect(words).toBe(SENTENCES.figures);
   });
