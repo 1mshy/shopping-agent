@@ -383,7 +383,8 @@ describe('the real lab, on the committed recordings of the model', () => {
   let own: string;
   beforeEach(() => {
     own = mkdtempSync(join(tmpdir(), 'dasher-judge-own-'));
-    vi.stubEnv('TMPDIR', own);
+    // What `tmpdir()` reads: TMPDIR, and on Windows TEMP.
+    for (const name of ['TMPDIR', 'TEMP']) vi.stubEnv(name, own);
   });
   afterEach(() => {
     vi.unstubAllEnvs();

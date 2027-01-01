@@ -8,6 +8,9 @@ tidyOnSignals();
 writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' });
 atEnd(() => rmSync(lock, { force: true }));
 const alive = setInterval(() => {}, 1_000);
+if (process.platform === 'win32' && how !== 'throw') {
+  process.stdin.once('data', () => process.emit(how as 'SIGINT' | 'SIGTERM'));
+}
 await openLab({
   endpointFor: () => null,
   model: 'none',

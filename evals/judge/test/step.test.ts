@@ -1,6 +1,6 @@
 // One batch through the server's judge step on the scripted adapter: no network.
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EndpointKey, type WireRequest, wireFailure } from '@agentic-dasher/llm';
@@ -163,6 +163,59 @@ describe('a batch through the judge step', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('the folder of a lab, which holds the key', () => {
+  async function opened(onEndpoint: () => void, closeFails = false) {
+    let folder = '';
+    const made = await openLab({
+      endpointFor: () => {
+        onEndpoint();
+        return endpoint(new FakeAdapter([], 'anthropic_messages'));
+      },
+      model: 'fake-model',
+      clean: (text) => text,
+      prepare: async (template, dir) => {
+        folder = dir;
+        const close = template.close;
+        template.close = () => {
+          close();
+          if (closeFails) throw new Error('it did not close');
+        };
+        return {
+          probeNanos: null,
+          endpoint: { prices: null, capabilities: UNKNOWN_CAPABILITIES },
+        };
+      },
+    });
+    expect(existsSync(folder)).toBe(true);
+    return { lab: made, folder };
+  }
+
+  it('is gone once the lab is closed, and a second close does nothing', async () => {
+    const { lab, folder } = await opened(() => {});
+    lab.close();
+    expect(existsSync(folder)).toBe(false);
+    expect(() => lab.close()).not.toThrow();
+  });
+
+  it('is gone when a database throws as it closes, and the failure is told', async () => {
+    const { lab, folder } = await opened(() => {}, true);
+    expect(() => lab.close()).toThrow('it did not close');
+    expect(existsSync(folder)).toBe(false);
+    expect(() => lab.close()).not.toThrow();
+  });
+
+  it('is gone when the lab is closed in the middle of a batch', async () => {
+    let left: boolean | null = null;
+    const { lab, folder } = await opened(() => {
+      if (left !== null) return;
+      lab.close();
+      left = existsSync(folder);
+    });
+    await lab.judge(BATCH).catch(() => {});
+    expect(left).toBe(false);
   });
 });
 

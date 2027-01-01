@@ -148,13 +148,18 @@ export interface LabOptions {
 export async function openLab(options: LabOptions): Promise<Lab> {
   const dir = mkdtempSync(join(tmpdir(), 'dasher-judge-eval-'));
   chmodSync(dir, 0o700);
-  // The folder goes first: it holds the key, and a database that does not close must not keep it.
-  const remove = atEnd(() => rmSync(dir, { recursive: true, force: true }));
+  // The databases close first: Windows cannot delete a folder that has one open. The folder holds the
+  // key, so it goes even when a close fails; that failure is still thrown.
+  const open = new Set<Database>();
+  const close = atEnd(() => {
+    try {
+      for (const db of open) db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   const template = openDatabase(join(dir, 'template.db'));
-  const close = () => {
-    remove();
-    template.close();
-  };
+  open.add(template);
   let probed: Probed;
   try {
     migrate(template);
@@ -173,6 +178,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
     const file = join(dir, `batch-${n}.db`);
     template.backupTo(file);
     const db = openDatabase(file);
+    open.add(db);
     try {
       const events: RunEvent[] = [];
       const log: unknown[] = [];
@@ -238,6 +244,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
       return BatchRecord.parse(JSON.parse(options.clean(JSON.stringify(record))));
     } finally {
       db.close();
+      open.delete(db);
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${file}${suffix}`, { force: true });
     }
   }
