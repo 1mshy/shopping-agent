@@ -691,6 +691,20 @@ describe('one way back, to what the listing was before the first word that holds
     expect((await read(at.id, { js: NOT_FOUND })).kind).toBe('failed');
   });
 
+  it("keeps no page for a third product while it holds: the listing's SKU is the first one's (P2-S31)", async () => {
+    const third = js(500, 'Gizmo', 2_000, 'gizmo');
+    const page = { ...pageOf('Gizmo', 2_000), at: `${HOST}/products/gizmo` };
+    const pages = (at: { id: number }) => listingRow(tmp.db, at.id)?.otherProduct?.elsewhere;
+    const at = await refused();
+    await pressed(at, '900', '700');
+    expect(await read(at.id, { js: third, page })).toMatchObject({ cause: 'other_id_elsewhere' });
+    expect(pages(at)).toBeUndefined();
+    // Once the word is taken back, the listing's SKU speaks for it again.
+    await pressed(at, '700', '900');
+    await read(at.id);
+    expect(pages(at)).toEqual([{ id: '500', url: page.at }]);
+  });
+
   it('keeps the time of an earlier round when the next is taken back before any read', async () => {
     const at = await refused();
     await pressed(at, '900', '700');

@@ -125,7 +125,8 @@ export const MAX_OTHER_PRODUCT_PAGES = 5;
  * again of another one), and what the listing was before. `apart`: that has ended, taken back or
  * because the first product answered again; from when to when its reads were the other product's.
  * `elsewhere` (P2-S31): the pages to which the shop led the listing's address and which its endpoint
- * said are another product's, each until the endpoint states the listing's own product there.
+ * said are another product's, where both state a SKU and the two differ; each until the endpoint states
+ * the listing's own product there, or names it again without that.
  */
 export const ListingOtherProduct = z.strictObject({
   refused: z.strictObject({ id: PlatformProductId, at: Timestamp }).optional(),

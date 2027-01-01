@@ -16,7 +16,9 @@
 // gone.ts), or at one the endpoint calls another product's, in the same check or by its last word of
 // that page in an earlier one (`elsewhereAfter`, `strangerAt`; P2-S31). A shop that leads the address
 // to another product and whose endpoint is silent now and then would else have that product's price
-// stored as the listing's.
+// stored as the listing's. That word is kept only where both sides state a SKU and the two differ
+// (`skusTellApart`): a product made again at a new address has a new id too, and while the endpoint is
+// silent nothing else tells it from a stranger.
 //
 // A shop that makes a product again gives it a new product id, so at the listing's own address its
 // SKU accepts, and so does any title the listing has had. The price of that: another product put
@@ -150,14 +152,29 @@ function isAdoptedTitle(adopted: string, stated: string | null): boolean {
 }
 
 /**
+ * Whether the SKUs say that the product answered with is another one: the listing has one, each variant
+ * of the answer states one, and none is the listing's. In doubt they do not, for then the page is read
+ * as before: they are compared as loosely as titles are (case, spaces and dashes aside), and one
+ * variant without a SKU may be the listing's.
+ */
+function skusTellApart(listing: Pick<ListingRow, 'sku'>, stated: StatedProduct): boolean {
+  const sku = titleKey(listing.sku);
+  const theirs = stated.skus.map(titleKey).filter((s) => s !== '');
+  if (sku === '' || theirs.length === 0 || theirs.length < stated.variantIds.length) return false;
+  return !theirs.includes(sku);
+}
+
+/**
  * The pages known to be another product's (`ListingOtherProduct.elsewhere`) after what the endpoint
- * answered in one check, `own` and `other` as judged above. It speaks of the page it answered for and
- * of no other: an own answer at the listing's own address leaves the rest as they are. An own answer
- * under the id a person took for the listing's leaves its page too: that is the same word of the shop's
- * as before, and the page is another product's again when the person takes theirs back.
+ * answered in one check, `own` and `other` as judged above; `listing.sku` is its own product's
+ * (other-product.ts `ownSkuOf`). It speaks of the page it answered for and of no other: an own answer
+ * at the listing's own address leaves the rest as they are. A page named again under SKUs that do not
+ * tell the two apart is known no longer. An own answer under the id a person took for the listing's
+ * leaves its page too: that is the same word of the shop's as before, and the page is another product's
+ * again when the person takes theirs back.
  */
 export function elsewhereAfter(
-  listing: Pick<ListingRow, 'urlCanonical' | 'platformProductId'>,
+  listing: Pick<ListingRow, 'urlCanonical' | 'platformProductId' | 'sku'>,
   elsewhere: readonly OtherProductPage[],
   { own, other }: { readonly own: StatedProduct | null; readonly other: StatedProduct | null },
 ): readonly OtherProductPage[] {
@@ -166,6 +183,7 @@ export function elsewhereAfter(
   const said = (page: OtherProductPage) => other === null && page.id === listing.platformProductId;
   const rest = elsewhere.filter((page) => said(page) || !sameProductPage(page.url, answer.url));
   if (other === null || sameProductPage(listing.urlCanonical, other.url)) return rest;
+  if (!skusTellApart(listing, other)) return rest;
   const page = OtherProductPage.safeParse({ id: other.id, url: other.url });
   return page.success ? [page.data, ...rest].slice(0, MAX_OTHER_PRODUCT_PAGES) : rest;
 }

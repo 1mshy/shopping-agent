@@ -117,7 +117,7 @@ import {
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
-import { afterRead, elsewhereOf, wordEnded } from './other-product.ts';
+import { afterRead, elsewhereOf, ownSkuOf, wordEnded } from './other-product.ts';
 import {
   elsewhereAfter,
   productIdToKeep,
@@ -739,7 +739,8 @@ async function runCheck(
   // A page read is refused where its request ended at a page that is no product's, or at one that the
   // endpoint calls another product's, now or by its last word of that page (own.ts).
   const endedAt = (page as PageFetchSeen | null)?.finalUrl ?? null;
-  const elsewhere = elsewhereAfter(listing, elsewhereOf(listing), {
+  const known = { ...listing, sku: ownSkuOf(listing) };
+  const elsewhere = elsewhereAfter(known, elsewhereOf(listing), {
     own: endpointProduct.judged.whose === 'own' ? endpointProduct.stated : null,
     other: endpointProduct.other,
   });
@@ -1309,8 +1310,8 @@ function failed(
     const goneNow = confirmed || (wasGone !== null && !back);
 
     // A shop that led the check to another product answered, so it is not left in peace: its own page
-    // can be back, with a sale, at any time (S§5.8, P2-S31). So no
-    // more than an hour, as after a second failure; the count itself goes on, for the lookup.
+    // can be back, with a sale, at any time (S§5.8, P2-S31). So no more than an hour, as after a
+    // second failure; the count itself goes on, for the lookup.
     const backoffErrors = cause === 'other_id_elsewhere' ? Math.min(errors, 2) : errors;
     const nextCheckAt = goneNow
       ? later(atMs + GONE_RECHECK_MS)

@@ -80,6 +80,15 @@ export function takenNumber(listing: Holds): Taken | null {
   return otherProductOf(listing)?.taken ?? null;
 }
 
+/**
+ * The SKU of the product the listing's number stands for, or null where none is known. The row holds
+ * the first one that was read and no later one. While a person's word holds that is the product's from
+ * before the word, and says nothing of the one taken.
+ */
+export function ownSkuOf(listing: Pick<ListingRow, 'otherProduct' | 'sku'>): string | null {
+  return takenNumber(listing) === null ? listing.sku : null;
+}
+
 type Patch = Partial<ListingRow>;
 
 /**
