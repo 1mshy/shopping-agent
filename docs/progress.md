@@ -18,6 +18,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · A cancelled search says what it stopped, and a page too large to read says so (P2-W3b)
+
+- After a cancel, a shop whose read was cut was counted both as checked and as timed out. Now it is neither: the strip has a line "Stores stopped by the cancel before they were done", and the checked and the stopped make the shops asked. A search engine, a marketplace or the Catalog is named as stopped. What had ended before the cancel stays as it ended. Spec 2.8, 5.6 and 5.12.
+- A search that reached its deadline is told as before, and so is a result stored before this change: its record does not say which of its "timed out" a cancel made.
+- A page refused for the work that reading it would ask was told as "showed no price". It now has a cause of its own, `too_much_work`, in a search and on a watched listing: the page is too large or too complex for this app to read. No migration: the stored cause is text with no list in SQL.
+- **The sweep treats the new cause as it treated `no_price`.** Four made-up histories were played twice, once with each cause (ten failures in a row, failures from the first read on, one between two low reads, one between sold out and back): the same rows, waits, failure counts, logs and alerts but for the name.
+- On a listing that a person has vouched for, the advice to choose the version again was shown after such a page too. It is not now: nothing was read that could call for it.
+- In a search, the shop of such a page is no longer counted as completed, since its page was not read.
+- The chat tool's description said "partial (cut short)". It now says "partial (cut short, or a source timed out or left out)", which is what the code computes; a wall or a failed request does not make a result partial. The model is also given `stopped_before_done` for a cancelled search. **Neither was measured with a live model.**
+- "The server cannot be reached." under a finished search was already mended by P2-W4; its two tests pass, and nothing was changed.
+- Not verified: no browser was used, and no real shop's page was met that is refused for its work; the tests use made-up pages. A page left open from before this change cannot read the record of a cancelled search with a stopped source, nor a failed read with the new reason; it is expected to do what P2-W4 built for that, and this was not tried. On a watched listing an older page shows its general sentence with the code.
+
 ### 2026-12-29 · A page left open over an update says so (P2-W4)
 
 - A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".
