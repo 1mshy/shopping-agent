@@ -92,14 +92,38 @@ async function life(steps: readonly Step[]) {
 
 describe('a read refused for its work and one that showed no price', () => {
   const many = (step: Step, n: number): Step[] => Array.from({ length: n }, () => step);
-  const LIVES: [string, (f: Reason) => Step[]][] = [
-    ['ten in a row, past the longest wait', (f) => [10_000, ...many(f, 10)]],
-    ['from the first read on', (f) => [f, f, 10_000]],
-    ['one between two low reads: a price alert', (f) => [...many(10_000, 6), 9_000, f, 9_000]],
-    ['one between sold out and back: a restock alert', (f) => [10_000, 'out', f, 10_000]],
+  type Seen = Awaited<ReturnType<typeof life>>;
+  const alerts = (seen: Seen) => seen.at(-1)?.events.map((e) => e.kind);
+  // With each, that it is a life worth comparing: it does back off, queue a new lookup and alert.
+  const LIVES: [string, (f: Reason) => Step[], (seen: Seen) => void][] = [
+    ['ten in a row', (f) => [10_000, ...many(f, 10)], backsOff],
+    [
+      'from the first read on',
+      (f) => [f, f, 10_000],
+      (seen) => expect(seen.map((s) => s.listing?.consecutiveErrors)).toEqual([1, 2, 0]),
+    ],
+    [
+      'one between two low reads',
+      (f) => [...many(10_000, 6), 9_000, f, 9_000],
+      (seen) => expect(alerts(seen)).toEqual(['price_drop']),
+    ],
+    [
+      'one between sold out and back',
+      (f) => [10_000, 'out', f, 10_000],
+      (seen) => expect(alerts(seen)).toEqual(['restock']),
+    ],
   ];
+  function backsOff(seen: Seen) {
+    const waits = seen.slice(1).map(({ check }) => {
+      return (Date.parse(check?.nextCheckAt ?? '') - Date.parse(check?.lastReadAt ?? '')) / HOUR;
+    });
+    expect(waits.slice(0, 2)).toEqual([0.5, 1]);
+    expect(waits.at(-1)).toBeGreaterThan(1);
+    expect(seen.at(-1)?.listing?.consecutiveErrors).toBe(10);
+    expect(seen.some((s) => s.watch.lookupState === 'queued')).toBe(true);
+  }
 
-  it.each(LIVES)('are the same but for the name: %s', async (_, steps) => {
+  it.each(LIVES)('are the same but for the name: %s', async (_, steps, worthIt) => {
     const [work, none] = [await life(steps('too_much_work')), await life(steps('no_price'))];
     const renamed = JSON.parse(JSON.stringify(work).replaceAll('too_much_work', 'no_price'));
     expect(renamed).toEqual(JSON.parse(JSON.stringify(none)));
@@ -110,22 +134,7 @@ describe('a read refused for its work and one that showed no price', () => {
       check: { lastError: 'too_much_work' },
       store: { lastError: 'too_much_work' },
     });
-  });
-
-  it('the lives compared do back off, queue a new lookup and alert', async () => {
-    const [failing, , priced, restocked] = await Promise.all(
-      LIVES.map(([, steps]) => life(steps('too_much_work'))),
-    );
-    const waits = (failing ?? []).slice(1).map(({ check }) => {
-      return (Date.parse(check?.nextCheckAt ?? '') - Date.parse(check?.lastReadAt ?? '')) / HOUR;
-    });
-    expect(waits[0]).toBe(0.5);
-    expect(waits[1]).toBe(1);
-    expect(waits.at(-1)).toBeGreaterThan(1);
-    expect(failing?.at(-1)?.listing?.consecutiveErrors).toBe(10);
-    expect(failing?.some((s) => s.watch.lookupState === 'queued')).toBe(true);
-    expect(priced?.at(-1)?.events.map((e) => e.kind)).toEqual(['price_drop']);
-    expect(restocked?.at(-1)?.events.map((e) => e.kind)).toEqual(['restock']);
+    worthIt(work);
   });
 });
 
