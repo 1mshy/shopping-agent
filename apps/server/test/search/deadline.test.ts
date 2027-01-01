@@ -130,6 +130,31 @@ describe('the shared deadline and cancel (S§5.6)', () => {
       for (const s of sources) expect(s).not.toHaveProperty('stopped');
     });
 
+    it('a web search and a Catalog that had failed by then are not stopped', async () => {
+      w = new World();
+      w.directoryStores = [{ storeId: 50, host: 'looking.example.ca', marketPrefix: '' }];
+      w.directoryAnswers.set('looking.example.ca', { hang: true, report: { state: 'skipped' } });
+      const search = async () => {
+        throw new Error('broken');
+      };
+      const real = w.catalog();
+      const source = { search } as unknown as typeof real.source;
+      const catalog = { source, issuer: real.issuer };
+      const svc = w.build({ webSearch: { search }, catalog });
+      const started = svc.start({ input: 'Widget Pro', origin: 'user' });
+      if (!started.ok) throw new Error('not started');
+      await w.advance(5 * SEC);
+      svc.cancel(started.searchRunId);
+      await w.finish(started.searchRunId);
+      const sources = w.coverage(started.searchRunId);
+      expect(of(sources, 'looking')).toMatchObject({ ...OPEN, stopped: true });
+      for (const kind of ['web_search', 'catalog']) {
+        const failed = sources.filter((s) => s.kind === kind);
+        expect(failed, kind).toMatchObject([OPEN]);
+        expect(failed[0], kind).not.toHaveProperty('stopped');
+      }
+    });
+
     it('a cancel once every shop had answered stops none of them', async () => {
       w = new World();
       w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });

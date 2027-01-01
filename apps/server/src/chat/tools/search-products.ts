@@ -97,7 +97,7 @@ function shownCoverage(record: CoverageRecord | null) {
     completed: sources.filter((s) => s.completed).length,
     walled: sources.filter((s) => s.walled).length,
     timed_out: sources.filter((s) => s.timedOut).length,
-    // Only of a cancelled search (P2-W3b): these were asked, and neither answered nor timed out.
+    // Only of a cancelled search (P2-W3b): something these were asked was not answered by then.
     ...(sources.some((s) => s.stopped)
       ? { stopped_before_done: sources.filter((s) => s.stopped).length }
       : {}),
