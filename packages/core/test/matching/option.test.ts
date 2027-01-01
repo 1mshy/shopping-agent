@@ -198,6 +198,25 @@ block('a band beside the watch', { name: 'Acme Watch 9 46mm', model: 'Watch 9' }
   ['Acme Watch 9 46mm', { 'Strap Length': '14-19 cm' }, 'exact'],
   ['Acme Watch 9 46mm', { 'Band Size': '44/45/46/49mm' }, 'exact'],
   ['Acme Watch 9 (42mm / 46mm)', { Strap: '42mm Sport Loop' }, OPEN],
+  // The option's name says that a size is meant, so the title need not offer it: another version where
+  // the name has a word for size, open where it only has the case.
+  ['Acme Watch 9 46mm', { 'Band Size': '42mm M/L' }, VARIANT],
+  ['Acme Watch 9 46mm', { 'Case & Band': '42mm Black' }, OPEN],
+  ['Acme Watch 9 46mm', { 'Case Width & Band': '42mm' }, OPEN],
+  ['Acme Watch 9 46mm', { 'Gehäuse & Armband': '42mm' }, OPEN],
+  ['Acme Watch 9 46mm', { 'Armband Länge': '32mm' }, 'exact'],
+  // A case is 30 to 60 mm, both included.
+  ['Acme Watch 9 46mm', { 'Band Size': '20mm' }, 'exact'],
+  ['Acme Watch 9 46mm', { 'Band Size': '30mm' }, VARIANT],
+  ['Acme Watch 9 46mm', { 'Band Size': '60mm' }, VARIANT],
+  // 42 g in the title offers no 42 mm.
+  ['Acme Watch 9 46mm 42g', { Strap: '42mm Sport Loop' }, 'exact'],
+]);
+block('a band asked for itself', { name: 'Acme Sport Band 22mm', model: 'Sport Band' }, [
+  ['Acme Sport Band 22mm', { 'Band Width': '20mm' }, OPEN],
+]);
+block('a band option that gives storage', { name: 'Acme Watch 9 32GB', model: 'Watch 9' }, [
+  ['Acme Watch 9 32GB', { 'Band & Storage': '64GB Black' }, VARIANT],
 ]);
 block('a strap 30mm wide and more', { name: 'Acme Watch 9 42mm', model: 'Watch 9' }, [
   ['Acme Watch 9 42mm', { 'Strap Width': '32mm' }, 'exact'],

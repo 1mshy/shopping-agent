@@ -43,7 +43,7 @@ export const newRunCounts = (): RunCounts => ({ searches: 0, proposals: 0 });
 export type ChatWatches = Pick<WatchService, 'list' | 'get'>;
 
 interface Shared {
-  /** The lookups (`storedReads`): four within a profile, three by ids its own rows gave. */
+  /** The lookups (`storedReads`): those within a profile, and those by ids its own rows gave. */
   readonly stored: StoredReads;
   /** Hears an error the caller is told of only as a fixed sentence, or not at all. */
   readonly onError?: (error: unknown, context: string) => void;

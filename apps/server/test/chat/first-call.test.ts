@@ -1,6 +1,7 @@
 // What a run is sent, and how long a reply it may write, where its money is short (first-call.ts): the
 // facts that carried calls are given last (P2-8d-f18) take nothing from the list of ids beside them. The
-// list was made before them, so it is read without them, by both that choose by it.
+// list was made before them, so it is read without them, by both that choose by it. Who started each
+// search (P2-8d-f27) is said on top of both, and goes before them.
 import {
   type Message,
   type ToolResultMessage,
@@ -11,6 +12,7 @@ import { FakeAdapter } from '@agentic-dasher/llm/testing';
 import { expect, it } from 'vitest';
 import type { Carried } from '../../src/chat/carried-fit.ts';
 import { affordableTranscript, type ChatCall, outputLimit } from '../../src/chat/first-call.ts';
+import type { Along } from '../../src/chat/starters.ts';
 import type { StoredMessage } from '../../src/chat/store.ts';
 import type { Untold } from '../../src/chat/untold.ts';
 import { agentOptions, budget, endpointFor } from '../runs/harness.ts';
@@ -56,13 +58,29 @@ const callWith = (amountNanos: number): ChatCall => {
   return { ...call, finisher: () => null, budget: money };
 };
 
+/** Says who started each search beside the calls as they are, and in the list. */
+const MAKER = 'm'.repeat(3_000);
+const marked = ({ calls, list }: Along): Along => ({
+  calls: new Map(
+    [...calls].map(([id, all]) => [
+      id,
+      all.map((m) => (isResult(m) ? { ...m, content: `${m.content}${MAKER}` } : m)),
+    ]),
+  ),
+  list: `marked ${list}`,
+});
+
 const isResult = (m: Message): m is ToolResultMessage => m.role === 'tool_result';
-/** What was sent of the facts, and the list. */
+/** What was sent of who started each search, of the facts, and the list. */
 const sentOf = (sent: readonly Message[]) => {
   const newest = sent.at(-1);
   const parts = newest?.role === 'user' ? newest.content : [];
   const texts = parts.map((p) => (p.type === 'text' ? p.text.split(':')[0] : ''));
-  return `${sent.filter(isResult).map((m) => (m.content.includes(FACTS) ? 'facts' : 'record'))} | ${texts}`;
+  const results = sent.filter(isResult).map(({ content }) => {
+    const what = content.includes(FACTS) ? 'facts' : 'record';
+    return content.includes(MAKER) ? `${what} and makers` : what;
+  });
+  return `${results} | ${texts}`;
 };
 
 it('the output limit is chosen on the list that is sent, which is made without the facts given last', async () => {
@@ -80,17 +98,21 @@ it('the output limit is chosen on the list that is sent, which is made without t
   expect(new Set(limits)).toEqual(new Set(['100 100', '100 1000', '1000 1000']));
 });
 
-it('where money is short the facts given last go first, and the words on searches stay whole till then', async () => {
+it('where money is short who started each search goes first, then the facts given last, and the words on searches stay whole till then', async () => {
   const list = listed(
     (carried) => `${carried === without ? 'made without' : 'made with'}: ${'l'.repeat(3_000)}`,
   );
   const seen: string[] = [];
   for (let nanos = 40_000_000; nanos >= 1_000_000; nanos -= 20_000) {
-    const sent = await affordableTranscript(callWith(nanos), messages, head, calls, null, list);
-    const what = sentOf(sent);
+    const call = callWith(nanos);
+    const sent = await affordableTranscript(call, messages, head, calls, null, list, marked);
+    const what = sentOf(sent.messages);
+    // The list it says it sent is the one that was.
+    expect(what).toContain(`${sent.list?.split(':')[0] ?? ' '}`);
     if (seen.at(-1) !== what) seen.push(what);
   }
-  expect(seen.slice(0, 3)).toEqual([
+  expect(seen.slice(0, 4)).toEqual([
+    'facts and makers | marked made without,and?',
     'facts | made without,and?',
     'record | made without,and?',
     'record | the ids alone,and?',
