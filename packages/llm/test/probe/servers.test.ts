@@ -5,6 +5,7 @@
 import { type EndpointCapabilities, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { chooseRung, EndpointKey, type ProbeResult, probeEndpoint } from '../../src/index.ts';
+import { cpuClock } from '../thread-cpu.ts';
 import { type ChatServer, chatServer, routed } from './helpers.ts';
 
 const KEY = 'sk-test-0123456789abcdefghijklmnop';
@@ -292,5 +293,29 @@ describe('the flags the ladder and the adapters read are the ones the probe sets
       reasoningOffSwitch: 'none',
       supportsReasoningOff: 'no',
     });
+  });
+});
+
+describe("Ollama's parameters text", () => {
+  const contextOf = async (parameters: string) => {
+    const server = { ...OLLAMA, show: { ...(OLLAMA.show as object), parameters } };
+    const { result } = await probe(server, 'http://127.0.0.1:11434/v1', null);
+    return capsOf(result).contextLength;
+  };
+
+  it.each([
+    ['stop "x"\n\n \tnum_ctx  4096 \n', 4096],
+    ['num_ctx\n4096', 4096],
+    ['a num_ctx 4096', null],
+    ['num_ctx 4096 b', null],
+  ])('%j gives the context %s', async (parameters, context) => {
+    expect(await contextOf(parameters)).toBe(context);
+  });
+
+  it('is read in time in proportion to its length', async () => {
+    const spent = cpuClock();
+    expect(await contextOf(`${'\n'.repeat(400_000)}num_ctx 4096`)).toBe(4096);
+    expect(await contextOf('\n'.repeat(400_000))).toBeNull();
+    expect(spent()).toBeLessThan(2_000);
   });
 });

@@ -1,10 +1,11 @@
 // The per-endpoint circuit breaker (S§5.7 "Reliability"), persisted in the endpoint's row
-// (migration 0010: consecutive_failures, last_failure_at, breaker_open_until), behind the
-// interface the harness calls (`EndpointBreaker`, packages/agent run.ts). The harness decides what
-// is evidence (a 429, a refusal, a bad request and a cancel are never reported); this counts what
-// it reports. Writes go through `briefly`, so a locked database costs a model call at most 250 ms:
-// a write that cannot get the lock is dropped and logged by code, and until a later write lands the
-// breaker answers from what this process holds. State is in the row, so it survives a restart.
+// (migration 0010: consecutive_failures, last_failure_at, breaker_open_until; 0022: worked_at, the
+// last call that worked with none failed since, for the health job), behind the interface the
+// harness calls (`EndpointBreaker`, packages/agent run.ts). The harness decides what is evidence (a
+// 429, a refusal, a bad request and a cancel are never reported); this counts what it reports. Writes
+// go through `briefly`, so a locked database costs a model call at most 250 ms: a write that cannot
+// get the lock is dropped and logged by code, and until a later write lands the breaker answers from
+// what this process holds. State is in the row, so it survives a restart.
 //
 // After the open window one trial call is let through, and the breaker reads open to every other
 // caller while it is out; its failure opens the window again at once, its success closes the
@@ -34,6 +35,7 @@ interface State {
   readonly failures: number;
   readonly lastFailureAt: string | null;
   readonly openUntil: string | null;
+  readonly workedAt: string | null;
 }
 
 /** The trial call of one connection: when it started, or null while none is out. */
@@ -52,7 +54,13 @@ export interface BreakerOptions {
   readonly log: (line: string) => void;
 }
 
-export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
+/** The breaker as the harness calls it, and its window alone, for what must not take the trial. */
+export interface PersistedBreaker extends EndpointBreaker {
+  /** Whether it is within its open window. Asking this lets no trial call through. */
+  windowOpen(): boolean;
+}
+
+export function persistedBreaker(options: BreakerOptions): PersistedBreaker {
   const { db, endpointId: id, now, log, connection, trial } = options;
   /** The row's breaker state, or null when the row is gone or is now another connection. */
   const select = (): State | null => {
@@ -61,6 +69,7 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
         f: T.consecutiveFailures,
         last: T.lastFailureAt,
         open: T.breakerOpenUntil,
+        worked: T.workedAt,
         createdAt: T.createdAt,
         wire: T.wire,
         baseUrl: T.baseUrl,
@@ -71,9 +80,10 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
       .where(eq(T.id, id))
       .get();
     if (row === undefined || !sameConnection(row, connection)) return null;
-    return { failures: row.f ?? 0, lastFailureAt: row.last, openUntil: row.open };
+    const { last: lastFailureAt, open: openUntil, worked: workedAt } = row;
+    return { failures: row.f ?? 0, lastFailureAt, openUntil, workedAt };
   };
-  let held: State = { failures: 0, lastFailureAt: null, openUntil: null };
+  let held: State = { failures: 0, lastFailureAt: null, openUntil: null, workedAt: null };
   /** True while a write was dropped and none has landed since: the row is behind what is held. */
   let behind = false;
 
@@ -101,6 +111,7 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
             consecutiveFailures: s.failures,
             lastFailureAt: s.lastFailureAt,
             breakerOpenUntil: s.openUntil,
+            workedAt: s.workedAt,
           })
           .where(eq(T.id, id))
           .run();
@@ -115,22 +126,29 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
     }
   };
 
+  const windowOpen = (): boolean => {
+    const t = now();
+    const s = read();
+    if (s.openUntil === null) return false;
+    if (Date.parse(s.openUntil) > t + BREAKER_OPEN_MS) {
+      // Further ahead than a window can be: the clock was stepped back. At most one window.
+      const at = iso(t);
+      write((x) => ({
+        ...x,
+        lastFailureAt: x.lastFailureAt !== null && x.lastFailureAt > at ? at : x.lastFailureAt,
+        openUntil: iso(t + BREAKER_OPEN_MS),
+      }));
+      return true;
+    }
+    return Date.parse(s.openUntil) > t;
+  };
+
   return {
+    windowOpen,
     isOpen: () => {
+      if (windowOpen()) return true;
       const t = now();
-      const s = read();
-      if (s.openUntil !== null && Date.parse(s.openUntil) > t + BREAKER_OPEN_MS) {
-        // Further ahead than a window can be: the clock was stepped back. At most one window.
-        const at = iso(t);
-        write((x) => ({
-          ...x,
-          lastFailureAt: x.lastFailureAt !== null && x.lastFailureAt > at ? at : x.lastFailureAt,
-          openUntil: iso(t + BREAKER_OPEN_MS),
-        }));
-        return true;
-      }
-      if (s.openUntil !== null && Date.parse(s.openUntil) > t) return true;
-      if (s.failures < BREAKER_FAILURES) return false;
+      if (held.failures < BREAKER_FAILURES) return false;
       // After the window: one trial call at a time, for every served object of the connection.
       const start = trial.startedAt;
       if (start !== null && start <= t && t < start + BREAKER_TRIAL_MS) return true;
@@ -139,19 +157,20 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
     },
     recordSuccess: () => {
       trial.startedAt = null;
-      write((s) => ({ ...s, failures: 0, openUntil: null }));
+      write((s) => ({ ...s, failures: 0, openUntil: null, workedAt: iso(now()) }));
     },
     recordFailure: () => {
       trial.startedAt = null;
       write((s) => {
         const t = now();
         const failures = s.failures + 1;
+        const failed = { failures, lastFailureAt: iso(t), workedAt: null };
         const open = s.openUntil !== null && Date.parse(s.openUntil) > t;
         if (open || failures < BREAKER_FAILURES) {
-          return { failures, lastFailureAt: iso(t), openUntil: open ? s.openUntil : null };
+          return { ...failed, openUntil: open ? s.openUntil : null };
         }
         log(`llm: breaker_opened endpoint=${id} failures=${failures}`);
-        return { failures, lastFailureAt: iso(t), openUntil: iso(t + BREAKER_OPEN_MS) };
+        return { ...failed, openUntil: iso(t + BREAKER_OPEN_MS) };
       });
     },
   };

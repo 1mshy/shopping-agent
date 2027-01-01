@@ -913,6 +913,53 @@ describe('a provider that ignores the deadline and the signal', () => {
   });
 });
 
+describe('engines an answer names that its provider does not list (P2-V3-f2)', () => {
+  const other = (i: number) => `other ${i}`;
+  /** `n` of them, two hits by the last two; `duckduckgo`, the provider's own, found nothing. */
+  const naming = (n: number) =>
+    fake('searxng-external', ['duckduckgo'], () => ({
+      ok: true,
+      hits: [n - 1, n - 2].map((i) => hit(`https://a.example/p/${i}`, other(i))),
+      engines: [
+        { engine: 'duckduckgo', status: 'empty', hits: 0 },
+        ...Array.from({ length: n }, (_, i) => ({
+          ...{ engine: other(i), status: 'answered' as const, hits: 1 },
+        })),
+      ],
+    }));
+  const key = (i: number) => `searxng-external:${other(i)}`;
+  const upTo = (n: number) => Array.from({ length: n }, (_, i) => key(i));
+
+  it.each([
+    ['reports each of 50', 50, upTo(50)],
+    ['reports 50 of 51, those with a hit kept first', 51, [...upTo(48), key(49), key(50)]],
+    ['reports 50 of 5,000', 5_000, [...upTo(48), key(4_998), key(4_999)]],
+  ])('%s, live and from the cache', async (_, n, expected) => {
+    const web = createWebSearch(deps([naming(n)]));
+    const outcome = await web.search('pi 5', MARKET, options());
+    expect(outcome.engines.map((e) => e.engine)).toEqual([
+      'searxng-external:duckduckgo',
+      ...expected,
+    ]);
+    const cached = await web.search('pi 5', MARKET, options());
+    expect(cached.fromCache).not.toBeNull();
+    expect(cached.hits).toEqual(outcome.hits);
+    expect(cached.engines.map((e) => e.engine)).toEqual(expected);
+  });
+
+  it('are as many from an entry cached before there was a bound', async () => {
+    const cache = memoryQueryCache();
+    const engines = Array.from({ length: 5_000 }, (_, i) => other(i));
+    const hits = [hit('https://a.example/p', other(4_999))];
+    cache.put(entry('searxng-external', ['duckduckgo'], 'pi 5'), { hits, engines, fetchedAt: T0 });
+    const outcome = await createWebSearch(deps([naming(1)], { cache })).search(
+      ...(['pi 5', MARKET, options()] as const),
+    );
+    expect(outcome.fromCache).not.toBeNull();
+    expect(outcome.engines.map((e) => e.engine)).toEqual([...upTo(49), key(4_999)]);
+  });
+});
+
 describe('a stop between the tokens and the request', () => {
   it('gives the tokens back and reports the provider not tried, its engines not asked', async () => {
     const controller = new AbortController();

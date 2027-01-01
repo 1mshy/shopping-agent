@@ -72,8 +72,8 @@ function ended(done: Promise<void>, timers: Timers, ms: number, signal?: AbortSi
 }
 
 /**
- * False only when the search ended `completed`, nothing in its coverage record timed out or was
- * cut, and it ended within its deadline of being saved. The last stands for a step the deadline cut
+ * False only when the search ended `completed`, nothing in its coverage record timed out, was cut or
+ * is missing from it (what became of that is not known), and it ended within its deadline of being saved. The last stands for a step the deadline cut
  * (the interpret call, the judge), which the record names in `modelSteps` since P2-F7 and this does
  * not read yet. The row has no start-of-work time, so a search that waited in the queue can be
  * called partial when it is whole: the safe side.
@@ -83,6 +83,7 @@ function isPartial(view: SearchRunView, deadlineMs: number): boolean {
   if (status !== 'completed' || coverage === null || createdAt === null || endedAt === null) {
     return true;
   }
+  if (coverage.sourcesLeftOut !== undefined) return true;
   if (coverage.sources.some((s) => s.timedOut)) return true;
   return Date.parse(endedAt) - Date.parse(createdAt) >= deadlineMs;
 }
@@ -107,6 +108,10 @@ function shownCoverage(record: CoverageRecord | null) {
     marketplaces: count(of('marketplace')),
     listings_verified: stores.reduce((n, s) => n + s.verified, 0),
     listings_without_verified_price: stores.reduce((n, s) => n + s.foundUnverified, 0),
+    // The counts above can be too low then (P2-V3-f2).
+    ...(record.sourcesLeftOut === undefined
+      ? {}
+      : { sources_left_out_by_an_error: record.sourcesLeftOut }),
   };
 }
 

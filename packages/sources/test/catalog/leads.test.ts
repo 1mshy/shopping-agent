@@ -1,5 +1,11 @@
+import { CATALOG_OFFER_DROP_REASONS } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
-import { CATALOG_MAX_LINK_LENGTH, type CatalogOutcome } from '../../src/index.ts';
+import {
+  CATALOG_DROP_REASONS,
+  CATALOG_MAX_LEADS,
+  CATALOG_MAX_LINK_LENGTH,
+  type CatalogOutcome,
+} from '../../src/index.ts';
 import {
   CHECKOUT_A,
   CHECKOUT_B,
@@ -101,6 +107,20 @@ describe('leads, not prices', () => {
     expect(leads.map((l) => l.title)).not.toContain('Sock 3');
   });
 
+  it('reads the title and the link of a product once, however many offers it has', async () => {
+    const rows = 5_000;
+    const offers = Array.from({ length: rows }, () => ({ url: null }));
+    const link = `${LINK_A}&pad=${'%20'.repeat(500)}`;
+    const from = process.threadCpuUsage();
+    const outcome = await answer([
+      product('a', `${' '.repeat(1_000_000)}Sock`, offers, { url: link }),
+    ]);
+    const { user, system } = process.threadCpuUsage(from);
+    expect((user + system) / 1_000).toBeLessThan(1_000);
+    const { duplicate, over_cap } = outcome.coverage.dropped;
+    expect(leadsOf(outcome).length + duplicate + over_cap).toBe(rows);
+  });
+
   it('asks in the market currency and keeps only that one, whatever the country', async () => {
     const outcome = await answer(
       [
@@ -146,6 +166,68 @@ describe('leads, not prices', () => {
       duplicate: 1,
       malformed: 1,
     });
+  });
+
+  it('counts each offer past the most leads an answer gives (P2-V3-f1)', async () => {
+    const offers = Array.from({ length: CATALOG_MAX_LEADS + 3 }, (_, i) => ({
+      url: `https://shop.example/products/p${i}`,
+    }));
+    const outcome = await answer([product('a', 'Sock', offers)]);
+    expect(leadsOf(outcome)).toHaveLength(CATALOG_MAX_LEADS);
+    expect(outcome.coverage.dropped).toEqual({
+      other_currency: 0,
+      no_link: 0,
+      no_title: 0,
+      duplicate: 0,
+      over_cap: 3,
+      malformed: 0,
+    });
+  });
+
+  it('says how many products came and how many there are, from the network and the cache (P2-V3)', async () => {
+    // As Shopify answered on 2026-12-29: 10 products of 20 for a request without credentials.
+    const products = Array.from({ length: 10 }, (_, i) =>
+      product(`p${i}`, `Sock ${i}`, [{ currency: i < 4 ? 'USD' : 'CAD' }]),
+    );
+    const body = searchReply(products).replace('"total_count": 10', '"total_count": 20');
+    const { door, sent } = scripted({ body });
+    const { once } = catalog(door, clock());
+    for (const servedFrom of ['network', 'cache']) {
+      expect(await once()).toMatchObject({
+        servedFrom,
+        coverage: {
+          leads: 6,
+          dropped: { other_currency: 4 },
+          returned: { products: 10, total: 20 },
+        },
+      });
+    }
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each(['"many"', '-1', '2.5', 'null'])(
+    'takes a total of %s for one the Catalog did not say',
+    async (total) => {
+      const reply = searchReply([product('a', 'Sock', [{}])]);
+      const { door } = scripted({
+        body: reply.replace('"total_count": 1', `"total_count": ${total}`),
+      });
+      const { coverage } = await catalog(door, clock()).once();
+      expect(coverage.returned).toEqual({ products: 1, total: null });
+    },
+  );
+
+  it('says nothing was returned when no answer could be read', async () => {
+    for (const script of [{ status: 503 }, { status: 429 }, { body: 'not JSON' }]) {
+      const { door } = scripted(script);
+      expect((await catalog(door, clock()).once()).coverage.returned).toBeNull();
+    }
+  });
+
+  it('keeps its drop reasons the first of the coverage record’s', () => {
+    expect(CATALOG_OFFER_DROP_REASONS.slice(0, CATALOG_DROP_REASONS.length)).toEqual(
+      CATALOG_DROP_REASONS,
+    );
   });
 
   it('falls back to the product link when the variant has none', async () => {

@@ -1,4 +1,5 @@
 // The scheduler's public surface for the server's start-up, /api/health and POST /api/refresh.
+export { cronGrid } from './cron.ts';
 export { type DnsProbe, dnsLookupProbe } from './probe.ts';
 export {
   createScheduler,

@@ -24,7 +24,12 @@ export type JsonValue = string | boolean | null | JsonNumber | JsonValue[] | Jso
 
 export type JsonParse =
   | { readonly ok: true; readonly value: JsonValue; readonly nodes: number }
-  | { readonly ok: false; readonly error: string };
+  | {
+      readonly ok: false;
+      readonly error: string;
+      /** True when the text passed a limit (depth, values), so it may be good JSON nobody read. */
+      readonly limited: boolean;
+    };
 
 export interface JsonLimits {
   /** Arrays and objects nested deeper than this are refused. */
@@ -37,8 +42,10 @@ export const JSON_DEFAULT_LIMITS = { maxDepth: 64, maxNodes: 200_000 } as const;
 
 class Refusal {
   readonly message: string;
-  constructor(message: string) {
+  readonly limited: boolean;
+  constructor(message: string, limited: boolean) {
     this.message = message;
+    this.limited = limited;
   }
 }
 
@@ -58,12 +65,12 @@ const ESCAPES: Readonly<Record<string, string>> = {
 export function parseLenientJson(text: string, limits: JsonLimits = {}): JsonParse {
   const maxDepth = limits.maxDepth ?? JSON_DEFAULT_LIMITS.maxDepth;
   const maxNodes = limits.maxNodes ?? JSON_DEFAULT_LIMITS.maxNodes;
-  if (typeof text !== 'string') return { ok: false, error: 'not text' };
+  if (typeof text !== 'string') return { ok: false, error: 'not text', limited: false };
   let i = 0;
   let nodes = 0;
 
-  const fail = (what: string): never => {
-    throw new Refusal(`${what} at character ${i}`);
+  const fail = (what: string, limited = false): never => {
+    throw new Refusal(`${what} at character ${i}`, limited);
   };
 
   const skip = (): void => {
@@ -94,7 +101,7 @@ export function parseLenientJson(text: string, limits: JsonLimits = {}): JsonPar
 
   const count = (): void => {
     nodes += 1;
-    if (nodes > maxNodes) fail(`more than ${maxNodes} values`);
+    if (nodes > maxNodes) fail(`more than ${maxNodes} values`, true);
   };
 
   const readString = (): string => {
@@ -137,7 +144,7 @@ export function parseLenientJson(text: string, limits: JsonLimits = {}): JsonPar
     count();
     const c = text[i];
     if (c === '{') {
-      if (depth >= maxDepth) fail(`nesting deeper than ${maxDepth}`);
+      if (depth >= maxDepth) fail(`nesting deeper than ${maxDepth}`, true);
       i += 1;
       const obj: JsonObject = Object.create(null);
       skip();
@@ -160,7 +167,7 @@ export function parseLenientJson(text: string, limits: JsonLimits = {}): JsonPar
       return obj;
     }
     if (c === '[') {
-      if (depth >= maxDepth) fail(`nesting deeper than ${maxDepth}`);
+      if (depth >= maxDepth) fail(`nesting deeper than ${maxDepth}`, true);
       i += 1;
       const list: JsonValue[] = [];
       skip();
@@ -216,8 +223,9 @@ export function parseLenientJson(text: string, limits: JsonLimits = {}): JsonPar
     const value = values.length === 1 ? (values[0] as JsonValue) : values;
     return { ok: true, value, nodes };
   } catch (error) {
-    if (error instanceof Refusal) return { ok: false, error: error.message };
+    if (error instanceof Refusal)
+      return { ok: false, error: error.message, limited: error.limited };
     // RangeError (stack) cannot happen with the depth bound, but a refusal is the only answer.
-    return { ok: false, error: 'the text could not be read' };
+    return { ok: false, error: 'the text could not be read', limited: false };
   }
 }

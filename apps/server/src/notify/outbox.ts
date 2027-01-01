@@ -314,7 +314,8 @@ function release(db: Database, d: Claimed, next: string): void {
 
 /**
  * Whether the pass still holds the delivery's lease. Not where a later alert has replaced it since the
- * claim, or its channel was switched off: then it is not to be sent any more.
+ * claim, the person no longer wants it, or its channel was switched off: then it is not to be sent any
+ * more.
  */
 function inHand(db: Database, d: Claimed): boolean {
   const row = db.orm

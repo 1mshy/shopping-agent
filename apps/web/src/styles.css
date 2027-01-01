@@ -50,6 +50,37 @@ main {
   padding: 0 1rem 3rem;
 }
 
+/* "The app was updated" (PageReplaced): at the window's lower edge over a long page, after a short one. */
+.replaced {
+  position: sticky;
+  bottom: 0;
+  /* Over a price box of the chat, which has 1. */
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 1rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--card);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+
+.replaced > [role="status"] {
+  flex: 1 1 12rem;
+}
+
+.replaced p {
+  margin: 0;
+}
+
+/* What the keyboard goes to is not left under it. */
+:root:has(.replaced) {
+  scroll-padding-bottom: 8rem;
+}
+
 header.bar {
   display: flex;
   flex-wrap: wrap;
@@ -65,7 +96,9 @@ header.bar strong {
   font-size: 1.1rem;
 }
 
+/* A line of its own on a wide page too: "Log out" stays at the right edge. */
 nav {
+  flex-basis: 100%;
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem;
@@ -121,6 +154,12 @@ button.primary {
   border-color: var(--accent);
 }
 
+/* Apart from the button's edge: a blue ring is not seen on a blue button. */
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 button:disabled,
 button[aria-disabled="true"] {
   opacity: 0.6;
@@ -135,9 +174,12 @@ select {
   padding: 0.5rem;
   width: 100%;
   min-height: 2.5rem;
+  /* Also inside a label, whose own words are bold. */
+  font-weight: 400;
 }
 
-input[type="checkbox"] {
+input[type="checkbox"],
+input[type="radio"] {
   width: auto;
   min-height: 0;
 }
@@ -172,6 +214,10 @@ form.row input {
   margin: 0.75rem 0;
 }
 
+.card > h2:first-child {
+  margin-top: 0;
+}
+
 .muted {
   color: var(--muted);
   font-size: 0.92rem;
@@ -181,6 +227,7 @@ form.row input {
   padding: 0.5rem 0.75rem;
   border-radius: 6px;
   margin: 0.5rem 0;
+  overflow-wrap: break-word;
 }
 
 .msg.error {
@@ -389,11 +436,21 @@ th {
   overflow-x: auto;
 }
 
+/* It scrolls sideways, so its columns are as wide as their longest word. */
+.scroll-table :is(td, th) {
+  overflow-wrap: break-word;
+}
+
 /* Search results board (S§5.12). */
 .result h4 {
   font-size: 1rem;
   margin: 0 0 0.25rem;
   overflow-wrap: anywhere;
+}
+
+/* Its height is measured (RowCard), so the margins of what it says belong to it. */
+.result .answer {
+  display: flow-root;
 }
 
 .card.headline {
@@ -436,6 +493,24 @@ button.link {
 h2[tabindex="-1"]:focus {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* Settings, a notification channel's form: one box, not a box in a box. */
+.channel-form {
+  margin-top: 0.75rem;
+}
+
+.channel-form fieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.channel-form fieldset > legend {
+  font-size: 1.1rem;
+  font-weight: 700;
+  padding: 0;
 }
 
 /* LLM endpoints: the wizard's AI model step and Settings → AI models (P2-7b). */

@@ -10,9 +10,10 @@
 // item) depends on that tree being right.
 //
 // Bounded: the text read is capped, the parse is bounded (a page past its bounds is refused, and
-// `refused` says why), the tree is walked without recursion, and the number of JSON-LD blocks,
-// meta and link tags and microdata items kept is capped. Nothing here fetches, evaluates or
-// follows anything (S§2.7).
+// `refused` says why), the tree is walked without recursion, and the number of JSON-LD blocks and
+// of microdata items and values kept is capped. What a cap leaves out is counted, and the reader of
+// that data then does not read the page (jsonld.ts, microdata.ts): nothing is cut in silence.
+// Nothing here fetches, evaluates or follows anything (S§2.7).
 import type { PageResponse } from '@agentic-dasher/fetch';
 import {
   type Element,
@@ -30,19 +31,19 @@ export const HTML_LIMITS = {
   /** Characters of page text parsed. The fetch body cap is 6 MiB; a reader given more reads this much. */
   chars: 8 * 1024 * 1024,
   /** JSON-LD blocks kept, in document order. */
-  jsonLdBlocks: 64,
+  jsonLdBlocks: 1000,
   /** Characters of all JSON-LD blocks together. */
   jsonLdChars: 6 * 1024 * 1024,
-  /** Meta and link tags kept. */
-  tags: 4000,
   /** Microdata items (elements with itemscope) kept, in document order. */
   microdataItems: 5000,
+  /** Microdata property values kept, over all items. */
+  microdataValues: 100_000,
+  /** Types of one microdata item kept. */
+  itemTypes: 100,
   /** Characters of an element's text content read as a property value. */
   textChars: 1000,
   /** Nodes visited reading text content, over the whole page (5000 per element). */
   textNodes: 500_000,
-  /** Elements visited while walking the tree. */
-  elements: 400_000,
   /** Switch-shaped links and form submissions kept, in document order. */
   switchChoices: 200,
   /** Nodes visited reading one form's controls. */
@@ -109,12 +110,6 @@ export interface PageFacts {
    * holding nothing.
    */
   readonly refused: string | null;
-  /**
-   * True when the walk stopped at `HTML_LIMITS.elements`: the fields hold what came before, and
-   * nothing after it was read. A reader may use what it found, but no field's absence means the
-   * page lacks it.
-   */
-  readonly partial: boolean;
   /** The document base: the first HTML `<base>` with an href outside a template, as written. */
   readonly baseHref: string | null;
   /**
@@ -137,6 +132,7 @@ export interface PageFacts {
   readonly metas: readonly MetaTag[];
   readonly links: readonly LinkTag[];
   readonly items: readonly MicroItem[];
+  /** Microdata items and property values found beyond the caps (count only). */
   readonly itemsDropped: number;
 }
 
@@ -166,7 +162,6 @@ export function pageFacts(page: PageResponse, storefront?: URL): PageFacts {
 
 const EMPTY: PageFacts = {
   refused: null,
-  partial: false,
   baseHref: null,
   switchChoices: [],
   bodyClass: null,
@@ -212,18 +207,25 @@ interface TextBudget {
 function textOf(el: Element, limit: number, spent: TextBudget): string {
   let out = '';
   let budget = 5000;
-  const stack: Node[] = [...childrenOf(el)].reverse();
+  // The lists of children under way, each with the next one to visit: children the budget never
+  // reaches cost nothing, and of a long text only what still fits is taken.
+  const stack: { readonly kids: readonly Node[]; next: number }[] = [
+    { kids: childrenOf(el), next: 0 },
+  ];
   while (stack.length > 0 && out.length < limit && budget > 0) {
+    const level = stack[stack.length - 1] as { readonly kids: readonly Node[]; next: number };
+    const node = level.kids[level.next];
+    if (node === undefined) {
+      stack.pop();
+      continue;
+    }
+    level.next += 1;
     budget -= 1;
     spent.left -= 1;
-    const node = stack.pop() as Node;
-    if (node.nodeName === '#text') out += (node as TextNode).value;
-    else if (isElement(node)) {
-      const kids = childrenOf(node);
-      for (let k = kids.length - 1; k >= 0; k -= 1) stack.push(kids[k] as Node);
-    }
+    if (node.nodeName === '#text') out += (node as TextNode).value.slice(0, limit - out.length);
+    else if (isElement(node)) stack.push({ kids: childrenOf(node), next: 0 });
   }
-  return out.slice(0, limit);
+  return out;
 }
 
 function isLdJson(el: Element): boolean {
@@ -261,6 +263,29 @@ function propertyValue(el: Element, spent: TextBudget): string {
   }
 }
 
+/** The distinct names in a space-separated attribute, one at a time: it may hold very many. */
+function* names(text: string): Generator<string> {
+  const seen = new Set<string>();
+  for (const [name] of text.matchAll(/\S+/g)) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    yield name;
+  }
+}
+
+/** The first `max` of them, and whether there are more. */
+function firstNames(
+  text: string,
+  max: number,
+): { readonly kept: string[]; readonly more: boolean } {
+  const kept: string[] = [];
+  for (const name of names(text)) {
+    if (kept.length >= max) return { kept, more: true };
+    kept.push(name);
+  }
+  return { kept, more: false };
+}
+
 interface OpenItem {
   readonly item: MicroItem;
   readonly props: Record<string, MicroValue[]>;
@@ -269,8 +294,11 @@ interface OpenItem {
 /** A value a currency switch could carry: an ISO 4217-shaped code, exactly as written. */
 const CODE_VALUE = /^[A-Z]{3}$/;
 /** An href whose query has a parameter of exactly such a value. */
-const CODE_PARAM = /[?&][^=&#]*=[A-Z]{3}(?=[&#]|$)/;
-/** Longer hrefs are not tested: a switch is a short link, and the test stays linear in practice. */
+const CODE_PARAM = /[?&][^=&#?]*=[A-Z]{3}(?=[&#]|$)/;
+/**
+ * Longer hrefs are not tested: a switch is a short link. Nor is a form whose action or whose
+ * submission is longer, for steering takes no longer URL (read/steer.ts).
+ */
 const MAX_SWITCH_HREF = 2048;
 /** Where WooCommerce's own scripts and styles are served from on a WordPress site. */
 const WOOCOMMERCE_ASSETS = '/wp-content/plugins/woocommerce/';
@@ -294,6 +322,7 @@ type FormPart =
  */
 function formChoices(form: Element, spent: TextBudget): SwitchChoice[] {
   const target = attr(form, 'action') ?? '';
+  if (target.length > MAX_SWITCH_HREF) return [];
   const parts: FormPart[] = [];
   let budget: number = HTML_LIMITS.formNodes;
   let selects = 0;
@@ -362,6 +391,12 @@ function formChoices(form: Element, spent: TextBudget): SwitchChoice[] {
     parts.map((p): [string, string] =>
       p.kind === 'pair' ? [p.name, p.value] : [p.name, choice ?? ''],
     );
+  // The pairs' own characters: the query they make is at least as long.
+  const fixed = parts.reduce(
+    (sum, p) => sum + p.name.length + (p.kind === 'pair' ? p.value.length : 0) + 2,
+    0,
+  );
+  if (fixed > MAX_SWITCH_HREF) return [];
   const select = parts.find((p) => p.kind === 'select');
   if (select !== undefined) {
     return select.values
@@ -389,12 +424,11 @@ function readFacts(text: string, storefront?: URL): PageFacts {
   const links: LinkTag[] = [];
   const items: MicroItem[] = [];
   let itemsDropped = 0;
+  let microValues = 0;
   const switchChoices: SwitchChoice[] = [];
   const formSpent: TextBudget = { left: HTML_LIMITS.formNodesTotal };
   let bodyClass: string | null = null;
   let wooCommerceAsset = false;
-  let visited = 0;
-  let partial = false;
   const spent: TextBudget = { left: HTML_LIMITS.textNodes };
 
   // Depth-first walk in document order. Each entry carries the nearest enclosing item (or null),
@@ -415,11 +449,6 @@ function readFacts(text: string, storefront?: URL): PageFacts {
     if (spent.left < 0) return { ...EMPTY, refused: TEXT_REFUSED };
     const { node, owner, inert } = stack.pop() as Entry;
     if (!isElement(node)) continue;
-    visited += 1;
-    if (visited > HTML_LIMITS.elements) {
-      partial = true;
-      break;
-    }
     const tag = node.tagName;
 
     // The document base is its first HTML base element with an href (a browser ignores one in
@@ -485,12 +514,12 @@ function readFacts(text: string, storefront?: URL): PageFacts {
       }
       continue; // script text is never markup
     }
-    if (tag === 'meta' && metas.length < HTML_LIMITS.tags) {
+    if (tag === 'meta') {
       const key = attr(node, 'property') ?? attr(node, 'name') ?? attr(node, 'itemprop');
       const content = attr(node, 'content');
       if (key !== null && content !== null) metas.push({ key: key.trim().toLowerCase(), content });
     }
-    if (tag === 'link' && links.length < HTML_LIMITS.tags) {
+    if (tag === 'link') {
       const rel = attr(node, 'rel');
       const href = attr(node, 'href');
       if (rel !== null && href !== null) {
@@ -510,19 +539,14 @@ function readFacts(text: string, storefront?: URL): PageFacts {
     if (scoped) {
       if (items.length < HTML_LIMITS.microdataItems) {
         const props: Record<string, MicroValue[]> = Object.create(null);
-        const types = (attr(node, 'itemtype') ?? '').split(/\s+/).filter((t) => t !== '');
+        const types = firstNames(attr(node, 'itemtype') ?? '', HTML_LIMITS.itemTypes);
+        if (types.more) itemsDropped += 1;
         const item: MicroItem = {
-          types,
+          types: types.kept,
           id: attr(node, 'itemid'),
           props,
           topLevel: itemprop === null,
-          orphanProps:
-            itemprop !== null && owner === null
-              ? itemprop
-                  .split(/\s+/)
-                  .filter((n) => n !== '')
-                  .slice(0, 10)
-              : [],
+          orphanProps: itemprop !== null && owner === null ? firstNames(itemprop, 10).kept : [],
         };
         items.push(item);
         childOwner = { item, props };
@@ -536,11 +560,16 @@ function readFacts(text: string, storefront?: URL): PageFacts {
     if (itemprop !== null && owner !== null) {
       const v = value ?? (scoped ? null : propertyValue(node, spent));
       if (v !== null) {
-        for (const name of itemprop.split(/\s+/)) {
-          if (name === '') continue;
-          const list = owner.props[name] ?? [];
-          if (list.length < 50) list.push(v);
-          owner.props[name] = list;
+        // The names are a set (HTML): one written twice gives its value once.
+        for (const name of names(itemprop)) {
+          if (microValues >= HTML_LIMITS.microdataValues) {
+            itemsDropped += 1;
+            break;
+          }
+          microValues += 1;
+          const list = owner.props[name];
+          if (list === undefined) owner.props[name] = [v];
+          else list.push(v);
         }
       }
     }
@@ -550,7 +579,6 @@ function readFacts(text: string, storefront?: URL): PageFacts {
 
   return {
     refused: null,
-    partial,
     baseHref,
     switchChoices,
     bodyClass,

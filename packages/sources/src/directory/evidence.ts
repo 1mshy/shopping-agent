@@ -37,19 +37,16 @@ export interface HomeEvidence {
 
 /**
  * What the home page says about the store. Null when the page was refused unparsed (html.ts
- * `refused`) or read only in part (`partial`: past the element limit): then nothing is known from
- * it, which is not the same as a page with no markup.
+ * `refused`): then nothing is known from it, which is not the same as a page with no markup.
  */
 export function homeEvidence(page: PageResponse, base: URL): HomeEvidence | null {
   const facts = pageFacts(page, base);
-  if (facts.refused !== null || facts.partial) return null;
+  if (facts.refused !== null) return null;
   const generator = facts.metas
     .filter((m) => m.key === 'generator')
     .map((m) => m.content.toLowerCase());
   const assets = facts.links
-    .filter((link) =>
-      link.rel.split(/\s+/).some((rel) => ['stylesheet', 'preload', 'preconnect'].includes(rel)),
-    )
+    .filter((link) => /(?:^|\s)(?:stylesheet|preload|preconnect)(?:\s|$)/.test(link.rel))
     .flatMap((link) => URL.parse(link.href, base) ?? []);
   const styles = assets.filter((a) => a.origin === base.origin).map((a) => a.pathname);
   const hasGenerator = (name: string) =>
@@ -113,7 +110,7 @@ export function homeEvidence(page: PageResponse, base: URL): HomeEvidence | null
     facts.links
       .filter(
         (l) =>
-          l.rel.split(/\s+/).includes('search') &&
+          /(?:^|\s)search(?:\s|$)/.test(l.rel) &&
           l.type?.trim().toLowerCase() === 'application/opensearchdescription+xml',
       )
       .map((l) => storeUrl(l.href, base)?.href)
@@ -131,30 +128,62 @@ export function homeEvidence(page: PageResponse, base: URL): HomeEvidence | null
 }
 
 // Read the small XML subsets needed here. Never expand entities, process a DTD or resolve a URL.
-function xmlBody(page: PageResponse, root: string): string | null {
-  const xml = page.text
-    .trim()
-    .replace(/^<\?xml\b[^?]*\?>\s*/i, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .trim();
-  if (/<!DOCTYPE|<!ENTITY/i.test(xml) || !xml.startsWith(`<${root}`) || !xml.endsWith(`</${root}>`))
-    return null;
-  if (!new RegExp(`^<${root}(?:\\s|>)`).test(xml)) return null;
-  return xml;
+// Every pattern here takes each character once: a run is matched whole and trimmed after.
+function xmlBody(page: PageResponse, ...roots: readonly string[]): string | null {
+  const xml = withoutComments(page.text.trim().replace(/^<\?xml\b[^?]*\?>\s*/i, '')).trim();
+  const root = roots.find(
+    (r) =>
+      xml.startsWith(`<${r}`) && /[\s>]/.test(xml[r.length + 1] ?? '') && xml.endsWith(`</${r}>`),
+  );
+  return root === undefined || /<!DOCTYPE|<!ENTITY/i.test(xml) ? null : xml;
+}
+
+/** The text without its `<!-- … -->` comments. One that is never closed is left as it is. */
+function withoutComments(xml: string): string {
+  const kept: string[] = [];
+  let from = 0;
+  for (;;) {
+    const open = xml.indexOf('<!--', from);
+    const close = open === -1 ? -1 : xml.indexOf('-->', open + 4);
+    if (close === -1) break;
+    kept.push(xml.slice(from, open));
+    from = close + 3;
+  }
+  kept.push(xml.slice(from));
+  return kept.join('');
+}
+
+/**
+ * The attributes in a tag's text: `name="value"` or `name='value'`, the last of a name kept. Found
+ * by their quoted value, and the name read backwards from there, so the tag is read once.
+ */
+function attributes(tag: string): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  const value = /=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let from = 0;
+  for (let m = value.exec(tag); m !== null; m = value.exec(tag)) {
+    let end = m.index;
+    while (end > from && /\s/.test(tag[end - 1] as string)) end -= 1;
+    let start = end;
+    while (start > from && !/[\s=/]/.test(tag[start - 1] as string)) start -= 1;
+    if (start === end) {
+      value.lastIndex = m.index + 1; // no name: what follows the "=" may still hold one
+      continue;
+    }
+    out.set(tag.slice(start, end), m[1] ?? m[2] ?? '');
+    from = value.lastIndex;
+  }
+  return out;
 }
 
 export function openSearchTemplate(page: PageResponse, base: URL): string | null {
   const xml = xmlBody(page, 'OpenSearchDescription');
   if (!xml) return null;
-  for (const tag of xml.matchAll(/<Url\s+([^<>]*?)\/?\s*>/g)) {
-    const attrs = Object.fromEntries(
-      Array.from((tag[1] ?? '').matchAll(/([^\s=/<>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g), (m) => [
-        m[1],
-        m[2] ?? m[3] ?? '',
-      ]),
-    );
-    if (attrs.type !== 'text/html' || (attrs.method ?? 'GET').toUpperCase() !== 'GET') continue;
-    const text = attrs.template;
+  for (const tag of xml.matchAll(/<Url\s([^<>]*)>/g)) {
+    const attrs = attributes(tag[1] ?? '');
+    if (attrs.get('type') !== 'text/html' || (attrs.get('method') ?? 'GET').toUpperCase() !== 'GET')
+      continue;
+    const text = attrs.get('template');
     if (text?.includes('{searchTerms}')) {
       const valid = searchTemplate(text.replace(/&amp;/g, '&'), base);
       if (valid) return valid;
@@ -164,10 +193,10 @@ export function openSearchTemplate(page: PageResponse, base: URL): string | null
 }
 
 export function productSitemap(page: PageResponse, base: URL): boolean | null {
-  const xml = xmlBody(page, 'sitemapindex') ?? xmlBody(page, 'urlset');
+  const xml = xmlBody(page, 'sitemapindex', 'urlset');
   if (!xml) return null;
-  for (const loc of xml.matchAll(/<loc>\s*([^<>]+?)\s*<\/loc>/g)) {
-    const path = storeUrl((loc[1] ?? '').replace(/&amp;/g, '&'), base)?.pathname;
+  for (const loc of xml.matchAll(/<loc>([^<>]+)<\/loc>/g)) {
+    const path = storeUrl((loc[1] ?? '').trim().replace(/&amp;/g, '&'), base)?.pathname;
     if (
       path &&
       /\/products?\/|\/(?:sitemap[-_]products?|products?[-_]sitemap)(?:[_.-]|$)/i.test(path)

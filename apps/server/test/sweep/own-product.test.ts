@@ -23,6 +23,7 @@ import {
   Clock,
   checkRow,
   depsOf,
+  eventsOf,
   follow,
   insertListing,
   insertStore,
@@ -632,6 +633,64 @@ describe('the address leads to another product', () => {
       gone: { kind: 'gone', reason: 'redirected_home', reads: 3, confirmed: true },
     });
     expect(prices(id)).toEqual([10_000]);
+  });
+});
+
+// A read refused as another product's is a failed read like any other to the drop rule (P2-S5): it
+// says nothing of the listing's price, and the reads beside it were each taken for the listing's own.
+describe('a drop, with a refused answer between its two low reads', () => {
+  const GADGET_AT = `${HOST}/products/gadget`;
+  const stranger = js({ ...GADGET, handle: 'gadget' }, `${GADGET_AT}.js`);
+  const low = js({ variants: [{ id: 901, price: 8_000, sku: 'W-1' }] });
+
+  const refusals: [string, Partial<typeof answers>][] = [
+    ['other_id_here', { js: js(GADGET) }],
+    ['other_id_elsewhere', { js: stranger, page: page('Gadget', '19.00', GADGET_AT) }],
+    ['not_a_product_page', { js: NOT_FOUND, page: page('Deal', '5.00', `${HOST}/`) }],
+  ];
+  it.each(refusals)('%s: told once its own product answers low again', async (cause, between) => {
+    const id = listingAt();
+    for (let i = 0; i < 6; i++) await read(id);
+    await read(id, { js: low });
+    await read(id, between);
+    expect(checkRow(tmp.db, id)?.lastError).toBe(cause);
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+    await read(id, { js: low });
+    expect(eventsOf(tmp.db).map((e) => e.observationId)).toEqual([
+      observationsOf(tmp.db, id).at(-1)?.id,
+    ]);
+  });
+
+  it.each(refusals)('%s, then another low price: waits for the next read', async (_c, between) => {
+    const id = listingAt();
+    for (let i = 0; i < 6; i++) await read(id);
+    await read(id, { js: low });
+    await read(id, between);
+    const lower = js({ variants: [{ id: 901, price: 7_000, sku: 'W-1' }] });
+    await read(id, { js: lower });
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+    await read(id, { js: lower });
+    expect(eventsOf(tmp.db)).toHaveLength(1);
+  });
+
+  // The known gap of the rule above, which has no limit here: a page redirected to another product is
+  // read while the endpoint answers nothing. With no refusal between, two such reads alert as well.
+  it.each([
+    ['nothing between', 0],
+    ['the endpoint naming the other product between', 1],
+  ])('the other product read twice from its page, %s: told', async (_name, refusals) => {
+    const id = listingAt();
+    await read(id);
+    for (let i = 0; i < 6; i++) await read(id, { js: NOT_FOUND, page: page('Widget', '100.00') });
+    const led = { js: NOT_FOUND, page: page('Gadget', '19.00', GADGET_AT) };
+    await read(id, led);
+    for (let i = 0; i < refusals; i++) {
+      expect((await read(id, { js: stranger })).kind).toBe('failed');
+    }
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+    await read(id, led);
+    expect(eventsOf(tmp.db)).toHaveLength(1);
+    expect(prices(id).slice(-2)).toEqual([1_900, 1_900]);
   });
 });
 

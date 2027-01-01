@@ -80,7 +80,10 @@ export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
     searches: [{ beforeSlot: 5, count: 2 }],
     noticeAtSlot: 2,
   },
-  /** Beside the gate: a server that is reached and answers 503 (README.md). */
+  /**
+   * A server that answers its model record as ever, and every model call 503: only a call that works
+   * can tell its recovery from its outage. The second searches open the breakers again before slot 5.
+   */
   error_503: {
     arm: 'error_503',
     down: 'error_503',
@@ -113,7 +116,9 @@ export interface ArmRecord {
   readonly endpoints: readonly number[];
   readonly searches: readonly (SearchShot & { readonly phase: Phase })[];
   readonly health: readonly (JobRunShot & { readonly phase: Phase })[];
+  /** One entry for each endpoint a health notice names as down or back; `event` is the notice. */
   readonly notices: readonly {
+    readonly event: number;
     readonly endpoint: number;
     readonly word: 'down' | 'up';
     readonly at: string;
@@ -151,6 +156,19 @@ export interface ArmRecord {
     readonly mode: ServerMode;
     readonly request: string;
     readonly count: number;
+  }[];
+  /** The model calls of the server's jobs, health slot by slot; slot 0 is all the time before. */
+  readonly jobCalls: readonly {
+    readonly phase: Phase;
+    readonly slot: number;
+    /** The calls that reached the scripted server: whether with the stored key, and the body. */
+    readonly heard: readonly { readonly keyed: boolean; readonly body: unknown }[];
+    /** The endpoints whose probe was recorded, one entry a probe. */
+    readonly probed: readonly number[];
+    /** The endpoints whose breaker was open as the slot began; from slot 6 on, after its health run. */
+    readonly open: readonly number[];
+    /** The endpoints whose breaker counted a failed call from then on: nobody searches meanwhile. */
+    readonly failed: readonly number[];
   }[];
 }
 
@@ -221,6 +239,26 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       log(`${plan.arm}: search ${when}: ${shot.status} in ${shot.wallMs} ms`);
     };
 
+    const jobCalls: ArmRecord['jobCalls'][number][] = [];
+    let [heard, probed] = [0, 0];
+    let breakers = world.breakers();
+    const noteJobCalls = (phase: Phase, slot: number, startsAt: number) => {
+      const calls = model.requests.filter((r) => r.phase === 'jobs' && r.method === 'POST');
+      const probes = world.probes();
+      const failures = new Map(world.breakers().map((b) => [b.endpoint, b.failures]));
+      jobCalls.push({
+        phase,
+        slot,
+        heard: calls.slice(heard).map(({ keyed, body }) => ({ keyed, body })),
+        probed: probes.slice(probed),
+        open: breakers.filter((b) => b.openUntil > startsAt).map((b) => b.endpoint),
+        failed: breakers
+          .filter((b) => (failures.get(b.endpoint) ?? 0) > b.failures)
+          .map((b) => b.endpoint),
+      });
+      [heard, probed] = [calls.length, probes.length];
+    };
+
     world.start();
     // The jobs a first start runs end before the clock moves, or a jump would be past their deadlines.
     await world.quiet();
@@ -235,6 +273,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
     // A little later each time, so that a listing read every 30 minutes is due by the same step.
     const late = (k: number) => k * 10_000;
     await reach(slot(1) - 3 * MINUTE);
+    noteJobCalls('before', 0, clock.now());
     await model.set(plan.down);
     const drop = shops.pages.get(DROPPING_URL);
     if (drop !== undefined) drop.price = '90.00';
@@ -257,8 +296,12 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       // The outbox runs each minute. A search takes the clock through the next one by itself; an arm
       // without a search here must not jump over it, or its alert would be late by the drill's doing.
       await reach((Math.floor(before / MINUTE) + 1) * MINUTE);
-      await reach(slot(k) + 1_000 + late(k));
+      breakers = world.breakers();
+      const startsAt = slot(k) + 1_000 + late(k);
+      await reach(startsAt);
       await reach(slot(k) + 2 * MINUTE + late(k));
+      if (k <= plan.slots) noteJobCalls('outage', k, startsAt);
+      else noteJobCalls('recovered', k - plan.slots, startsAt);
     }
     await search('recovered', 'after the last slot');
 
@@ -294,17 +337,20 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
         .filter((r) => r.job === HEALTH_JOB)
         .map((r) => ({ ...r, phase: phaseOf(r.startedAt) })),
       notices: events.flatMap((e) => {
-        const m = /^llm-endpoint:(\d+):.*:(down|up)$/.exec(e.key);
-        return m === null
-          ? []
-          : [
-              {
-                endpoint: Number(m[1]),
-                word: m[2] as 'down' | 'up',
-                at: e.createdAt,
-                phase: phaseOf(e.createdAt),
-              },
-            ];
+        const [, down = '', up = ''] =
+          /^llm-outage:.*:down=([\d,]*):up=([\d,]*)$/.exec(e.key) ?? [];
+        const named = (ids: string, word: 'down' | 'up') =>
+          ids
+            .split(',')
+            .filter((id) => id !== '')
+            .map((id) => ({
+              event: e.id,
+              endpoint: Number(id),
+              word,
+              at: e.createdAt,
+              phase: phaseOf(e.createdAt),
+            }));
+        return [...named(down, 'down'), ...named(up, 'up')];
       }),
       reads: world.sweepReads().map((r) => ({ ...r, phase: phaseOf(r.at) })),
       alerts: events
@@ -327,6 +373,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       failedJobRuns: jobRuns.filter((r) => r.status !== 'completed'),
       errors: world.errors,
       modelRequests: [...seen.values()],
+      jobCalls,
     };
   } finally {
     for (const o of open.reverse()) await o.close();

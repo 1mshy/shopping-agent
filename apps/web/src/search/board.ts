@@ -210,8 +210,8 @@ export function summaryText(segments: readonly SummarySegment[]): string {
 }
 
 /**
- * The coverage strip: the record's entries counted (S§2.8 totals are derived, never stored), then
- * each model step that was due and gave no answer.
+ * The coverage strip: the record's entries counted (S§2.8 totals are derived, never stored), with a
+ * line when some are missing from it, then each model step that was due and gave no answer.
  */
 export function coverageItems(record: CoverageRecord): string[] {
   const stores = record.sources.filter((x) => x.kind === 'store');
@@ -224,6 +224,7 @@ export function coverageItems(record: CoverageRecord): string[] {
     s.coverageUnverified(stores.reduce((n, x) => n + x.foundUnverified, 0)),
     s.coverageTimedOut(late.length),
   ];
+  if (record.sourcesLeftOut !== undefined) items.push(s.coverageLeftOut(record.sourcesLeftOut));
   for (const x of late) {
     if (x.kind === 'web_search') items.push(s.coverageEngineLate(x.engine));
     if (x.kind === 'marketplace') items.push(s.coverageMarketplaceLate(x.adapterId));
@@ -454,11 +455,13 @@ function progressOf(
   phase: Board['phase'],
   ended: string | null,
   { tried, reading }: ReturnType<typeof countReads>,
+  broken: boolean,
 ) {
   if (phase === 'starting') return s.progressStarting;
   if (phase === 'queued') return s.progressQueued;
   if (phase === 'ended') return worded(s.progressEnded, ended ?? '', s.failedUnknown).text;
-  return s.progressRunning(reading, tried - reading);
+  // What it counted when it stopped following is no count of now.
+  return broken ? s.progressUnfollowed : s.progressRunning(reading, tried - reading);
 }
 
 export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
@@ -495,7 +498,7 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
     live.end?.coverage ?? run?.coverage ?? blocksOf(live, 'coverage').at(-1)?.coverage;
   const summary = blocksOf(live, 'summary').at(-1);
   const notes: string[] = [];
-  if (live.broken !== null) notes.push(s.interrupted);
+  if (live.broken !== null) notes.push(s.unreadable);
   if (result?.leftOut !== undefined) notes.push(s.leftOut(result.leftOut.count));
   if (run?.result?.kind === 'not_started') notes.push(s.notStarted);
   const plan = blocksOf(live, 'plan').at(-1);
@@ -505,15 +508,17 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   return {
     phase,
     status: statusCode === null ? null : worded(s.status, statusCode, t.statusUnknown),
-    progress: progressOf(phase, statusCode, reads),
+    progress: progressOf(phase, statusCode, reads, live.broken !== null),
     queries: plan?.queries ?? [],
     readsTitle: s.readsTitle(reads.tried),
     reads: live.blocks.flatMap(({ blockId, block: b }) => {
       if (b.type !== 'store_read') return [];
       const state =
-        b.failure === undefined
-          ? worded(s.readState, b.state, t.statusUnknown)
-          : worded(s.readFailed, b.failure, s.readState.failed ?? t.statusUnknown);
+        b.state === 'reading' && live.broken !== null
+          ? { text: s.readUnfollowed, code: null }
+          : b.failure === undefined
+            ? worded(s.readState, b.state, t.statusUnknown)
+            : worded(s.readFailed, b.failure, s.readState.failed ?? t.statusUnknown);
       const vendor = b.wallVendor === null ? '' : ` (${b.wallVendor})`;
       return [
         {

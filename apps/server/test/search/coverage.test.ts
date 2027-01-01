@@ -2,13 +2,242 @@
 // search path (prices are integer minor units in their listing's currency, never converted or
 // defaulted; ranking is code; unknown is a value), and the bounds on how much runs at once.
 import { schema } from '@agentic-dasher/db';
+import { CoverageRecord } from '@agentic-dasher/shared';
+import {
+  createWebSearch,
+  memoryBucketStore,
+  memoryQueryCache,
+  memoryRediscoveryLedger,
+} from '@agentic-dasher/sources';
 import { afterEach, describe, expect, it } from 'vitest';
+import { soundCoverage } from '../../src/search/pipeline.ts';
 import { insertStore } from '../sweep/harness.ts';
 import { hits, SEC, World } from './harness.ts';
 
 const ENGINE = 'searxng:duckduckgo';
 const page = (host: string) => `https://${host}.example.ca/products/widget-pro`;
 type Source = Record<string, unknown>;
+
+describe('what the schema refuses of a record (P2-V3-f1, P2-V3-f2)', () => {
+  const asked = {
+    enabled: true,
+    attempted: true,
+    completed: true,
+    walled: false,
+    timedOut: false,
+    foundUnverified: 1,
+    verified: 2,
+  };
+  const dropped = {
+    not_a_link: 0,
+    duplicate: 1,
+    denied_host: 0,
+    not_a_product_page: 0,
+    per_host_cap: 0,
+    host_cap: 0,
+  };
+  const offers = {
+    other_currency: 1,
+    no_link: 0,
+    no_title: 0,
+    duplicate: 0,
+    over_cap: 0,
+    malformed: 0,
+    not_a_link: 0,
+    per_host_cap: 0,
+  };
+  const answer = { asked: 20, products: 4, total: 20, offers: 4, dropped: offers, handedOn: 3 };
+  const catalog = { kind: 'catalog', ...asked } as const;
+  const web = { kind: 'web_search', engine: 'duckduckgo', ...asked } as const;
+  const open = {
+    kind: 'store',
+    host: 'a.example.ca',
+    storeId: 1,
+    ...asked,
+    completed: false,
+  } as const;
+  const shut = { ...open, host: 'b.example.ca', completed: true } as const;
+  const whole: CoverageRecord = {
+    sources: [
+      { ...catalog, answer },
+      { ...web, droppedHits: dropped },
+      { ...open, readFailures: ['empty'] },
+      shut,
+    ],
+    modelSteps: [{ step: 'judge', ended: 'cut' }],
+  };
+  const sound = (record: CoverageRecord) => {
+    const parts: string[] = [];
+    const kept = soundCoverage(record, (part) => parts.push(part));
+    return { kept, parts };
+  };
+
+  it('leaves a record the schema takes as it is', () => {
+    expect(sound(whole)).toStrictEqual({ kept: whole, parts: [] });
+    expect(sound({ sources: [shut] })).toEqual({ kept: { sources: [shut] }, parts: [] });
+    expect(sound({ sources: [] })).toEqual({ kept: { sources: [] }, parts: [] });
+  });
+
+  it('leaves out that part alone, says which, and the schema takes the rest', () => {
+    const [ofCatalog, ofWeb, ofOpen, ofShut] = whole.sources as [never, never, never, never];
+    const lost = { step: 'judge', ended: 'cut' } as const;
+    const cases: [string, CoverageRecord, CoverageRecord][] = [
+      [
+        'answer',
+        { ...whole, sources: [{ ...catalog, answer: { ...answer, handedOn: 4 } }, ofWeb, ofOpen] },
+        { ...whole, sources: [catalog, ofWeb, ofOpen] },
+      ],
+      [
+        'droppedHits',
+        {
+          ...whole,
+          sources: [ofCatalog, { ...web, droppedHits: { ...dropped, host_cap: -1 } }, ofOpen],
+        },
+        { ...whole, sources: [ofCatalog, web, ofOpen] },
+      ],
+      [
+        // A store that completed has no failed read.
+        'readFailures',
+        { ...whole, sources: [ofCatalog, { ...shut, readFailures: ['empty'] }, ofOpen] },
+        { ...whole, sources: [ofCatalog, ofShut, ofOpen] },
+      ],
+      ['modelSteps', { ...whole, modelSteps: [lost, lost] }, { sources: whole.sources }],
+    ];
+    for (const [part, refused, left] of cases) {
+      expect(CoverageRecord.safeParse(refused).success, part).toBe(false);
+      expect(sound(refused), part).toStrictEqual({ kept: left, parts: [part] });
+      expect(CoverageRecord.safeParse(left).success, part).toBe(true);
+    }
+  });
+
+  it('leaves out a source with a required field refused, says how many, and blames no part', () => {
+    const [ofCatalog, ofWeb, ofOpen, ofShut] = whole.sources as [never, never, never, never];
+    const minus = { foundUnverified: -1 };
+    const cases: [string, CoverageRecord['sources'], CoverageRecord['sources']][] = [
+      ['a store', [ofCatalog, ofWeb, ofOpen, { ...shut, ...minus }], [ofCatalog, ofWeb, ofOpen]],
+      // Its optional part is sound, and is not named.
+      ['beside a sound part', [{ ...catalog, answer, ...minus }, ofWeb, ofShut], [ofWeb, ofShut]],
+      [
+        'beside a refused part',
+        [{ ...catalog, answer: { ...answer, handedOn: 4 }, ...minus }, ofWeb, ofShut],
+        [ofWeb, ofShut],
+      ],
+      ['of no kind', [{ ...shut, kind: 'shop' } as never, ofShut], [ofShut]],
+      ['named twice', [ofCatalog, ofShut, { ...shut, verified: 0 }], [ofCatalog, ofShut]],
+    ];
+    for (const [name, sources, left] of cases) {
+      const refused = { ...whole, sources };
+      expect(CoverageRecord.safeParse(refused).success, name).toBe(false);
+      const kept = { ...whole, sources: left, sourcesLeftOut: 1 };
+      expect(sound(refused), name).toStrictEqual({ kept, parts: [] });
+      expect(CoverageRecord.safeParse(kept).success, name).toBe(true);
+    }
+    const none = sound({
+      sources: [
+        { ...shut, ...minus },
+        { ...open, ...minus },
+      ],
+    });
+    expect(none).toStrictEqual({ kept: { sources: [], sourcesLeftOut: 2 }, parts: [] });
+  });
+
+  it('leaves out engines, the last first, when there are more sources than it holds', () => {
+    const engines = Array.from({ length: 498 }, (_, i) => ({ ...web, engine: `e${i}` }));
+    const others = [open, shut, { kind: 'marketplace', adapterId: 'kijiji', ...asked } as const];
+    const { kept, parts } = sound({ sources: [catalog, ...engines, ...others] });
+    expect(kept).toStrictEqual({
+      sources: [catalog, ...engines.slice(0, 496), ...others],
+      sourcesLeftOut: 2,
+    });
+    expect(parts).toEqual([]);
+    expect(CoverageRecord.safeParse(kept).success).toBe(true);
+  });
+});
+
+describe('a search whose web answers name very many engines (P2-V3-f2)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+  const names = (n: number, of: string) => Array.from({ length: n }, (_, i) => `${of}${i}`);
+
+  it.each([486, 495])('ends, with every shop in its record, at %i of them', async (n) => {
+    w = new World();
+    const engines = ['duckduckgo', ...names(n - 1, 'e')].map((e) => ({
+      ...{ engine: `searxng:${e}`, provider: 'searxng', status: 'answered' as const },
+      ...{ reason: null, hits: 1, backoffUntil: null },
+    }));
+    w.webAnswers.set('Widget Pro', {
+      outcome: { hits: hits(ENGINE, page('a'), page('b')), engines },
+    });
+    const svc = w.build({ catalog: null });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
+    if (!started.ok) throw new Error('not started');
+    const id = started.searchRunId;
+    await w.finish(id);
+    expect(w.run(id)?.status).toBe('completed');
+    const record = CoverageRecord.parse(w.run(id)?.coverage);
+    // Beside the engines: the Catalog, two shops, seven marketplaces.
+    const over = Math.max(0, n + 10 - 500);
+    expect(record.sources).toHaveLength(n + 10 - over);
+    expect(record.sources.filter((s) => s.kind === 'store')).toHaveLength(2);
+    expect(record.sources.filter((s) => s.kind === 'marketplace')).toHaveLength(7);
+    expect(record.sourcesLeftOut).toBe(over || undefined);
+    expect(w.logs.filter((l) => l.event.startsWith('coverage_'))).toEqual(
+      over === 0
+        ? []
+        : [{ level: 'error', event: 'coverage_sources_left_out', searchRunId: id, count: over }],
+    );
+  });
+
+  it('leaves out no shop when every arm gives as many as it can', async () => {
+    w = new World();
+    const shops = { web: names(40, 'web'), lead: names(100, 'lead'), known: names(15, 'known') };
+    w.catalogLeads(shops.lead.map((h) => ({ url: page(h) })));
+    w.directoryStores = shops.known.map((h, i) => ({
+      ...{ storeId: i + 1, host: `${h}.example.ca`, marketPrefix: '' },
+    }));
+    for (const h of shops.known) {
+      const urls = [page(`${h}-x`), page(`${h}-y`)];
+      w.directoryAnswers.set(`${h}.example.ca`, { report: { state: 'answered', urls } });
+    }
+    let asked = 0;
+    const webSearch = createWebSearch({
+      providers: [
+        {
+          id: 'searxng-external',
+          engines: ['duckduckgo'],
+          // Each of the two queries is answered by 5,000 engines of its own.
+          query: async () => {
+            const own = names(5_000, `q${asked++}-`);
+            const hit = (h: string, i: number) => ({
+              ...{ url: page(h), title: 'Widget Pro', snippet: '', engine: own[4_999 - i] ?? '' },
+            });
+            return {
+              ok: true,
+              hits: shops.web.map(hit),
+              engines: own.map((engine) => ({ engine, status: 'answered' as const, hits: 1 })),
+            };
+          },
+        },
+      ],
+      buckets: memoryBucketStore(),
+      cache: memoryQueryCache(),
+      rediscovery: memoryRediscoveryLedger(),
+      now: w.clock.now,
+    });
+    const svc = w.build({ catalog: w.catalog(), directory: w.directory, webSearch });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    expect(asked).toBe(2);
+    const record = CoverageRecord.parse(w.run(started.searchRunId)?.coverage);
+    const of = (kind: string) => record.sources.filter((s) => s.kind === kind).length;
+    // The web's 25 shops, 100 leads, and 15 known shops whose results are at two more each.
+    expect(of('store')).toBe(25 + 100 + 15 * 3);
+    expect(of('web_search')).toBe(2 * 50 + 1);
+    expect(record.sourcesLeftOut).toBeUndefined();
+    expect(w.logs.filter((l) => /^coverage_|^hits_/.test(l.event))).toEqual([]);
+  });
+});
 
 describe('the coverage record (S§2.8)', () => {
   let w: World;

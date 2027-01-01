@@ -271,27 +271,49 @@ it('the watch page says "awaiting delivery" while another channel still waits, u
   expect(await page()).toBe('unanswered');
 });
 
-describe('only an end without an answer lifts the hold, while a bad channel still waits', () => {
-  const cases = [
-    { what: 'the well channel refused the alert with 400', refusal: 400 },
-    { what: 'the well channel refused the alert with 401', refusal: 401 },
-    { what: 'the well channel was added after the alert', refusal: null },
-  ] as const;
-  it.each(cases)('$what: a later deal that is not lower is held, a lower one told', async (c) => {
-    if (c.refusal !== null) channel('phone');
-    const hook = channel('hook');
-    answer = (name) => (name === 'hook' ? 500 : (c.refusal ?? 200));
+it('beside a bad channel that alone has the alert, a later deal that is not lower is held', async () => {
+  const hook = channel('hook');
+  answer = (name) => (name === 'hook' ? 500 : 200);
+  await reads(2, 9_000);
+  channel('phone');
+  other('hello');
+  await reads(26, 10_000); // past the 12 h
+  await reads(4, 9_300);
+  expect(sent.filter((s) => s.channel === 'phone' && s.answer === 200)).toHaveLength(1);
+  expect(alerts()).toHaveLength(1);
+  expect(waitingOn(hook)).toContain(alerts()[0]?.id);
+  await reads(2, 8_500);
+  expect(told('phone')).toEqual(['85.00']);
+});
+
+// P2-S32: the refusal is the end of the alert there, whatever the other channel still waits for.
+describe.each([400, 401] as const)('the phone refuses for good (%s) beside a bad channel', (no) => {
+  let hook: number;
+  beforeEach(async () => {
+    channel('phone');
+    hook = channel('hook');
+    answer = (name) => (name === 'hook' ? 500 : no);
     await reads(2, 9_000);
-    if (c.refusal === null) channel('phone');
-    answer = (name) => (name === 'hook' ? 500 : 200);
-    other('hello');
-    await reads(26, 10_000); // past the 12 h
-    await reads(4, 9_300);
-    expect(sent.filter((s) => s.channel === 'phone' && s.answer === 200)).toHaveLength(1);
     expect(alerts()).toHaveLength(1);
-    expect(waitingOn(hook)).toContain(alerts()[0]?.id);
-    await reads(2, 8_500);
-    expect(told('phone')).toEqual(['85.00']);
+  });
+
+  it('for 12 h only a lower price is told, then any deal', async () => {
+    answer = (name) => (name === 'hook' ? 500 : 200);
+    await reads(4, 9_300);
+    expect(alerts()).toHaveLength(1);
+    await reads(22, 10_000);
+    await reads(4, 9_300);
+    expect(told('phone')).toEqual(['93.00']);
+    expect(waitingOn(hook)).toEqual(alerts().map((e) => e.id));
+  });
+
+  it('while it lasts, the other channel keeps one message a price', async () => {
+    await reads(80, 9_000);
+    expect(alerts().length).toBeGreaterThan(2);
+    expect(waitingOn(hook)).toEqual([alerts().at(-1)?.id]);
+    answer = () => 200;
+    await reads(3, 9_000);
+    expect(told('hook')).toEqual(['90.00']);
   });
 });
 

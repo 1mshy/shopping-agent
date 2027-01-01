@@ -448,6 +448,9 @@ export const rows = {
     breakerOpenUntil: null,
     // Migration 0013: nothing known of where the record came from.
     recordMeta: null,
+    // Migration 0022: a call worked, and the health job has yet to say that it is back.
+    workedAt: T1,
+    health: { down: false, reason: null, since: T1, told: true },
   } satisfies typeof schema.llmEndpoint.$inferInsert,
   /** A fast search saved first (S§2.9), then run to its end under the CA market. */
   searchRun: {

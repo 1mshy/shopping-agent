@@ -4,7 +4,7 @@
 // (the price hints are handed the source's) and no network. Reply text is data (S§2.7): it is parsed with the bounded reader and nothing in it
 // is evaluated; amounts are read from their digits and never pass through a float (S§2.2).
 import type { GLOBAL_CATALOG_ENDPOINT, GlobalCatalogSearch } from '@agentic-dasher/fetch';
-import type { MinorUnitCurrency } from '@agentic-dasher/shared';
+import type { CatalogOfferDropReason, MinorUnitCurrency } from '@agentic-dasher/shared';
 import {
   asArray,
   asBoolean,
@@ -33,9 +33,12 @@ export const CATALOG_ENDPOINT: typeof GLOBAL_CATALOG_ENDPOINT =
 export const AGENT_PROFILE_URL =
   'https://cdn.jsdelivr.net/gh/1mshy/shopping-agent@agent-profile-v1/lab/catalog/agent-profile.json';
 
-/** Results asked for in a fast search (S§5.6 step 2). */
+/**
+ * Results asked for in a fast search (S§5.6 step 2). Shopify cuts the page of a request without
+ * credentials to 10 and says so (`pagination_limit_clamped`, seen 2026-12-29, S§5.3).
+ */
 export const CATALOG_DEFAULT_LIMIT = 20;
-/** Shopify's maximum page size ([GC] pagination). */
+/** Shopify's documented maximum page size ([GC] pagination); see `CATALOG_DEFAULT_LIMIT`. */
 export const CATALOG_MAX_LIMIT = 50;
 /** The longest reply text read; packages/fetch's byte cap already holds replies under it. */
 const READ_MAX_LENGTH = 2 * 1024 * 1024;
@@ -73,7 +76,7 @@ export const CATALOG_DROP_REASONS = [
   'over_cap',
   /** A product or variant that is not a JSON object. */
   'malformed',
-] as const;
+] as const satisfies readonly CatalogOfferDropReason[];
 export type CatalogDropReason = (typeof CATALOG_DROP_REASONS)[number];
 export type CatalogDropCounts = Readonly<Record<CatalogDropReason, number>>;
 
@@ -131,7 +134,8 @@ export function catalogSearchValue(query: CatalogQuery, profileUrl: string): Glo
 
 /** What a reply says, before any lead is made of it. */
 export type CatalogReply =
-  | { readonly kind: 'products'; readonly products: JsonArray }
+  /** `total`: how many products the Catalog says it has for the query; null when it does not. */
+  | { readonly kind: 'products'; readonly products: JsonArray; readonly total: number | null }
   /**
    * A JSON-RPC error: the code, the UCP code in `error.data.code` (lower case; null unless it is
    * a plain code, see `codeOf`), whether `error.data` was there at all (and not null), and a retry
@@ -273,9 +277,9 @@ export function readReply(text: string, contentType: string | null): CatalogRepl
     };
   }
   const products = asArray(getPath(payload, 'products'));
-  return products === null
-    ? { kind: 'invalid', detail: 'no products array' }
-    : { kind: 'products', products };
+  if (products === null) return { kind: 'invalid', detail: 'no products array' };
+  const total = integerOf(getPath(payload, 'pagination', 'total_count'));
+  return { kind: 'products', products, total: total !== null && total >= 0 ? total : null };
 }
 
 /**
@@ -349,6 +353,10 @@ export function leadsOf(
       continue;
     }
     const rows = asArray(getPath(product, 'variants'));
+    // Read once a product: its offers may be many, and its title and link long.
+    const title = asString(getPath(product, 'title'))?.trim();
+    const productUrl = asString(getPath(product, 'url'));
+    const productLink = linkOf(productUrl);
     for (const row of rows?.length ? rows : [null]) {
       if (row !== null && asObject(row) === null) {
         dropped.malformed += 1;
@@ -361,13 +369,13 @@ export function leadsOf(
         dropped.other_currency += 1;
         continue;
       }
-      const outbound = asString(getPath(row, 'url')) ?? asString(getPath(product, 'url'));
-      const link = linkOf(outbound);
+      const own = asString(getPath(row, 'url'));
+      const outbound = own ?? productUrl;
+      const link = own === null ? productLink : linkOf(own);
       if (outbound === null || link === null) {
         dropped.no_link += 1;
         continue;
       }
-      const title = asString(getPath(product, 'title'))?.trim();
       if (!title) {
         dropped.no_title += 1;
         continue;

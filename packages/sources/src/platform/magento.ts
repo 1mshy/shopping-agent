@@ -59,6 +59,7 @@ import {
   selectorIsEmpty,
   selectorOptions,
   selectVariant,
+  textKey,
   thrownFailure,
   type VariantView,
   variantRecord,
@@ -280,8 +281,14 @@ function priced(
 
 interface VariantEntry {
   readonly product: JsonObject;
-  /** Attribute code to the value's label. */
-  readonly attributes: readonly (readonly [string, string])[];
+  readonly attributes: readonly VariantAttribute[];
+}
+
+/** One option of a variant: the attribute's code, that code as it is compared, the value's label. */
+interface VariantAttribute {
+  readonly code: string;
+  readonly key: string;
+  readonly label: string;
 }
 
 function configurable(
@@ -303,24 +310,40 @@ function configurable(
   for (const v of asArray(getField(item, 'variants')) ?? []) {
     const product = asObject(getField(asObject(v), 'product'));
     if (product === null) continue;
-    const attributes: [string, string][] = [];
+    const attributes: VariantAttribute[] = [];
     for (const a of (asArray(getField(asObject(v), 'attributes')) ?? []).slice(0, 32)) {
       const code = cleanText(asString(getField(asObject(a), 'code')), 100);
       const label = cleanText(asString(getField(asObject(a), 'label')), 200);
-      if (code !== null && label !== null) attributes.push([code, label]);
+      if (code !== null && label !== null) attributes.push({ code, key: textKey(code), label });
     }
     entries.push({ product, attributes });
   }
-  const codeFor = (name: string): string =>
-    options.find((o) => (o.label !== null && sameText(o.label, name)) || sameText(o.code, name))
-      ?.code ?? name;
+  // Each option's place by its code as compared, the first of two alike.
+  const places = new Map<string, number>();
+  for (const [i, option] of options.entries()) {
+    const key = textKey(option.code);
+    if (!places.has(key)) places.set(key, i);
+  }
+  // The code an asked name stands for, as compared: looked up once for all the variants.
+  const asked = new Map<string, string>();
+  const keyFor = (name: string): string => {
+    let key = asked.get(name);
+    if (key === undefined) {
+      const option = options.find(
+        (o) => (o.label !== null && sameText(o.label, name)) || sameText(o.code, name),
+      );
+      key = textKey(option?.code ?? name);
+      asked.set(name, key);
+    }
+    return key;
+  };
   const views: VariantView[] = entries.map((entry) => ({
     id: idText(getField(entry.product, 'id')),
     sku: cleanText(asString(getField(entry.product, 'sku')), 256),
     matchesOption(name, value) {
-      const code = codeFor(name);
-      const pair = entry.attributes.find(([c]) => sameText(c, code));
-      return pair !== undefined && sameText(pair[1], value);
+      const key = keyFor(name);
+      const attribute = entry.attributes.find((a) => a.key === key);
+      return attribute !== undefined && sameText(attribute.label, value);
     },
   }));
   const selection = selectVariant(views, request.variant, null);
@@ -342,7 +365,7 @@ function configurable(
   };
   const named = entries.map((entry) => ({
     selector: entrySelector(entry),
-    label: entryLabel(entry, options),
+    label: entryLabel(entry, places),
   }));
   let index: number;
   let readVariants: ReadVariants | undefined;
@@ -393,8 +416,8 @@ function configurable(
   }
   const entry = entries[index] as VariantEntry;
   const variant = variantRecord(
-    entry.attributes.map(([code, label]) => [
-      options.find((o) => sameText(o.code, code))?.label ?? code,
+    entry.attributes.map(({ code, key, label }) => [
+      options[places.get(key) ?? -1]?.label ?? code,
       label,
     ]),
   );
@@ -430,17 +453,12 @@ function entrySelector(entry: VariantEntry): VariantSelector | null {
   return id === null ? null : { variantId: id };
 }
 
-/** How the store names a variant: its option labels ("Black / S"). */
-function entryLabel(
-  entry: VariantEntry,
-  options: readonly { code: string; label: string | null }[],
-): string | null {
-  const ordered = [...entry.attributes].sort(
-    (a, b) =>
-      options.findIndex((o) => sameText(o.code, a[0])) -
-      options.findIndex((o) => sameText(o.code, b[0])),
-  );
-  return ordered.length > 0 ? ordered.map(([, label]) => label).join(' / ') : null;
+/** How the store names a variant: its option labels in the options' order ("Black / S"). */
+function entryLabel(entry: VariantEntry, places: ReadonlyMap<string, number>): string | null {
+  const ordered = entry.attributes
+    .map(({ key, label }) => ({ place: places.get(key) ?? -1, label }))
+    .sort((a, b) => a.place - b.place);
+  return ordered.length > 0 ? ordered.map(({ label }) => label).join(' / ') : null;
 }
 
 async function read(request: ReadRequest, context: ReaderContext): Promise<ReaderOutcome> {

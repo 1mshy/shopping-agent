@@ -34,7 +34,7 @@ import {
   runKey,
   THIS_PROCESS,
 } from './process.ts';
-import type { RunDetail } from './store.ts';
+import { endpointOf, type RunDetail } from './store.ts';
 import { briefly } from './tx.ts';
 
 export { INTERRUPTED, RELEASED };
@@ -114,6 +114,7 @@ export function closeAbandonedRuns(options: RepairOptions): RepairResult {
         .get();
       const endedMs = Math.max(nowMs, ms(row.startedAt), last?.endedAt ? ms(last.endedAt) : 0);
       const reason: RunDetail = {
+        ...endpointOf(detail),
         error: process.released.has(key) ? RELEASED : INTERRUPTED,
         ...(typeof detail.instance === 'string' ? { instance: detail.instance } : {}),
         totals: TOTALS_UNKNOWN,

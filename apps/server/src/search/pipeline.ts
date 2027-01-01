@@ -81,11 +81,14 @@ import {
   TOO_MANY_REDIRECTS,
 } from '@agentic-dasher/fetch';
 import {
+  type CatalogAnswer,
   type ClarifyRecord,
-  type CoverageRecord,
-  type CoverageSource,
+  CoverageRecord,
+  CoverageSource,
+  coverageSourceKey,
   type FetchOutcome,
   type LostStep,
+  MAX_COVERAGE_SOURCES,
   type OnlyPastedReason,
   SearchIntent,
   STORE_READ_FAILURES,
@@ -731,22 +734,36 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
   }
 
+  /** What the Catalog answered and what became of each offer (P2-V3); null: no answer. */
+  let catalogAnswer: CatalogAnswer | null = null;
   const lostSteps: LostStep[] = [];
   /** A model step that was due and gave no answer: cut when the run is by now, else failed. */
   const lost = (step: LostStep['step']) =>
     lostSteps.push({ step, ended: cutNow() ? 'cut' : 'failed' });
 
-  /** The record as it stands: its sources, why reads at a store failed, and the steps lost. */
+  /**
+   * The record as it stands: its sources, what the Catalog answered, why reads at a store failed, and
+   * the steps lost. What the schema refuses of it is left out and logged (P2-V3-f1, P2-V3-f2).
+   */
   function recordNow(): CoverageRecord {
     const { sources } = finalCoverage(coverageRecord(state), deps.catalog !== null);
-    return {
+    const whole: CoverageRecord = {
       sources: sources.map((s) => {
+        if (s.kind === 'catalog' && catalogAnswer !== null) return { ...s, answer: catalogAnswer };
         const failures = s.kind === 'store' ? hosts.get(s.host)?.failures : undefined;
         if (s.kind !== 'store' || !failures?.size) return s;
         return { ...s, readFailures: STORE_READ_FAILURES.filter((f) => failures.has(f)) };
       }),
       ...(lostSteps.length > 0 ? { modelSteps: lostSteps } : {}),
     };
+    const sound = soundCoverage(whole, (part) =>
+      log({ level: 'error', event: 'coverage_part_refused', searchRunId, part }),
+    );
+    const count = sound.sourcesLeftOut;
+    if (count !== undefined) {
+      log({ level: 'error', event: 'coverage_sources_left_out', searchRunId, count });
+    }
+    return sound;
   }
 
   let intent: SearchIntent | null = null;
@@ -928,17 +945,37 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       if (c.walled) feed({ type: 'source_walled', source: CATALOG });
       if (c.completed) feed({ type: 'source_completed', source: CATALOG });
       if (c.timedOut) feed({ type: 'source_timed_out', source: CATALOG });
-      if (outcome.kind !== 'leads') return;
+      if (c.returned === null) return;
+      const dropped = { ...c.dropped, not_a_link: 0, per_host_cap: 0 };
+      const handedOn = new Set<string>();
       const perHost = new Map<string, number>();
-      for (const lead of outcome.leads) {
+      const leads = outcome.kind === 'leads' ? outcome.leads : [];
+      for (const lead of leads) {
         const url = link(lead.readUrl);
-        if (url === null) continue;
+        if (url === null) {
+          dropped.not_a_link += 1;
+          continue;
+        }
         const host = storefrontOf(url).host;
         const n = perHost.get(host) ?? 0;
-        if (n >= STORE_SEARCH_LINKS) continue;
+        if (n >= STORE_SEARCH_LINKS) {
+          dropped.per_host_cap += 1;
+          continue;
+        }
         perHost.set(host, n + 1);
-        add(url, CATALOG);
+        const e = add(url, CATALOG);
+        if (e === null) dropped.not_a_link += 1;
+        else if (handedOn.has(e.key)) dropped.duplicate += 1;
+        else handedOn.add(e.key);
       }
+      const atSource = Object.values(c.dropped).reduce((sum, count) => sum + count, 0);
+      catalogAnswer = {
+        asked: CATALOG_SEARCH_LIMIT,
+        ...c.returned,
+        offers: leads.length + atSource,
+        dropped,
+        handedOn: handedOn.size,
+      };
     }
 
     function engineEvents(report: EngineReport): void {
@@ -1457,6 +1494,62 @@ function valuesOfResult(segments: readonly SummarySegment[], result: SearchResul
         return counts.has(s.n);
     }
   });
+}
+
+const OPTIONAL_PARTS = ['answer', 'droppedHits', 'readFailures'] as const;
+type OptionalPart = (typeof OPTIONAL_PARTS)[number] | 'modelSteps';
+
+/**
+ * The source as the schema takes it: whole, or without its optional part (it has at most one), which
+ * is named to `leftOut` only when it alone was at fault; null when the rest is refused too.
+ */
+function soundSource(
+  source: CoverageSource,
+  leftOut: (part: OptionalPart) => void,
+): CoverageSource | null {
+  if (CoverageSource.safeParse(source).success) return source;
+  const part = OPTIONAL_PARTS.find((p) => p in source);
+  if (part === undefined) return null;
+  const { [part]: _, ...rest } = source as CoverageSource & Record<typeof part, unknown>;
+  if (!CoverageSource.safeParse(rest).success) return null;
+  leftOut(part);
+  return rest as CoverageSource;
+}
+
+/**
+ * The record without what its schema refuses. One that does not validate cannot be written with the
+ * run's end, which would leave the search open, so a fault costs the least it can: an optional part,
+ * named to `leftOut` (P2-V3-f1), else its source (P2-V3-f2). Past the most the record holds, engine
+ * names go first, the last of them before the others: an instance chooses those, and what a person is
+ * shown counts the shops. `sourcesLeftOut` says how many sources went.
+ */
+export function soundCoverage(
+  record: CoverageRecord,
+  leftOut: (part: OptionalPart) => void,
+): CoverageRecord {
+  const valid = new Map<string, CoverageSource>();
+  for (const whole of record.sources) {
+    const source = soundSource(whole, leftOut);
+    if (source === null) continue;
+    const key = coverageSourceKey(source);
+    if (!valid.has(key)) valid.set(key, source);
+  }
+  let sources = [...valid.values()];
+  if (sources.length > MAX_COVERAGE_SOURCES) {
+    const isEngine = (s: CoverageSource) => s.kind === 'web_search';
+    const byNeed = [...sources.filter((s) => !isEngine(s)), ...sources.filter(isEngine)];
+    const kept = new Set(byNeed.slice(0, MAX_COVERAGE_SOURCES));
+    sources = sources.filter((s) => kept.has(s));
+  }
+  const { modelSteps } = record;
+  const stepsSound = CoverageRecord.shape.modelSteps.safeParse(modelSteps).success;
+  if (!stepsSound) leftOut('modelSteps');
+  const missing = record.sources.length - sources.length;
+  return {
+    sources,
+    ...(stepsSound && modelSteps !== undefined ? { modelSteps } : {}),
+    ...(missing > 0 ? { sourcesLeftOut: missing } : {}),
+  };
 }
 
 /** The record with the sources this build never asks: the Catalog switched off, marketplaces. */

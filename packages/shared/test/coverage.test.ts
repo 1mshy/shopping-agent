@@ -106,6 +106,13 @@ describe('CoverageRecord (S§2.8)', () => {
     expectRefused(CoverageRecord, one(idle), 'sources.0.readFailures');
   });
 
+  it('says how many sources it leaves out, when it does', () => {
+    expectValid(CoverageRecord, { ...record, sourcesLeftOut: 1 });
+    for (const n of [0, -1, 1.5, '1', null]) {
+      expectRefused(CoverageRecord, { ...record, sourcesLeftOut: n }, 'sourcesLeftOut');
+    }
+  });
+
   it('names the model steps that gave no answer, each once', () => {
     const record = (modelSteps: unknown) => ({ sources: [], modelSteps });
     const cut = { step: 'judge', ended: 'cut' };
@@ -115,6 +122,39 @@ describe('CoverageRecord (S§2.8)', () => {
     expectRefused(CoverageRecord, record([{ ...cut, ended: 'answered' }]), 'modelSteps.0.ended');
     expectRefused(CoverageRecord, record([{ ...cut, step: 'chat' }]), 'modelSteps.0.step');
     expectRefused(CoverageRecord, record([{ ...cut, error: 'x' }]), 'modelSteps.0');
+  });
+
+  it('says what became of every offer the Catalog returned (P2-V3)', () => {
+    const dropped = {
+      other_currency: 4,
+      no_link: 0,
+      no_title: 0,
+      duplicate: 0,
+      over_cap: 0,
+      malformed: 0,
+      not_a_link: 0,
+      per_host_cap: 1,
+    };
+    const answer = { asked: 20, products: 10, total: 20, offers: 10, dropped, handedOn: 5 };
+    const one = (o: object, answered: object = answer) => ({
+      sources: [{ ...record.sources[0], answer: answered, ...o }],
+    });
+    expectValid(CoverageRecord, one({}));
+    expectValid(CoverageRecord, one({}, { ...answer, total: null }));
+    // Every offer is either handed on or dropped for a reason.
+    expectRefused(CoverageRecord, one({}, { ...answer, handedOn: 6 }), 'sources.0.answer');
+    const { per_host_cap: _, ...seven } = dropped;
+    expectRefused(
+      CoverageRecord,
+      one({}, { ...answer, dropped: seven }),
+      'sources.0.answer.dropped.per_host_cap',
+    );
+    const extra = { ...answer, dropped: { ...dropped, dear: 0 } };
+    expectRefused(CoverageRecord, one({}, extra), 'sources.0.answer.dropped');
+    const idle = { attempted: false, completed: false, ...counts };
+    expectRefused(CoverageRecord, one(idle), 'sources.0.answer');
+    // It is the Catalog's alone.
+    expectRefused(CoverageRecord, { sources: [{ ...store, answer }] }, 'sources.0');
   });
 
   it('lists each source once and identifies it properly', () => {

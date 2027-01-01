@@ -61,21 +61,26 @@
 //                            attempt before this read failed: listing_check.last_error was set, at
 //                            listing_check.last_read_at, in the state before this read was applied
 //                            (check.ts writes listing_check only after evaluation, so the marker is
-//                            still there when a crashed evaluation is resumed).
+//                            still there when a crashed evaluation is resumed). Only that last
+//                            failure is known, however many there were. The confirmation of a drop
+//                            passes over it when the prices around it agree within 1% (core
+//                            `readToConfirmAgainst`); the restock rule reads it as before.
 //   lastAcceptedPriceAlert   notify `lastAcceptedAlert(kind price_drop)`: price and acceptedAt.
 //   Then: a drop alone (no target reached), from no price the owner confirmed, is told only where the
 //   listing was dearer at an earlier of these reads in the condition it has now
 //   (wasDearerInItsCondition; what was stated before them comes from the look-up of the reference).
 //   And the outlier rule (assessOutlier over the confirmed listings of the same currency and
 //   condition, their latest priced observations, market = the user's country): an outlier needs the
-//   read before it to be an observation that confirmOutlierRead confirms (within 1%, same path and
-//   rung). And an alert already on its way holds a repeat: while the watch's newest price event is
-//   awaiting delivery, a new one is recorded only for a price below it. One that ended without an
-//   answer on a push channel is not on its way, also while another channel still waits (recordAlert).
+//   last good read before it (`readToConfirmAgainst` again, a failed read passed over) to be one
+//   that confirmOutlierRead confirms (within 1%, same path and rung). And an alert already on its
+//   way holds a repeat: while the watch's newest price event is awaiting delivery, a new one is
+//   recorded only for a price below it. One that ended without an answer on a push channel is not on
+//   its way, also while another channel still waits, nor is one refused there for good (recordAlert).
 //
 // evaluateRestock (restock.ts), when watch.restock_enabled_at is set:
 //   watch.currency, targetPrice   as above; restockRuleOnSince = watch.restock_enabled_at;
-//   coverage                 the highest transition observation id covered for each listing,
+//   coverage                 the highest transition observation id covered for each listing by an
+//                            alert that was not withdrawn (it also covers the other listings' returns),
 //                            including the bounded legacy watermark at upgrade; or, when higher,
 //                            what the rule passed over while the listing was held for its condition
 //                            (watch_listing.restock_held_through, written here).
@@ -97,6 +102,7 @@ import {
   type ReferenceLatestRead,
   type ReferenceListing,
   type RestockListing,
+  readToConfirmAgainst,
   wasDearerInItsCondition,
 } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
@@ -114,8 +120,10 @@ import {
   gatingDeliveries,
   holdStatus,
   lastAcceptedAlert,
+  lastStandingAlert,
   recordEventInTransaction,
   replaceWaiting,
+  withdrawnEvent,
 } from '../notify/index.ts';
 import { conditionHoldOf } from './condition.ts';
 import { identityOf, type ListingIdentityVerdict, type VerdictVersions } from './identity.ts';
@@ -125,7 +133,6 @@ import {
   activeTrackingWatchIds,
   historyOf,
   immediate,
-  latestEventOf,
   latestObservation,
   latestPricedIn,
   type Member,
@@ -764,8 +771,8 @@ function outlierCheck(
   if (!judged.ok) return 'outlier_not_judged';
   if (!judged.value.outlier) return null;
 
-  const before = reads[reads.length - 2];
-  if (before === undefined || before.kind !== 'observation') return 'outlier_unconfirmed';
+  const before = readToConfirmAgainst(reads);
+  if (before === undefined) return 'outlier_unconfirmed';
   const asConfirming = (r: AlertObservedRead): ConfirmingRead => ({
     id: r.observationId,
     listingId: self.listing.id,
@@ -818,7 +825,7 @@ function evaluateRestockRule(
   const bounds = db.orm.all<{ listingId: number; throughId: number }>(sql`
     select c.listing_id as listingId, max(c.through_observation_id) as throughId
     from notification_event e join restock_coverage c on c.event_id = e.id
-    where e.watch_id = ${watch.id} and e.kind = 'restock'
+    where e.watch_id = ${watch.id} and e.kind = 'restock' and not ${withdrawnEvent(sql.raw('e.id'))}
     group by c.listing_id`);
   const covered = new Map(bounds.map((b) => [b.listingId, b.throughId]));
   const listings: RestockListing[] = members
@@ -907,9 +914,10 @@ function evaluateRestockRule(
  * read. One that ended without an answer may have arrived, so after that time too its own price is
  * not told again, as with an accepted alert (`unchanged_price`), until the channel has accepted
  * another message: then the alert may as well have been lost. Any other price is. With several push
- * channels one that ended so is enough, whatever still waits on another. What is recorded takes the
- * place of an older alert at the same price that still waits on a channel. A restock is never
- * held here: a restock decision is a new out→in transition, already deduplicated against the
+ * channels one that ended is enough, in either way, whatever still waits on another. What is recorded
+ * takes the place of an older alert at the same price that still waits on a channel. An alert that was
+ * withdrawn before any push channel accepted it holds nothing: the one before it counts. A restock is
+ * never held here: a restock decision is a new out→in transition, already deduplicated against the
  * transition observations in the audit trail.
  */
 function recordAlert(
@@ -929,7 +937,7 @@ function recordAlert(
     observationId: alert.observationId,
   });
   const previous =
-    alert.kind === 'price_drop' ? latestEventOf(db, watch.id, alert.kind) : undefined;
+    alert.kind === 'price_drop' ? lastStandingAlert(db, watch.id, alert.kind) : undefined;
   if (previous !== undefined && previous.key !== key && previous.observationId !== null) {
     const status = holdStatus(gatingDeliveries(db, previous.id));
     // A push that failed for good leaves the alert `undelivered`: nothing counts as delivered, so

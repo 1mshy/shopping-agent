@@ -22,6 +22,16 @@ export interface MigrationReport {
   readonly applied: readonly number[];
 }
 
+export interface MigrateOptions {
+  /**
+   * Called once when an existing database has pending migrations, before the first of them, with its
+   * level and their versions. The write lock is held: another connection reads the database as it
+   * was, and nothing can change it. A throw leaves it unchanged and goes to the caller. VACUUM INTO
+   * does not run in a transaction, so a copy is made through a connection of its own.
+   */
+  readonly beforeApplying?: (plan: { level: number; pending: readonly number[] }) => void;
+}
+
 export type MigrationErrorCode =
   /** The database records a migration this build does not know: a newer build wrote it. */
   | 'ahead'
@@ -93,6 +103,7 @@ function checkList(migrations: readonly Migration[]): void {
 export function migrate(
   db: Database,
   migrations: readonly Migration[] = MIGRATIONS,
+  options: MigrateOptions = {},
 ): MigrationReport {
   checkList(migrations);
   const enforced =
@@ -104,7 +115,7 @@ export function migrate(
     // decide to apply the same migration.
     db.exec('BEGIN IMMEDIATE');
     try {
-      const report = applyPending(db, migrations);
+      const report = applyPending(db, migrations, options);
       db.exec('COMMIT');
       return report;
     } catch (error) {
@@ -120,7 +131,11 @@ export function migrate(
   }
 }
 
-function applyPending(db: Database, migrations: readonly Migration[]): MigrationReport {
+function applyPending(
+  db: Database,
+  migrations: readonly Migration[],
+  options: MigrateOptions,
+): MigrationReport {
   db.exec(LEDGER);
   const recorded = db.orm.all<{ version: number; name: string; checksum: string }>(
     sql`select version, name, checksum from schema_migration order by version`,
@@ -154,6 +169,9 @@ function applyPending(db: Database, migrations: readonly Migration[]): Migration
     );
   }
 
+  if (level > 0 && pending.length > 0) {
+    options.beforeApplying?.({ level, pending: pending.map((m) => m.version) });
+  }
   for (const m of pending) {
     db.exec(m.sql);
     db.orm.run(

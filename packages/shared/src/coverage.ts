@@ -107,13 +107,69 @@ function failuresNeedAnOpenAttempt(
 }
 
 /**
- * One source of a search (S§5.6 step 2). A web-search source is one engine, so an unresponsive
+ * Why an offer the Catalog returned was not handed on to be read at its shop (P2-V3). The first six
+ * are the Catalog source's own (packages/sources `CATALOG_DROP_REASONS`), the last two the search's:
+ * `not_a_link`, no address a read can be made of; `per_host_cap`, past the two listings a shop.
+ */
+export const CATALOG_OFFER_DROP_REASONS = [
+  'other_currency',
+  'no_link',
+  'no_title',
+  'duplicate',
+  'over_cap',
+  'malformed',
+  'not_a_link',
+  'per_host_cap',
+] as const;
+export type CatalogOfferDropReason = (typeof CATALOG_OFFER_DROP_REASONS)[number];
+
+/**
+ * What the Catalog answered and what became of it (P2-V3), counts only: the products asked for, those
+ * in the answer (fewer when Shopify cuts the page, as it does to 10 for a request without
+ * credentials), how many it says it has in all (null when it does not say), the offers in them, those
+ * dropped by reason, and the listings handed on to be read. Every offer is dropped or handed on; a
+ * malformed product counts as one offer.
+ */
+const CatalogAnswer = z
+  .strictObject({
+    asked: z.int().positive(),
+    products: z.int().nonnegative(),
+    total: z.int().nonnegative().nullable(),
+    offers: z.int().nonnegative(),
+    dropped: z.strictObject(
+      Object.fromEntries(
+        CATALOG_OFFER_DROP_REASONS.map((r) => [r, z.int().nonnegative()]),
+      ) as Record<CatalogOfferDropReason, z.ZodInt>,
+    ),
+    handedOn: z.int().nonnegative(),
+  })
+  .refine(
+    (a) => a.offers === a.handedOn + Object.values(a.dropped).reduce((sum, n) => sum + n, 0),
+    'every offer is dropped or handed on',
+  );
+export type CatalogAnswer = z.infer<typeof CatalogAnswer>;
+
+function answerNeedsAttempt(
+  s: { attempted: boolean; answer?: unknown },
+  ctx: z.RefinementCtx,
+): void {
+  if (s.answer !== undefined && !s.attempted) {
+    ctx.addIssue({ code: 'custom', path: ['answer'], message: 'answer needs an attempt' });
+  }
+}
+
+/**
+ * One source of a search (S§5.6 step 2). `answer` is absent when the Catalog gave none, and in a
+ * record from before P2-V3. A web-search source is one engine, so an unresponsive
  * engine shows as its own entry (attempted, not completed, timed out). A store is keyed by host;
  * `storeId` is null for a host not yet in the directory (a store is added only after a read), and
  * `readFailures` holds each reason a read there failed for, absent when none did.
  */
 export const CoverageSource = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('catalog'), ...accounting }).superRefine(consistent),
+  z
+    .strictObject({ kind: z.literal('catalog'), ...accounting, answer: CatalogAnswer.optional() })
+    .superRefine(consistent)
+    .superRefine(answerNeedsAttempt),
   z
     .strictObject({
       kind: z.literal('web_search'),
@@ -139,7 +195,8 @@ export const CoverageSource = z.discriminatedUnion('kind', [
 ]);
 export type CoverageSource = z.infer<typeof CoverageSource>;
 
-function sourceKey(s: CoverageSource): string {
+/** What makes two entries the same source. */
+export function coverageSourceKey(s: CoverageSource): string {
   switch (s.kind) {
     case 'catalog':
       return 'catalog';
@@ -159,20 +216,26 @@ export const LOST_STEP_ENDS = ['cut', 'failed'] as const;
 const LostStep = z.strictObject({ step: z.enum(MODEL_STEPS), ended: z.enum(LOST_STEP_ENDS) });
 export type LostStep = z.infer<typeof LostStep>;
 
+/** The most sources one record holds. */
+export const MAX_COVERAGE_SOURCES = 500;
+
 /**
  * Every source of one search, each once. Totals are derived from the entries, never stored.
  * `modelSteps` names each model step that was due and gave no answer (P2-F7); absent when every one
- * that was due answered.
+ * that was due answered. `sourcesLeftOut` (P2-V3-f2) is how many sources are missing from `sources`,
+ * their entries refused by this schema or past its most: a count over `sources` can be too low then.
+ * Absent when none is, and in a record from before it.
  */
 export const CoverageRecord = z.strictObject({
   sources: z
     .array(CoverageSource)
-    .max(500)
-    .refine((all) => new Set(all.map(sourceKey)).size === all.length, 'each source once'),
+    .max(MAX_COVERAGE_SOURCES)
+    .refine((all) => new Set(all.map(coverageSourceKey)).size === all.length, 'each source once'),
   modelSteps: z
     .array(LostStep)
     .min(1)
     .refine((all) => new Set(all.map((s) => s.step)).size === all.length, 'each step once')
     .optional(),
+  sourcesLeftOut: z.int().positive().optional(),
 });
 export type CoverageRecord = z.infer<typeof CoverageRecord>;

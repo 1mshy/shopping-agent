@@ -22,6 +22,9 @@
 //   (`stepsPerChar`). The tree builder's loops go through these calls; the few that do not are
 //   bounded by the depth.
 //
+// The memory is bounded too: the tree adapter counts the nodes and attributes it keeps
+// (`treeSize`) and refuses a page with more.
+//
 // Measured (Apple M-series, Node 26): none of 27 hostile shapes at 6 MiB took the parse more
 // than 0.5 s, which is what parse5 takes on 6 MiB of plain dense markup (a page too deep or with
 // too many attributes is refused within 0.1 s, one past the work budget within 0.5 s), and the
@@ -57,9 +60,15 @@ export const PARSE_LIMITS = {
   stepsPerChar: 6,
   /** Tree-building steps any page may take, however short. */
   stepsFloor: 1_000_000,
+  /** Nodes and attributes kept. The real pages keep at most 41,209 together. */
+  treeSize: 500_000,
 } as const;
 
-export type ParseRefusal = 'too_deep' | 'too_many_attributes' | 'too_much_work';
+export type ParseRefusal =
+  | 'too_deep'
+  | 'too_many_attributes'
+  | 'too_much_work'
+  | 'too_many_elements';
 
 export type ParsedPage =
   | { readonly ok: true; readonly document: Document }
@@ -69,6 +78,7 @@ const DETAIL: Readonly<Record<ParseRefusal, string>> = {
   too_deep: `the page was not read: its elements nest more than ${PARSE_LIMITS.depth} deep`,
   too_many_attributes: 'the page was not read: its tags carry too many attributes to parse',
   too_much_work: 'the page was not read: its markup takes too many steps to parse',
+  too_many_elements: 'the page was not read: it has too many elements',
 };
 
 /** Parses a whole page, or refuses it. Never throws on what the text holds. */
@@ -104,6 +114,11 @@ function meteredAdapter(steps: number): TreeAdapter<DefaultTreeAdapterMap> {
   const base = defaultTreeAdapter;
   let left = steps;
   let depth = 0;
+  let size = 0;
+  const keep = (count: number) => {
+    size += count;
+    if (size > PARSE_LIMITS.treeSize) throw new Overrun('too_many_elements');
+  };
   const spend = (cost: number) => {
     left -= cost;
     if (left < 0) throw new Overrun('too_much_work');
@@ -112,7 +127,12 @@ function meteredAdapter(steps: number): TreeAdapter<DefaultTreeAdapterMap> {
     ...base,
     createElement(tagName, namespaceURI, attrs) {
       spend(1);
+      keep(1 + attrs.length);
       return base.createElement(tagName, namespaceURI, attrs);
+    },
+    createCommentNode(data) {
+      keep(1);
+      return base.createCommentNode(data);
     },
     appendChild(parentNode, newNode) {
       spend(1);
@@ -124,11 +144,15 @@ function meteredAdapter(steps: number): TreeAdapter<DefaultTreeAdapterMap> {
     },
     insertText(parentNode, text) {
       spend(1);
-      base.insertText(parentNode, text);
+      const before = parentNode.childNodes.length;
+      base.insertText(parentNode, text); // a text after a text joins it
+      keep(parentNode.childNodes.length - before);
     },
     insertTextBefore(parentNode, text, referenceNode) {
-      spend(1 + parentNode.childNodes.length);
+      const before = parentNode.childNodes.length;
+      spend(1 + before);
       base.insertTextBefore(parentNode, text, referenceNode);
+      keep(parentNode.childNodes.length - before);
     },
     detachNode(node) {
       spend(1 + (node.parentNode?.childNodes.length ?? 0));
@@ -137,6 +161,7 @@ function meteredAdapter(steps: number): TreeAdapter<DefaultTreeAdapterMap> {
     adoptAttributes(recipient, attrs) {
       // A set of the recipient's names is built each time: some four steps a name.
       spend(1 + 4 * (recipient.attrs.length + attrs.length));
+      keep(attrs.length);
       base.adoptAttributes(recipient, attrs);
     },
     getAttrList(element) {

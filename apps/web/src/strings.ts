@@ -7,6 +7,8 @@ export type NamesSearch = readonly [before: string, name: string, after: string]
 export const t = {
   appName: 'Agentic Dasher',
   loading: 'Loading…',
+  pageReplaced: 'Agentic Dasher was updated. Reloading loses text not sent or saved.',
+  pageReload: 'Reload',
   retry: 'Try again',
   serverUnreachable: 'The server cannot be reached.',
   sessionEnded: 'Your session ended. Sign in again.',
@@ -54,6 +56,15 @@ export const t = {
   languageLabel: 'Language (BCP 47, e.g. en, fr-CA, de)',
   localeSubmit: 'Save market',
   localeRefused: (field: string, message: string) => `${field}: ${message}`,
+  /** What was typed is no such code, in place of the server's one sentence for every setting. */
+  localeInvalid: {
+    country: (typed: string) =>
+      `“${typed}” is not a country code. Type its two letters, such as US, CA or DE (the United Kingdom is GB).`,
+    currency: (typed: string) =>
+      `“${typed}” is not a currency code. Press one above, or type its three letters, such as USD, CAD or EUR.`,
+    language: (typed: string) =>
+      `“${typed}” is not a language code. Type one such as en, fr-CA or de.`,
+  },
   localeChange: 'Change market',
 
   // Watches
@@ -491,7 +502,14 @@ export const t = {
   webhookSecret: 'Webhook secret',
   ntfyToken: 'Access token',
   clearChannelSecret: 'Remove stored credential',
-  keepChannelSecret: 'Leave blank to keep the stored credential.',
+  keepChannelSecret:
+    'Leave blank to keep the stored credential. It is kept only while the address stays on the same server.',
+  /** While the form is open; `from` is where the credential is sent today. */
+  channelSecretOtherServer: (from: string) =>
+    `The stored credential was given for ${from}. Saving this address removes it. If the new address needs a credential, type it here.`,
+  /** After the Save, until the channel is changed again. */
+  channelSecretCleared:
+    'The stored credential was removed, because the new address is not on the server it was given for. If the new address needs a credential, give it under “Edit channel”.',
   enableChannel: 'Enable',
   disableChannel: 'Disable',
   removeChannel: 'Remove',
@@ -557,6 +575,7 @@ export const t = {
     progressQueued: 'Waiting: another search runs first.',
     progressRunning: (reading: number, done: number) =>
       `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${done} done so far.`,
+    progressUnfollowed: 'The search is running, but this page does not follow it live.',
     progressEnded: {
       completed: 'Search finished.',
       cancelled: 'Search cancelled: what it found before it stopped is below.',
@@ -572,6 +591,8 @@ export const t = {
       cut: 'cut off by the time limit or a cancel',
       failed: 'the page could not be fetched',
     } as Record<string, string>,
+    /** Of a read that was going on when the page lost the live view. */
+    readUnfollowed: 'not known: this page did not follow it to its end',
     /** Why a read failed, by its reason (packages/shared `STORE_READ_FAILURES`). */
     readFailed: {
       timed_out: 'failed: the store’s answer did not arrive in time',
@@ -713,6 +734,9 @@ export const t = {
     coverageNoPrice: (n: number) => `No verified price: ${n} store${n === 1 ? '' : 's'}`,
     coverageUnverified: (n: number) => `Found without a verified price: ${n}`,
     coverageTimedOut: (n: number) => `Timed out: ${n}`,
+    /** The coverage record's `sourcesLeftOut`. */
+    coverageLeftOut: (n: number) =>
+      `An error in this app left ${n} source${n === 1 ? '' : 's'} out of these counts, so they can be too low`,
     coverageEngineLate: (engine: string) => `Search engine "${engine}" did not answer in time`,
     coverageMarketplaceLate: (id: string) => `Marketplace "${id}" did not answer in time`,
     coverageCatalogLate: 'The Shopify catalog did not answer in time',
@@ -735,7 +759,9 @@ export const t = {
     chipOption: (offers: number, stores: number, median: string) =>
       `${offers} offer${offers === 1 ? '' : 's'} at ${stores} store${stores === 1 ? '' : 's'}, median ${median}`,
     chipDefault: 'Showing all, grouped (the default). Pick one to search again for it alone.',
-    interrupted: 'The live view was interrupted; this shows the search as the server stored it.',
+    /** A message of the stream that this page cannot read: nothing was wrong with the search. */
+    unreadable:
+      'This page could not read all of this search’s live view, so some of what was streamed is missing here.',
     leftOut: (n: number) => `${n} listing${n === 1 ? '' : 's'} could not be placed in the result.`,
     notStarted: 'The search ended before it read anything.',
     failed: {

@@ -11,6 +11,7 @@ import type { MinorUnitCurrency } from '@agentic-dasher/shared';
 import type { JsonValue } from './json.ts';
 import { JsonNumber } from './json.ts';
 import type { PageContext } from './page.ts';
+import { spend } from './work.ts';
 
 /** A schema.org machine value: digits with an optional dot and fraction ("249", "18.99"). */
 const PLAIN_DECIMAL = /^\d+(?:\.\d+)?$/;
@@ -25,6 +26,7 @@ export type FigureText =
 export function figureText(value: JsonValue | undefined): FigureText {
   if (value === undefined || value === null) return { kind: 'none' };
   if (typeof value === 'string') {
+    spend(1 + (value.length >> 4));
     const t = value.trim();
     return t === '' ? { kind: 'none' } : { kind: 'text', text: t };
   }
@@ -36,6 +38,25 @@ export function figureText(value: JsonValue | undefined): FigureText {
       : { kind: 'invalid', shown: value.text };
   }
   return { kind: 'invalid', shown: null };
+}
+
+/**
+ * Charges the read's budget (work.ts) for reading `text` as a figure. packages/core compares the
+ * parts of a price text with each other, and refuses one longer than its own cap.
+ */
+function chargeFigure(text: string): void {
+  const read = Math.min(text.length, 2000);
+  spend(100 + (text.length >> 2) + ((read * read) >> 3));
+}
+
+/**
+ * True when the text holds one run of digits and separators and no digit after it: the shape of
+ * one figure.
+ */
+function oneRunOfDigits(text: string): boolean {
+  const first = text.search(/\d/);
+  if (first === -1) return false;
+  return !/\d/.test(text.slice(first).replace(/^[\d.,'\s]+/, ''));
 }
 
 export type PriceRead =
@@ -59,6 +80,7 @@ const NOT_ONE_PRICE: ReadonlySet<PriceTextRefusalCode> = new Set([
  * `priceCurrency`, OpenGraph `product:price:currency`), as written.
  */
 export function readPrice(text: string, declared: string | null, ctx: PageContext): PriceRead {
+  chargeFigure(text);
   const resolution = resolveCurrency({
     host: ctx.host,
     platform: null,
@@ -73,7 +95,7 @@ export function readPrice(text: string, declared: string | null, ctx: PageContex
     }
     // unknown_currency, not_a_listing_currency, conflict: nothing establishes one currency. The
     // figure is kept as text, if it looks like one figure at all.
-    if (!/[1-9]/.test(text) || !/^\D*\d[\d.,'\s ]*\D*$/.test(text)) {
+    if (!/[1-9]/.test(text) || !oneRunOfDigits(text)) {
       return {
         kind: 'refused',
         reason: 'unreadable_price',
@@ -113,6 +135,7 @@ export function readAmountIn(
   ctx: PageContext,
   allowZero: boolean,
 ): number | null {
+  chargeFigure(text);
   const resolution = resolveCurrency({
     host: ctx.host,
     platform: null,

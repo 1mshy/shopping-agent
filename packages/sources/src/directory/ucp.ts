@@ -50,7 +50,11 @@ function replyMessage(text: string, contentType: string): JsonValue | null {
   return reply;
 }
 
+/** Characters of a product link; a longer one is no product link. */
+const MAX_URL = 2048;
+
 function storeProductUrl(raw: string | null, input: StoreSearch): URL | null {
+  if (raw !== null && raw.length > MAX_URL) return null;
   const url = raw && URL.parse(raw, input.origin);
   if (!url || url.origin !== input.origin || url.username || url.password) return null;
   if (url.pathname.startsWith('/products/')) url.pathname = input.marketPrefix + url.pathname;
@@ -58,6 +62,31 @@ function storeProductUrl(raw: string | null, input: StoreSearch): URL | null {
   if (!url.pathname.startsWith(prefix) || !/^[^/]+\/?$/.test(url.pathname.slice(prefix.length)))
     return null;
   return url;
+}
+
+/** A product link of the storefront. */
+interface ProductLink {
+  readonly url: URL;
+  /** The variant the link itself selects. */
+  readonly selected: string | undefined;
+  /** The link's text for each variant asked of it ("" for the link as it is). */
+  readonly hrefs: Map<string, string>;
+}
+function productLink(raw: string | null, input: StoreSearch): ProductLink | null {
+  const url = storeProductUrl(raw, input);
+  const ids = url?.searchParams.getAll('variant') ?? [];
+  if (!url || ids.length > 1 || (ids[0] !== undefined && !/^\d+$/.test(ids[0]))) return null;
+  return { url, selected: ids[0], hrefs: new Map() };
+}
+function hrefOf(link: ProductLink, variant: string): string {
+  let href = link.hrefs.get(variant);
+  if (href === undefined) {
+    const url = new URL(link.url);
+    if (variant) url.searchParams.set('variant', variant);
+    href = url.href;
+    link.hrefs.set(variant, href);
+  }
+  return href;
 }
 function variantOptions(row: JsonValue): Record<string, string> {
   const options: Record<string, string> = Object.create(null);
@@ -75,29 +104,28 @@ function candidates(products: readonly JsonValue[], input: StoreSearch): Directo
     const title = titleText(asString(getPath(product, 'title')))?.trim();
     if (!title) continue;
     const variants = asArray(getPath(product, 'variants'));
-    const productUrl = asString(getPath(product, 'url'));
+    // The product's own link is read once for all the variants that give none.
+    const own = productLink(asString(getPath(product, 'url')), input);
     for (const row of variants?.length ? variants : [null]) {
       const other = getPath(row, 'seller', 'domain');
       if (typeof other === 'string' && other.toLowerCase() !== storeHost) continue;
       const currency =
         getPath(row, 'price', 'currency') ?? getPath(product, 'price_range', 'min', 'currency');
       if (currency != null && currency !== input.market.currency) continue;
-      const raw = asString(getPath(row, 'url')) ?? productUrl;
-      const url = storeProductUrl(raw, input);
-      if (!url) continue;
+      const raw = asString(getPath(row, 'url'));
+      const link = raw === null ? own : productLink(raw, input);
+      if (!link) continue;
       const gid = asString(getPath(row, 'id'))?.match(
         /^gid:\/\/shopify\/ProductVariant\/(\d+)$/,
       )?.[1];
-      const ids = url.searchParams.getAll('variant');
-      if (ids.length > 1 || (ids[0] !== undefined && !/^\d+$/.test(ids[0]))) continue;
-      const selected = ids[0];
+      const selected = link.selected;
       if (gid && selected && gid !== selected) continue;
-      if (gid && !selected) url.searchParams.set('variant', gid);
+      const href = hrefOf(link, selected ? '' : (gid ?? ''));
       const coupled = !!gid || (!!getPath(row, 'url') && !!selected);
-      if (!found.has(url.href)) {
-        found.set(url.href, {
-          url: url.href,
-          storeHost: url.hostname,
+      if (!found.has(href)) {
+        found.set(href, {
+          url: href,
+          storeHost: link.url.hostname,
           marketPrefix: input.marketPrefix,
           title,
           brand: asString(getPath(product, 'brand')),
