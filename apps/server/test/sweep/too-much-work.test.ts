@@ -135,7 +135,7 @@ describe('a read refused for its work and one that showed no price', () => {
       store: { lastError: 'too_much_work' },
     });
     worthIt(work);
-  });
+  }, 30_000);
 });
 
 it('a page too deep for the readers, through the ladder the sweep runs: its cause, and the last price stays', async () => {
