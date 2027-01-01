@@ -123,19 +123,23 @@ describe('a read refused for its work and one that showed no price', () => {
     expect(seen.some((s) => s.watch.lookupState === 'queued')).toBe(true);
   }
 
-  it.each(LIVES)('are the same but for the name: %s', async (_, steps, worthIt) => {
-    const [work, none] = [await life(steps('too_much_work')), await life(steps('no_price'))];
-    const renamed = JSON.parse(JSON.stringify(work).replaceAll('too_much_work', 'no_price'));
-    expect(renamed).toEqual(JSON.parse(JSON.stringify(none)));
-    // And it is the name that differs, where the read is kept.
-    const at = steps('too_much_work').indexOf('too_much_work');
-    expect(work[at]).toMatchObject({
-      outcome: { kind: 'failed', cause: 'too_much_work' },
-      check: { lastError: 'too_much_work' },
-      store: { lastError: 'too_much_work' },
-    });
-    worthIt(work);
-  }, 30_000);
+  it.each(LIVES)(
+    'are the same but for the name: %s',
+    async (_, steps, worthIt) => {
+      const [work, none] = [await life(steps('too_much_work')), await life(steps('no_price'))];
+      const renamed = JSON.parse(JSON.stringify(work).replaceAll('too_much_work', 'no_price'));
+      expect(renamed).toEqual(JSON.parse(JSON.stringify(none)));
+      // And it is the name that differs, where the read is kept.
+      const at = steps('too_much_work').indexOf('too_much_work');
+      expect(work[at]).toMatchObject({
+        outcome: { kind: 'failed', cause: 'too_much_work' },
+        check: { lastError: 'too_much_work' },
+        store: { lastError: 'too_much_work' },
+      });
+      worthIt(work);
+    },
+    30_000,
+  );
 });
 
 it('a page too deep for the readers, through the ladder the sweep runs: its cause, and the last price stays', async () => {
