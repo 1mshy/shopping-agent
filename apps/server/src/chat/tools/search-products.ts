@@ -97,6 +97,10 @@ function shownCoverage(record: CoverageRecord | null) {
     completed: sources.filter((s) => s.completed).length,
     walled: sources.filter((s) => s.walled).length,
     timed_out: sources.filter((s) => s.timedOut).length,
+    // Only of a cancelled search (P2-W3b): these were asked, and neither answered nor timed out.
+    ...(sources.some((s) => s.stopped)
+      ? { stopped_before_done: sources.filter((s) => s.stopped).length }
+      : {}),
   });
   const of = (kind: CoverageRecord['sources'][number]['kind']) =>
     record.sources.filter((s) => s.kind === kind);
@@ -220,7 +224,7 @@ export function searchProducts(deps: ToolDeps) {
   return chatTool(deps, {
     name: 'search_products',
     description:
-      'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. Say if a result is partial (cut short) or match_decided_by "rules" (no model confirmed it). Takes plain words, no link; only a few searches per answer.',
+      'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. Say if a result is partial (cut short, or a source timed out or left out) or match_decided_by "rules" (no model confirmed it). Takes plain words, no link; only a few searches per answer.',
     schema,
     sequential: true,
     async execute({ query }, context, show) {
