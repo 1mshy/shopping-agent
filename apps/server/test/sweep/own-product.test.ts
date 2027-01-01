@@ -264,6 +264,7 @@ describe("the pages known to be another product's (P2-S31)", () => {
     // A side that states none.
     for (const sku of [null, '', ' ', ' - ']) expect(keeps(sku, ['G-1']), `${sku}`).toBe(false);
     for (const skus of [[], [' '], ['-']]) expect(keeps('W-1', skus), `${skus}`).toBe(false);
+    expect(keeps('W-1', [], [])).toBe(false);
     // The same one, among others too, whatever its case, spaces and dashes.
     for (const same of ['W-1', ' w-1 ', 'W - 1', 'W\u20131', 'W 1', 'w1'])
       expect(keeps('W-1', ['G-1', same], ['701', '702']), same).toBe(false);
