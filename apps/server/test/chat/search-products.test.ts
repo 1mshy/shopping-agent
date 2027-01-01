@@ -296,7 +296,7 @@ describe('partial (R11)', () => {
   // The tests below hold what it stands for; a shop that refused or failed is not one of them.
   it('means to the model what it is computed from', () => {
     expect(chat.tools().get('search_products')?.definition.description).toContain(
-      'partial (cut short, or a source timed out or left out)',
+      'partial (cut-short search/source)',
     );
   });
 

@@ -224,7 +224,7 @@ export function searchProducts(deps: ToolDeps) {
   return chatTool(deps, {
     name: 'search_products',
     description:
-      'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. Say if a result is partial (cut short, or a source timed out or left out) or match_decided_by "rules" (no model confirmed it). Takes plain words, no link; only a few searches per answer.',
+      'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. Say if a result is partial (cut-short search/source) or match_decided_by "rules" (no model confirmed it). Takes plain words, no link; only a few searches per answer.',
     schema,
     sequential: true,
     async execute({ query }, context, show) {
