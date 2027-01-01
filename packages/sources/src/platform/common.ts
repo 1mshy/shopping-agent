@@ -208,9 +208,14 @@ export function cleanText(value: string | null | undefined, max: number): string
   return text.length > max ? text.slice(0, max).trimEnd() : text;
 }
 
+/** A name or value as stores write them, in the form `sameText` compares. */
+export function textKey(text: string): string {
+  return text.normalize('NFKC').trim().toLowerCase();
+}
+
 /** Comparison of names and values as stores write them: case, width and spacing ignored. */
 export function sameText(a: string, b: string): boolean {
-  return a.normalize('NFKC').trim().toLowerCase() === b.normalize('NFKC').trim().toLowerCase();
+  return textKey(a) === textKey(b);
 }
 
 /** The variant record of a read: names and values cleaned and bounded as `listing.variant` is. */

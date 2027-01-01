@@ -172,6 +172,8 @@ export const control: ArmRecord = {
 };
 
 const notice = (endpoint: number, word: 'down' | 'up', phase: 'outage' | 'recovered') => ({
+  // One notice says that both are down, and one that both are back.
+  event: phase === 'outage' ? 1 : 3,
   endpoint,
   word,
   phase,
@@ -200,13 +202,7 @@ export const refused: ArmRecord = {
     notice(2, 'up', 'recovered'),
     notice(1, 'up', 'recovered'),
   ],
-  deliveries: [
-    delivery('system'),
-    delivery('system'),
-    delivery('price_drop'),
-    delivery('system'),
-    delivery('system'),
-  ],
+  deliveries: [delivery('system'), delivery('price_drop'), delivery('system')],
   // One probe for each endpoint, at the first slot after the outage.
   modelRequests: [{ phase: 'jobs', mode: 'up', request: 'POST /v1/messages', count: 2 }],
   jobCalls: jobCalls({

@@ -1,10 +1,11 @@
 // The per-endpoint circuit breaker (S§5.7 "Reliability"), persisted in the endpoint's row
-// (migration 0010: consecutive_failures, last_failure_at, breaker_open_until), behind the
-// interface the harness calls (`EndpointBreaker`, packages/agent run.ts). The harness decides what
-// is evidence (a 429, a refusal, a bad request and a cancel are never reported); this counts what
-// it reports. Writes go through `briefly`, so a locked database costs a model call at most 250 ms:
-// a write that cannot get the lock is dropped and logged by code, and until a later write lands the
-// breaker answers from what this process holds. State is in the row, so it survives a restart.
+// (migration 0010: consecutive_failures, last_failure_at, breaker_open_until; 0022: worked_at, the
+// last call that worked with none failed since, for the health job), behind the interface the
+// harness calls (`EndpointBreaker`, packages/agent run.ts). The harness decides what is evidence (a
+// 429, a refusal, a bad request and a cancel are never reported); this counts what it reports. Writes
+// go through `briefly`, so a locked database costs a model call at most 250 ms: a write that cannot
+// get the lock is dropped and logged by code, and until a later write lands the breaker answers from
+// what this process holds. State is in the row, so it survives a restart.
 //
 // After the open window one trial call is let through, and the breaker reads open to every other
 // caller while it is out; its failure opens the window again at once, its success closes the
@@ -34,6 +35,7 @@ interface State {
   readonly failures: number;
   readonly lastFailureAt: string | null;
   readonly openUntil: string | null;
+  readonly workedAt: string | null;
 }
 
 /** The trial call of one connection: when it started, or null while none is out. */
@@ -67,6 +69,7 @@ export function persistedBreaker(options: BreakerOptions): PersistedBreaker {
         f: T.consecutiveFailures,
         last: T.lastFailureAt,
         open: T.breakerOpenUntil,
+        worked: T.workedAt,
         createdAt: T.createdAt,
         wire: T.wire,
         baseUrl: T.baseUrl,
@@ -77,9 +80,10 @@ export function persistedBreaker(options: BreakerOptions): PersistedBreaker {
       .where(eq(T.id, id))
       .get();
     if (row === undefined || !sameConnection(row, connection)) return null;
-    return { failures: row.f ?? 0, lastFailureAt: row.last, openUntil: row.open };
+    const { last: lastFailureAt, open: openUntil, worked: workedAt } = row;
+    return { failures: row.f ?? 0, lastFailureAt, openUntil, workedAt };
   };
-  let held: State = { failures: 0, lastFailureAt: null, openUntil: null };
+  let held: State = { failures: 0, lastFailureAt: null, openUntil: null, workedAt: null };
   /** True while a write was dropped and none has landed since: the row is behind what is held. */
   let behind = false;
 
@@ -107,6 +111,7 @@ export function persistedBreaker(options: BreakerOptions): PersistedBreaker {
             consecutiveFailures: s.failures,
             lastFailureAt: s.lastFailureAt,
             breakerOpenUntil: s.openUntil,
+            workedAt: s.workedAt,
           })
           .where(eq(T.id, id))
           .run();
@@ -152,19 +157,20 @@ export function persistedBreaker(options: BreakerOptions): PersistedBreaker {
     },
     recordSuccess: () => {
       trial.startedAt = null;
-      write((s) => ({ ...s, failures: 0, openUntil: null }));
+      write((s) => ({ ...s, failures: 0, openUntil: null, workedAt: iso(now()) }));
     },
     recordFailure: () => {
       trial.startedAt = null;
       write((s) => {
         const t = now();
         const failures = s.failures + 1;
+        const failed = { failures, lastFailureAt: iso(t), workedAt: null };
         const open = s.openUntil !== null && Date.parse(s.openUntil) > t;
         if (open || failures < BREAKER_FAILURES) {
-          return { failures, lastFailureAt: iso(t), openUntil: open ? s.openUntil : null };
+          return { ...failed, openUntil: open ? s.openUntil : null };
         }
         log(`llm: breaker_opened endpoint=${id} failures=${failures}`);
-        return { failures, lastFailureAt: iso(t), openUntil: iso(t + BREAKER_OPEN_MS) };
+        return { ...failed, openUntil: iso(t + BREAKER_OPEN_MS) };
       });
     },
   };

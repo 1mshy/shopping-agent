@@ -61,7 +61,20 @@ export interface VisibleOptions {
   readonly skipScreenReaderText?: boolean;
 }
 
+// What `hidden` said of an element, with and without `skipScreenReaderText`: a walk from an element
+// inside another walk asks again about the same ones, whose style or class may be long.
+const verdicts = { all: new WeakMap<Element, boolean>(), shown: new WeakMap<Element, boolean>() };
+
 function hidden(el: Element, options: VisibleOptions): boolean {
+  const known = options.skipScreenReaderText === true ? verdicts.shown : verdicts.all;
+  const before = known.get(el);
+  if (before !== undefined) return before;
+  const verdict = isHidden(el, options);
+  known.set(el, verdict);
+  return verdict;
+}
+
+function isHidden(el: Element, options: VisibleOptions): boolean {
   if (el.namespaceURI !== HTML_NS) return true; // SVG and MathML content, not page text
   if (hiddenTags.has(el.tagName)) return true;
   if (el.tagName === 'dialog' && attribute(el, 'open') === undefined) return true;

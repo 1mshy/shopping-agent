@@ -10,7 +10,13 @@
 //   3. /api/health (open; output unchanged), the auth routes, the first-run status;
 //   4. the protected sub-apps: settings, then `deps.routes` (notify's channels, the watches). A
 //      further sub-app adds its own field to ProtectedRoutes and one `.route` line below.
-import type { CookieSecureMode, HealthJob, HealthResponse, Rung } from '@agentic-dasher/shared';
+import {
+  type CookieSecureMode,
+  type HealthJob,
+  type HealthResponse,
+  type Rung,
+  WEB_BUILD_HEADER,
+} from '@agentic-dasher/shared';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { clientAddress } from './auth/client.ts';
@@ -70,6 +76,8 @@ export interface AppDeps {
   dbOk: () => boolean;
   rssBytes: () => number;
   now?: () => number;
+  /** The web build served now (web-page.ts), named in every answer; absent or null: not named. */
+  webBuild?: () => string | null;
   /** The fetch rungs this build can use; none when the runtime is not built (tests). */
   rungs?: readonly Rung[];
   /** The scheduler's jobs, for health; absent when the runtime is not built (tests). */
@@ -105,6 +113,13 @@ export function createApp(deps: AppDeps) {
     new Hono<AppEnv>()
       .basePath('/api')
       .use('*', createGuard({ auth, trustProxy, allowedHosts: deps.allowedHosts ?? [] }))
+      // After the guard: a request it refuses is told nothing. The name is in the page itself, which is
+      // open to anyone.
+      .use('*', async (c, next) => {
+        await next();
+        const build = deps.webBuild?.() ?? null;
+        if (build !== null) c.header(WEB_BUILD_HEADER, build);
+      })
       .use('*', (c, next) => (isImport(c) ? importTooLarge : tooLarge)(c, next))
       .use('/auth/*', limit(AUTH_BODY_LIMIT_BYTES))
       .get('/health', (c) => {

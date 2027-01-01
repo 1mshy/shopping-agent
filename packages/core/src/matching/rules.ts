@@ -47,7 +47,7 @@ import {
 } from './vocabulary.ts';
 
 /** One rule's finding. */
-interface Finding {
+export interface Finding {
   readonly relation: MatchRelation;
   readonly attrs: readonly string[];
   readonly rule: string;
@@ -89,7 +89,7 @@ function adjacent(l: ListingView): (readonly [Token, Token])[] {
 // ── accessory and part rejects ────────────────────────────────────────────────────────────────
 
 /** The forms an asked designator can be found under in a token list. */
-function designatorIn(d: Designator, tokens: readonly Token[]): boolean {
+export function designatorIn(d: Designator, tokens: readonly Token[]): boolean {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t === undefined) continue;
@@ -281,7 +281,7 @@ function looselyNamed(a: AskedView, l: ListingView, stated: readonly string[]): 
  * and a part number after the code does not. So a category word of the asked name does not decide
  * there ("... NVMe SSD" against "SSD WDS200T2X0E", "SSD Gen 4", "NVMe 4.0").
  */
-function slotClash(a: AskedView, l: ListingView): Finding | null {
+export function slotClash(a: AskedView, l: ListingView): Finding | null {
   const pairs = adjacent(l);
   const inFull = a.reading === 'lenient' && codesInFull(a, l);
   for (let i = 0; i < a.tokens.length; i++) {

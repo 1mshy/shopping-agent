@@ -116,7 +116,9 @@ export interface ArmRecord {
   readonly endpoints: readonly number[];
   readonly searches: readonly (SearchShot & { readonly phase: Phase })[];
   readonly health: readonly (JobRunShot & { readonly phase: Phase })[];
+  /** One entry for each endpoint a health notice names as down or back; `event` is the notice. */
   readonly notices: readonly {
+    readonly event: number;
     readonly endpoint: number;
     readonly word: 'down' | 'up';
     readonly at: string;
@@ -335,17 +337,20 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
         .filter((r) => r.job === HEALTH_JOB)
         .map((r) => ({ ...r, phase: phaseOf(r.startedAt) })),
       notices: events.flatMap((e) => {
-        const m = /^llm-endpoint:(\d+):.*:(down|up)$/.exec(e.key);
-        return m === null
-          ? []
-          : [
-              {
-                endpoint: Number(m[1]),
-                word: m[2] as 'down' | 'up',
-                at: e.createdAt,
-                phase: phaseOf(e.createdAt),
-              },
-            ];
+        const [, down = '', up = ''] =
+          /^llm-outage:.*:down=([\d,]*):up=([\d,]*)$/.exec(e.key) ?? [];
+        const named = (ids: string, word: 'down' | 'up') =>
+          ids
+            .split(',')
+            .filter((id) => id !== '')
+            .map((id) => ({
+              event: e.id,
+              endpoint: Number(id),
+              word,
+              at: e.createdAt,
+              phase: phaseOf(e.createdAt),
+            }));
+        return [...named(down, 'down'), ...named(up, 'up')];
       }),
       reads: world.sweepReads().map((r) => ({ ...r, phase: phaseOf(r.at) })),
       alerts: events

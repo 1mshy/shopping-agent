@@ -127,20 +127,20 @@ describe('the outage checks', () => {
     [
       'watches_are_no_later_than_with_the_model_up: fail',
       'a delivery more than a tick late',
-      { deliveries: swap(refused.deliveries, 2, { acceptedAt: '2026-12-23T15:28:00.001Z' }) },
+      { deliveries: swap(refused.deliveries, 1, { acceptedAt: '2026-12-23T15:28:00.001Z' }) },
     ],
     [
       'watches_are_no_later_than_with_the_model_up: fail',
       'an alert that says accepted, and not when',
-      { deliveries: swap(refused.deliveries, 2, { acceptedAt: null }) },
+      { deliveries: swap(refused.deliveries, 1, { acceptedAt: null }) },
     ],
     [
-      'one_down_notice_per_endpoint: fail',
+      'one_down_notice_for_the_outage: fail',
       'a notice at the last slot',
       { notices: swap(refused.notices, 0, { at: '2026-12-23T16:30:30.000Z' }) },
     ],
     [
-      ['one_back_notice_per_endpoint: fail', 'every_back_notice_follows_a_probe: fail'],
+      ['one_back_notice_for_the_outage: fail', 'every_back_notice_follows_a_probe: fail'],
       'a back notice a slot late',
       { notices: swap(refused.notices, 2, { at: '2026-12-23T17:00:21.000Z' }) },
     ],
@@ -246,34 +246,40 @@ describe('the outage checks', () => {
     const [first, second, ...back] = refused.notices;
     if (first === undefined || second === undefined) throw new Error('two notices');
     const during = (notices: ArmRecord['notices']) => {
-      const deliveries = [...notices, ...refused.alerts].map(() => ({
-        ...delivery('system'),
-      }));
       const watch = refused.deliveries.filter((d) => d.of !== 'system');
+      const events = [...new Set(notices.map((n) => n.event))];
       return failing(
         armChecks(control, {
           ...refused,
           notices,
-          deliveries: [...deliveries.slice(watch.length), ...watch],
+          deliveries: [...events.map(() => delivery('system')), ...watch],
         }),
       );
     };
-    const down = ['one_down_notice_per_endpoint: fail'];
-    expect(during([first, second, first, ...back])).toEqual(down);
-    expect(during([first, second, { ...first, word: 'up' }, ...back])).toEqual([
+    const down = ['one_down_notice_for_the_outage: fail'];
+    expect(during([first, second, { ...first, event: 2 }, ...back])).toEqual(down);
+    // Each endpoint told once, in two notices.
+    expect(during([first, { ...second, event: 2 }, ...back])).toEqual(down);
+    expect(during([first, second, { ...first, event: 2, word: 'up' }, ...back])).toEqual([
       ...down,
       'every_back_notice_follows_a_probe: fail',
     ]);
     expect(during([first, ...back])).toEqual(down);
     // One before the outage, when nothing was down.
-    expect(during([{ ...first, phase: 'before' }, first, second, ...back])).toEqual(down);
+    expect(during([{ ...first, event: 0, phase: 'before' }, first, second, ...back])).toEqual(down);
     expect(during([first, second])).toEqual([
-      'one_back_notice_per_endpoint: fail',
+      'one_back_notice_for_the_outage: fail',
       'every_back_notice_follows_a_probe: not_measured',
     ]);
-    expect(during([first, second, ...back, ...back])).toEqual([
-      'one_back_notice_per_endpoint: fail',
-    ]);
+    const again = back.map((n) => ({ ...n, event: 4 }));
+    const [one, other] = back;
+    if (one === undefined || other === undefined) throw new Error('two that are back');
+    for (const more of [
+      [...back, ...again],
+      [one, { ...other, event: 4 }],
+    ]) {
+      expect(during([first, second, ...more])).toEqual(['one_back_notice_for_the_outage: fail']);
+    }
   });
 
   it('fail when the drop is alerted twice, or never, in both arms alike', () => {
@@ -543,7 +549,9 @@ describe('the drill itself, short', () => {
     const text = outageText(records, report);
     expect(failing(report.arms.flatMap((a) => a.checks)), text).toEqual([]);
     expect([verdictOf(report.requests), outageVerdict(report)]).toEqual(['pass', 'not_measured']);
+    // Two notices an outage, each of both endpoints.
     expect(records.map((r) => r.notices.length)).toEqual([0, 4, 4]);
+    expect(records.map((r) => new Set(r.notices.map((n) => n.event)).size)).toEqual([0, 2, 2]);
     // None with the model up; one an endpoint after the closed port opens again; in the 503 one an
     // endpoint at every slot after the "down" but the one that finds the breakers open, none of which
     // worked, and the one that did.

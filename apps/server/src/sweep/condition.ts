@@ -11,8 +11,11 @@ import type { Condition, NotNew } from '@agentic-dasher/shared';
 import { and, eq, inArray } from 'drizzle-orm';
 import { pageUrlOf } from './gone.ts';
 import { askedOf, type ListingIdentityVerdict, readTitleOf } from './identity.ts';
+import { otherProductOf, refusedNumber } from './other-product.ts';
 import {
+  checkOf,
   type ListingRow,
+  latestObservation,
   newestReadNaming,
   newestStatedCondition,
   newestStatedTitle,
@@ -147,7 +150,7 @@ function ownPageOf(db: Database, watch: WatchRow) {
  * watch (it has no name), the person's own page, which its replacements stand in for, was not new.
  * The versions of that page they follow say so, one that is not new being enough. Where they follow
  * none any more, those whose link holds their word do (`watch_listing.asks`): the one they left last,
- * and with it any whose dead card they tidied since they last began on a version (`askOnLeave`).
+ * and with it any whose ended card they tidied since they last began on a version (`askOnLeave`).
  */
 function asksForNotNew(db: Database, watch: WatchRow): boolean {
   if (watch.kind !== 'product') return askedConditionOf(askedOf(watch).name ?? '') !== null;
@@ -187,10 +190,12 @@ export function askOnFollow(
 /**
  * The person stops following a listing, or calls it a wrong match: what its link's `asks` becomes,
  * for the write that leaves it. Undefined leaves it as it is. The last version they follow keeps its
- * word, however they leave it, and so does one whose page is confirmed gone when they stop following
- * it: they tidy a dead card, and do not turn from the version. On a card they left before, only
- * "Wrong match" says anything: it ends that version's word, unless no other has one (one that is
- * followed always has). In the caller's transaction, before that write.
+ * word, however they leave it, and so does one whose card had ended when they stop following it: they
+ * tidy it, and do not turn from the version. It had where its page is confirmed gone, or where its last
+ * read was refused as another product's (`refusedNumber`); a wall, a time-out, an outage or a redirect
+ * to the home page names no other product. On a card they left before, only "Wrong match" says
+ * anything: it ends that version's word, unless no other has one (one that is followed always has). In
+ * the caller's transaction, before that write.
  */
 export function askOnLeave(
   db: Database,
@@ -204,8 +209,30 @@ export function askOnLeave(
   const others = own.filter((r) => r !== mine);
   if (mine.role !== 'tracked')
     return action === 'wrong_match' && others.some((r) => r.asks === 1) ? null : undefined;
-  const tidied = action === 'exclude' && mine.listing.goneAt !== null;
-  return tidied || others.every((r) => r.role !== 'tracked') ? 1 : null;
+  if (others.every((r) => r.role !== 'tracked')) {
+    endReturned(db, mine, others);
+    return 1;
+  }
+  const { listing } = mine;
+  const ended = listing.goneAt !== null || refusedNumber(listing, checkOf(db, listingId)) !== null;
+  return action === 'exclude' && ended ? 1 : null;
+}
+
+type OwnRow = ReturnType<typeof ownPageOf>[number];
+
+/**
+ * The last version is left. One they tidied because the address named another product has no word any
+ * more where this one's page was read well after that: the page was there again, and they did not go
+ * back to it. So too where the page came back without the tidied version (S§5.8 "Known misses").
+ */
+function endReturned(db: Database, last: OwnRow, others: readonly OwnRow[]): void {
+  const { watchListing } = schema;
+  const read = latestObservation(db, last.listing.id)?.observedAt ?? '';
+  const returned = others.filter(
+    (r) => r.listing.goneAt === null && (otherProductOf(r.listing)?.refused?.at ?? read) < read,
+  );
+  const ids = returned.map((r) => r.linkId);
+  db.orm.update(watchListing).set({ asks: null }).where(inArray(watchListing.id, ids)).run();
 }
 
 export interface HoldInput {

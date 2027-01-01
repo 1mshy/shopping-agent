@@ -74,6 +74,25 @@ describe('a search that ends', () => {
     });
   });
 
+  it('says when the record leaves sources out, and is partial then (P2-V3-f2)', async () => {
+    chat.script('Widget Pro', { [urlOf('a')]: { read: { title: 'Widget Pro', sticker: 9_000 } } });
+    const whole = await search({ query: 'Widget Pro' });
+    expect(whole.json.partial).toBe(false);
+    expect(whole.json.coverage).not.toHaveProperty('sources_left_out_by_an_error');
+    const get = (id: number) => {
+      const view = chat.search.get(id) as SearchRunView;
+      const coverage = view.coverage && { ...view.coverage, sourcesLeftOut: 2 };
+      return { ...view, coverage };
+    };
+    chat.script('Widget Pro', { [urlOf('a')]: { read: { title: 'Widget Pro', sticker: 9_000 } } });
+    const services = { search: { ...chat.search, get } };
+    const { json } = await search({ query: 'Widget Pro' }, { services });
+    expect(json).toMatchObject({
+      partial: true,
+      coverage: { sources_left_out_by_an_error: 2 },
+    });
+  });
+
   it('shows what the title says of the condition beside what the page states', async () => {
     chat.script('Widget Pro', {
       [urlOf('a')]: { read: { title: 'Widget Pro (Renewed)', condition: 'new', sticker: 9_000 } },

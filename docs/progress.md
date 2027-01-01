@@ -18,6 +18,36 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-29 · A page left open over an update says so (P2-W4)
+
+- A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".
+- Lost at a reload: text typed and not sent or saved. The line says so; nothing is kept over the reload.
+- A search whose live view this page cannot read was called "interrupted", and could stand as running after it had ended. The page now says that it could not read all of the live view, and reads the search again at its end.
+- A cancel that failed is no longer told once the search has ended.
+- On the built app in Chrome, one page: 0 notices in 200 page loads and in 217 checks after a reconnect with the same build; with another build, the notice came with the first answer that named it, once, and nothing on the page moved. Looked at on 1280 and 390 px, light and dark; the button reached by Tab and pressed by Enter. No screen reader was used.
+- Found in review and mended: in the chat, price boxes lay over the notice and its button on a phone (23 of 108 scroll places at 390 px); and a new tab opened after an update could get the old page from the browser's cache, so the page is now sent with `Cache-Control: no-cache`.
+- Three small behaviours were tried by hand in review and have no test of their own: a chip's refusal that stays on an ended search, the check after a route's code could not be loaded, and the build's name from a refused stream.
+- Not covered: a page from before this change has no name and says nothing, and neither does a new page after a rollback to a server from before it. In the chat, an answer whose stream the page cannot read is still left to "Follow the answer again".
+
+### 2026-12-29 · One health notice for an outage, and a "down" that ends (P2-H7)
+
+- When a model server goes down, a person gets one notice, and one when it is back, however many endpoints it serves. Before, each endpoint had its own two. A notice says what went down, what is back and what is still down, with the newest reason found. Spec 5.7.
+- The first "down" of a server and the end of all of it are said at once; any other difference once it has stood for an hour. The n-th "back" in 24 hours waits until it has stood for n−1 hours. A "down" never waits for that.
+- **An endpoint that a newer notice leaves out counts as not told by it.** The review found outages that the newest notice hid for good: an endpoint told down, left out of the next notice because its "back" waited or it was switched off, and down again. It is now told again once it has stood for an hour, or sooner with other news. In the reviewer's 600 sequences 10 such outages were open at the end, up to 28.5 hours; now none. The price is about 1 % more notices (3,264 to 3,306).
+- What an endpoint showed before it was switched off does not count once it is on again: neither a call that worked nor a "back" that still waited.
+- **A "down" no longer stands for good on an endpoint that a person's calls show to work**, except where its free request is always answered 401 or never answered. The time of the last call that worked is stored with the endpoint (migration 0022, `worked_at`), so neither a restart nor what earlier runs saw matters. It goes in the write that the breaker already made for the call: no call costs a write more. What the job holds an endpoint to be, and whether that was told, is stored too (`health_json`); outages open at the upgrade go on.
+- A newer health notice replaces those that still wait on a push channel, never a price alert or a notice of another kind.
+- One endpoint that cannot be read no longer costs the others their verdict: one bad read among four gave no notice at all before, and now the other three are told.
+- The real job against a model of the rule, by notices, states and probes: 300 sequences of three and four endpoints, 0 differ; with a restart before each slot in turn, 10,764 plays, 0 differ.
+- Held out: 300 sequences from another generator, hashed first and run once on the finished code (872 notices, 729 endpoints). By what the job had found: 0 failures never told, 0 working endpoints told down at the end, 0 notices that call down an endpoint found working. 352 times the last word was still "down" while a "back" waited, 223 of them for an hour at most, the longest 5 hours.
+- **By the truth of the server the same run ends with 23 working endpoints told "down", and 58 failing ones never told.** All 23 have a free request that is always answered 401, which the job takes as down: a limit accepted before the build, and the spec says what a person can do. The 58 get some answer to the free request, and no run found their breaker open: the limit there was before.
+- The 2,400 histories of PR 115's review: none of the 1,707 "down" missing, 120 false "back" (the limit was 151; 149 before). 38 of the 120 were found back by an earlier run and had waited.
+- Notices in a day for an endpoint that answers the probe and fails real calls, with one, two or three failed calls before every second run: at most 5, 3 and 3 (32, 48 and 97 before).
+- The outage drill now holds one "down" and one "back" for the outage. It passes in all four outage arms, each with two endpoints on one server.
+- Different from the approved note: a "back" is not said in a run that could not reach the endpoint, and an endpoint whose "back" waits does not count as an outage that is still on, or it could have delayed the "down" of its neighbour.
+- The cost: on a day of several outages "back" comes hours late. Two limits are accepted and stated in the spec: an endpoint down for 45 of every 60 minutes beside one that stays down is never named, and one that fails a run in every four hours reads as down for most of the time.
+- Not verified: anything on a real model or provider.
+
 ### 2026-12-29 · A walk through the app in a browser, and the display defects it found (P2-W2)
 
 - Walked on the built app, with scripted shops and a scripted model on loopback, at 390 and 1280 px, light and dark: the wizard, a search and its board, cancel, "Watch this", the watch page in the states that could be scripted, alerts, Settings, the chat, the review queue. By keyboard only: the wizard, the review queue and a search as far as "Watch this". Not walked: a screen reader, a real phone, a browser other than Chrome, an OpenAI-compatible endpoint, a real webhook or ntfy receiver.
@@ -62,6 +92,29 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Shown with a count broken on purpose (listings past two a shop not counted), on the review's 749 made-up searches. On main the first one does not end. Here all end, with the same requests, reads, rows, status, events and boards as unbroken main; 207 lose their counts, each with its line in the log. Unbroken, 0 of 749 differ from main, logs included.
 - What this does not cover: a miscount that still adds up is stored as before, and a refusal of what every record must hold (a source's own fields, more than 500 sources) still stops the end.
 - The missing test for offers past the most leads an answer gives (`over_cap`) is there; it fails when they are not counted.
+
+### 2026-12-29 · A refused source costs that source, not the search (P2-V3-f2)
+
+- Two ways were left for a search never to end: a source refused for a field every source has (no code does this today), and more than 500 sources. The second could be reached: an external SearXNG that named 495 engines on one hit, an answer of 6.6 kB, held the search open for ever, and at 520 the shops had no place in the record.
+- A refused source is now left out whole. Past 500, engine names go, the last first, and never a shop or a marketplace while an engine name is left. The record says how many sources are missing (`sourcesLeftOut`, a new optional field in the stored JSON, no migration), and the log has one line with that number and no name.
+- Of the engines an answer names that its provider does not list, at most 50 are reported and cached. At most 50 hits are kept from an answer and each is credited to one engine, so no kept hit loses its engine. By the limits in the code a search then has at most 283 sources (100 such engines, 4 others, 171 shops, the Catalog and 7 marketplaces), so no shop is left out for number; a test fills every arm.
+- A person is told. "What was checked" says that an error in this app left sources out and that the counts can be too low; the chat gives no counts of such a search and calls it partial.
+- The log no longer blames an optional part when the fault was elsewhere in its source.
+- Shown on 749 made-up searches, each also run on main. Unbroken, 0 differ, logs included. With a required field broken on purpose in nine ways (of the Catalog, a shop, every shop, an engine, a marketplace; a shop named twice), all end; each loses the broken source and nothing else, has its one line in the log, and says so on the page. With 495, 520 and 5,000 engine names on one hit, from a scripted instance on this machine, both searches end; on main none does.
+- Not covered: a page open since before the update does not know the new field. In that rare case it stops its live view and shows the stored search, without the line about the counts.
+
+### 2026-12-29 · The work a page can cause is bounded (P2-X2)
+
+- These readers of text from outside do work in proportion to that text, or stop at a stated bound: the sitemap and OpenSearch readers, JSON-LD, microdata, OpenGraph, a page's own currency switches, the home page's signs, WooCommerce variations, Magento's variants and their options, a store's catalogue answer (a product link holds at most 2,048 characters), robots.txt, the wall classifier's path rule, host names, the matcher, and the readers of a model's reply.
+- **A page past a bound is refused whole, never read in part.** The read is a failed one (`no_price`, "the page was not read"), and no method below takes a price from the same page. No list of offers, variants, types or tags is cut without a word. Two caps stay, and neither can give a wrong price: 20 additional properties of a variant and 500 terms of a WooCommerce attribute are read, so a variant told apart only by a later one is `variant_not_found`.
+- A person sees a failed check: the last price stays, no alert is sent, and the listing says “the page was read but showed no price for this product”. **Those words are not exact here**, for the page was not read; the exact reason stands in the log record only. No cause of its own was added.
+- The bounds count steps, nodes and values, not milliseconds, so a page gives the same answer on a slow machine. One read may spend 10,000,000 steps; the largest of 513 kept pages spends 13,628. Every other new bound is at least ten times what the largest kept page uses too.
+- **Nothing read has changed: 0 of 4,452 results over the 513 kept pages** (offers, prices, options, identity, home evidence, robots verdicts, walls) differ from main's, byte for byte. On random texts the small readers give what they gave: 200,000 robots.txt files, 40,000 texts for each of eight readers, 10,000 small pages, 4,000 replies, 0 differences.
+- One difference by intent: a microdata name written twice in one `itemprop` gives its value once, as HTML defines it.
+- robots.txt: only the groups that can apply to us are parsed. A URL whose match would pass the bound has no verdict; `respect` refuses it, `report` says unknown and the request goes ahead.
+- The matcher answers `unknown` (`too_long`) where one side holds more than 5,000 characters or a title more than 40 relation words; the longest real listing holds 450 and 2. Its version is not raised: a verdict on any text under the limits is as before, and the cached ones stay true.
+- Tests changed: two pages that a depth or value limit stops now fail the read where they counted as "no markup here", and the fingerprint's test of an over-large home page uses a larger page, because its bound is now one on the parsed tree.
+- Not built here: reading a page in a worker thread.
 
 ### 2026-12-29 · What the Catalog returned, and what became of it (P2-V3)
 
@@ -109,6 +162,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - It bites: the contract's rule changed from 1% to 2%, a case changed in its wording alone, one removed and one skipped each fail the drill (4 of 4). So does the product where a read on another path or rung may confirm a drop (both conditions taken out, two cases fail; with the path alone taken out the drill passes, and a test of `packages/core` fails). The untouched tree passes.
 - What the count does not hold is otherwise as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
 
+### 2026-12-29 · "Stop following" on a card whose page shows another product is tidying (P2-C2-f3)
+
+- The fault: a page that shows another product, or sends its visitors on to one, is never confirmed gone. "Stop following" on the refurbished card there counted as leaving the version, and the refurbished replacement was held from then on (cost B of PR 147).
+- Now such a card has ended at the press, like one confirmed gone, if its last read was refused as `other_id_here` or `other_id_elsewhere`. Not `not_a_product_page`: it names no other product, and shops send visitors home in maintenance too. While "This is still my product" holds, the card is alive; a third product there ends it. No migration, one function (`askOnLeave`).
+- **A word kept that way ends if the page comes back**: when the last version is left and its page was read well after the refusal. Without this a refurbished card tidied during such a spell spoke months later, though the page had sold it again and the person had gone on without it. It has a price, below.
+- Measured against PR 147 through the real service, lookup and sweep, made-up histories in which such pages are common. Lost, of the owed: the review's two sets (400 each) 316 to 103 of 3,145 and 219 to 91 of 3,464; the builder's two (500 each) 170 to 0 of 460 and 186 to 2 of 668. The 12 kinds without another product (1,200 histories): every one the same.
+- In one history of those sets this loses more (2 alerts): the tidied new card now has a word, so "Wrong match" on the refurbished one ends the refurbished alerts, which it could not before.
+- A new set in which another product comes and goes before and after the press (400): 642 to 482 of 3,890, a quarter less and no more. On an earlier 400 of that kind the rule lost 198 without the end by the page's return and 498 with it, PR 147 634; alerts for a version that was there again and not gone back to were 336 without it, 22 with it, 13 on PR 147.
+- **The line "no more unasked alerts than PR 147" is met by the review's judge and by one that counts a version passed over once its page was back; it is MISSED by the third**, which looks at the presses alone and takes the version left last: 350 to 558, 561 to 689, 29 to 199, 45 to 227 and, in the new set, 320 to 414. By that judge nearly every alert won back for a refurbished card stopped first is unasked (341 of 372 in the review's two sets), as is every one PR 147 sends for a card confirmed gone.
+- Only the last read counts: where a wall, a time-out or a 404 came after the read that named another product, the press still leaves the version. Counting those too lost less (13 and 0 in the review's sets) but missed the bar fixed before the run, a fifth less in the new kind of set (18 %).
+- **Cost C is not mended** ("Wrong match" on the old refurbished card where no other version has a word). Handing the word to a version left on a failing page was built, measured and taken out: it also handed it to versions switched away from or called wrong, since what is stored does not tell them apart. It needs a stored value of its own. A test pins it.
+
 ### 2026-12-29 · A channel's secret stays with its server, answers are read up to a cap, plain text in notices, response headers (P2-X3)
 
 - **A channel's secret goes only to the server it was given for** (scheme, host and port). Move a channel to another address without typing a new secret and the stored one is cleared. The form says so while the address is typed, and the channel's card says after the Save that it has to be given again. Every sequence of up to three changes to an ntfy and a webhook channel (2,220): 0 secrets sent to another server, none missing where it belongs.
@@ -131,6 +196,22 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Beside what main has learned since.** What a version says is worked out by main's functions when it is asked: a page that states only "used" was not new; a read refused as another product's says nothing; the reads of a product taken with "This is still my product" count while that word holds. **Found in the merge: a page that shows another product, or sends its visitors on to one, is never confirmed gone while it does**, so B has no end there either, as for a version the shop took off a page that is still there, a page that sends its visitors to the shop's home page or a collection without proof from its product endpoint, and one that keeps failing (the last two from the second review: 16 alerts on main, 0 here, in its smallest case). In the spec; another product at the page and a failing page are pinned by tests.
 - Tests for the review's gaps (the lock, a page that is only failing, paused watches and gone pages in the fill, the two sentences on watches from before the upgrade) and for each meeting place. 34 single changes: 27 caught, 7 not, all among those the review found no difference for or no way to reach. The second review made 13 more: 11 caught, and the two left have a test each now.
 - Next, P2-C2-f3: counting "another product found here" as an ended page at the press, and cost C. Not done: a line on the page at the press that starts such alerts; counting a failing page as dead. Not known: how often people press these sequences. Every count is of made-up histories.
+
+### 2026-12-29 · Compose passes the settings a person can set, and an upgrade is copied first (P2-O2)
+
+- From the drill on the built image (P2-O1): the web search add-on ran and was never asked, since Compose dropped `SEARXNG_URL`; seven restarts pushed every older backup out; no copy was made before an upgrade's migrations.
+- **Compose** passes eleven settings where it passed two. A test holds what the server reads against the Compose file, so a new setting is passed or left out with a reason. Left out: `PORT`, `HOST`, `DATA_DIR`, `WEB_ROOT`, `APP_VERSION` (the image's own) and `SECRET_KEY` (a common name: another program's key would stop the start or make the stored secrets unreadable).
+- **No `name:` in the root `compose.yaml`:** the project and its volume are named after the folder, so any fixed name parts existing installs from their data. The README says so.
+- **Backups:** a start copies only when there is no copy since the last daily slot, read from the job's own cron (P2-O2-f1). An age did not do: 24 hours left a day out on a machine that is off at night, and the 20 of the first merge made two copies a day on one started between 23:15 and 03:15 UTC and still on at 03:15, so the seven reached back 3 days instead of 6. Ten patterns of days, 14 days each, now give one copy a day. Pending migrations run only after a copy named after the level it holds, made inside their write lock; the last two are kept, apart from the seven. No copy, no migration. A start that would write the same copy again keeps the one there is. A failed copy says what to do by what it failed on, and a migration that fails after its copy names the copy and the way back. A `SEARXNG_URL` that cannot be used stops the start as before, now by its name and without its value.
+- Run on the built image, arm64, scripted shops, no outside host:
+  - The README's two lines in `.env` and a scripted engine in the add-on's place: 2 rows. With the real add-on, which had no way out, the core asked all its three engines. Without the lines: no web search, as before.
+  - Level 9 and level 17 to 21: the copies hold every row of the old databases (53 and 77), and the versions that wrote them start on them.
+  - A folder without the right to write, and a full one: after ten restarts each, the database file is the same to the byte.
+  - Seven restarts in 45 s with all seven places taken: every copy the same to the byte, a person's own file too.
+  - Image and rest as before: 96.7 of 110 MB pulled, 304.4 of 320 unpacked, 125 to 131 of 150 at rest, 360 to 710 ms to healthy.
+- `cut-by-us.test.ts` had timed out at 5 s in CI twice. It read the whole delivery table for each of 40 deliveries in every virtual second; now once a second (1.5 s to 0.3 s alone). It waited on nothing, and the product is not slow there.
+- **Not held: a search's memory** (budget 400 MB by process, not checked in CI). See the unit's report; no product change here.
+- Not verified: amd64, a Linux host, a real proxy, a real search engine, a database larger than 0.5 MB on the image, and the log texts changed after the review on the image (tests start the server itself for them). Left as they are: a killed copy can leave a small `.partial-journal` file, and copies named ahead of the clock hold their places until that date.
 
 ### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
 
@@ -196,6 +277,48 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The new baseline holds all 1,022 cases of 31 areas, none outside and none pending. Critical cases before and after: 162 (currency 79, variant 14, stale 10, fabricated 59). None of the 19 stands for one of the four words by the README's list, also not the two of `drop-own-condition` with a read in another currency. On the committed baseline the drill passes, 1,022 of 1,022.
 - It bites: a new case changed in its wording alone, removed or skipped fails the drill by name, tried in each of the two areas (6 of 6). So does the product where `used` counts in the reference price (both new cases fail), and where the condition is not looked at (10 of the 17 fail). The untouched tree passes.
 - What the count does not hold is as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
+
+### 2026-12-29 · A refusal beside a bad channel no longer holds later deals, and an alert no longer wanted is not sent (P2-S32)
+
+- **First fault:** an alert that the well push channel refused for good (400, 401) still waited on a channel that stays bad, so it counted as on its way: a deal at 93.00 after one at 90.00 was told nowhere. Now an alert that ended on one push channel, by a refusal or for want of an answer, is judged by the channels it ended on, as with one channel alone: for 12 h only a lower price is told, after that any.
+- **Second fault:** a listing marked "Wrong match" or no longer followed still sent its waiting alert. Now, once the person did that, chose another variant of the page or archived the watch, an alert about it that no push channel has accepted is withdrawn. As nobody was told, it holds nothing back: a price or a restock of a listing still followed is told at its next read, and an older alert whose place it had taken at the same price is due again. Followed again, a deal that stands is judged afresh. The rulings are the orchestrator's, open to the owner. Spec 5.8 and 5.11. No migration.
+- **In the app's own list** the alert stays, in the words of its own read; the list of watches says "not delivered".
+- **Every small history of made-up events, main beside this,** through the real sweep, outbox and watch service: prices of one or two listings, a channel turned good, refusing (400) or not reachable, "Wrong match", "Follow", archive, stock. Each is followed by 26 h.
+
+| | Histories | Deals | Told by main, nowhere here | Told here, nowhere by main | Sent after the act: main, here |
+|---|---|---|---|---|---|
+| up to 5 events, one listing, two channels | 9,330 | 21,980 | 0 | 60 | no acts |
+| up to 5, two listings, one channel | 17,252 | 32,366 | 0 | 4 | 77, 0 |
+| up to 5, two listings, two channels | 17,284 | 32,390 | 0 | 104 | 12, 0 |
+| up to 5, the same with restock on | 15,355 | 8,374 | 0 | 0 | 4, 0 |
+| up to 4, more values and tries without an answer, one listing | 22,620 | 24,332 | 0 | 128 | no acts |
+| up to 4, more values, two listings | 15,962 | 27,028 | 0 | 12 | 0, 0 |
+| up to 4, from a 400 beside a channel not reachable | 7,360 | 14,728 | 0 | 980 | 114, 0 |
+| up to 4, from two channels not reachable | 10,101 | 19,254 | 0 | 225 | 232, 0 |
+| up to 4, the same, both out of stock, restock on | 2,372 | 1,051 | 0 | 4 | 98, 0 |
+
+- An alert about the listing itself that main sent only after the act is what was ruled away; it is not in the column "nowhere here". No deal comes later than on main, no return to stock is lost, and at most one message a price waits on a channel. With one channel and no act, pushes, waiting messages and the app's list are main's in every history. The five-event sets have few values each (two or three prices, waits of 1 and 13 h); they are not every history one can think of. The wide set with restock on was stopped for the machine's load; to three events, from two starts with a bad channel, it has 3,998 histories and none lost.
+- **The line "0 deals told nowhere that main tells" is MISSED on longer histories.** The reviewer's own, 20 to 60 events with acts undone and channels added and repaired:
+  - 600 with two to three push channels, 4,586 deals and 233 returns: told 1,880 here and 1,745 on main; 21 told by main and not here, 149 the other way; 14 later here, 45 earlier.
+  - 200 with one channel and acts, 1,500 deals: told 567 and 522; 7 told by main and not here, 6 later.
+  - In most of the 21 the person had that price or a lower one of the watch another way. **By the strict count, nothing at that price or lower from the other build: 8 only on main and 54 only here; with one channel 1 and 10.** Of the 8, 5 are the first rule's: its new try each 12 h falls at other hours than main's one. 3 are the second's: after "Follow" again a new alert begins its wait anew.
+  - Accepted by the orchestrator, open to the owner; no small mend was seen.
+  - The other lines hold there: at most one waiting message a price, no try after the act (main 16,318 and 5,403), and 100 of 100 histories with one channel and no act have main's message log.
+- PR 193's rig, new seeds, 60 histories with one channel, 60 with two, 30 with three: every request and every delivery row is main's. It draws no 400 and no act, so it says only that silence is as before.
+- **What it costs:** while a channel refuses every message for good, the app's list gets the same deal again each 12 h, also where another channel only waits, as with one channel alone today: up to 7 entries more in a history of about 80 h.
+- **Not changed:** an alert that one push channel has accepted still goes to the others after the act; a request already on its way can arrive; a paused watch keeps its waiting alerts; where only the bad channel has the alert (the well one was added later, or switched off and on), a later deal that is not lower is still held.
+- 23 single breaks of the new lines, each caught, eight of them only after tests were added, one of those from the review. The review found two more things and asked no mend: a message whose answer was lost before the act is called "not delivered" though it may have arrived, and the list goes on showing the withdrawn alert after an older one was sent in its place. Not verified: any real channel or shop.
+
+### 2026-12-29 · P2-V6: the chosen option speaks before the title
+
+- **The fault, on `main`:** asked for "Bambu Lab P1S Combo", a page titled "P1S 3D Printer and P1S Combo" with the option "P1S" chosen was `exact`: the title rules look for the asked words anywhere in the title and mostly do not read the option. By brute force with known truth (287,010 made-up pairs of an asked name, a title and an option; 95,697 of them another version): **56,130 wrong `exact`, in every form tried** (Combo, Pro/Max, number, code, storage, memory, charge, weight, volume, power, screen, letter size, colour, material, edition, heatsink, pack, bare tool, connector, layout). The pairs are made from patterns, so this is no rate on real pages.
+- **The rule** (S§5.4 "The chosen option speaks before the title", `packages/core/src/matching/option.ts`): a last check that only takes an `exact` away. Refused where the option clearly names another version, `unknown` where it is not clear. A row a search opens for its judge is closed by a clear option only. After it: 0 wrong `exact` in those forms, and the 68,977 right ones all kept.
+- **On real rows:** 0 of 867 dev rows of the gold set change, 0 of the 184 older corpus cases, 0 of the 123 priced listings of the 18 replayed searches. So the rule costs nothing there, and nothing real there shows its gain either.
+- **On pairs written after the rule** (three sets, 139 pairs): main had 49 wrong `exact`, the rule left 14 at its first run on each set, and 4 after the mends those runs led to. The 4 are the forms the spec names as not read. One of 49 right ones was lost at the first runs and is mended.
+- **Watches:** a listing the lookup found could be followed, and could alert, with the other version's price; it no longer can. A pasted link and a listing a person chose to track alert as before. **A right listing the lookup found falls silent when the check takes its `exact` away:** the review found 6 of 11 such watches silent by the first version ("Galaxy Black", "Neon Green", "20.000 mAh", "XL" of a 305XL). Mended for 5; the sixth, "Material: PLA" under a PLA+ title, is a known loss, listed with the smaller ones in the spec. Not reached: the replacement of a gone page whose own title names both versions.
+- **The band of a watch (P2-V6-f1):** "Case & Band Size: 42mm S/M" passed for an asked 46mm watch, as an option about the band was not read for lengths at all. Now 30 to 60 mm in it is a case's size. Not read: a strap's width or length, the wrists it fits (140-190mm), and a length in an option called only "Strap" that the title does not offer. The review of the first version found 13 right listings lost by it, on watches and on other products; 11 are back, the two left are named in the spec.
+- **Version:** `matcher-t12.5.o1`, and `matcher-t12.5.o2` since P2-V6-f1. The check has a part of its own (`version.ts`), so PR 207's `matcher-t12.6` and this merge in either order.
+- New corpus area `match-chosen-option`, 26 cases, 13 of which `main` fails. **The corpus baseline has to be taken again after the merge.**
 
 ### 2026-12-29 · A drop is told only of goods that were dearer in the condition they have now (P2-C4-f1)
 

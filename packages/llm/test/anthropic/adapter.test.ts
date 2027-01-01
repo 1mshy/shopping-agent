@@ -19,6 +19,7 @@ import {
   type WireRequest,
   type WireResult,
 } from '../../src/index.ts';
+import { cpuClock } from '../thread-cpu.ts';
 import {
   completeStream,
   messageDelta,
@@ -1526,5 +1527,50 @@ describe('a key a header cannot carry', () => {
       await run(fetch, request(), endpoint({ key: new EndpointKey('sk-ant-abc\r\ndefgh') })),
     );
     expect(failure.message).toBe('the endpoint key holds characters a header cannot carry');
+  });
+});
+
+describe('the citations of a block it does not know', () => {
+  const start = (citations?: unknown) =>
+    sse('content_block_start', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'later_block', ...(citations === undefined ? {} : { citations }) },
+    });
+  const add = (citation: unknown) =>
+    sse('content_block_delta', {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'citations_delta', citation },
+    });
+  const read = async (first: string, deltas: string) => {
+    const stop = sse('content_block_stop', { type: 'content_block_stop', index: 0 });
+    const chunks = [messageStart(), first, deltas, stop, textBlock(1, 'hi')];
+    const fetch = scriptedFetch({ chunks: [...chunks, messageDelta('end_turn'), messageStop()] });
+    const [part] = replyOf(await run(fetch)).content;
+    if (part?.type !== 'opaque') throw new Error('expected an opaque part');
+    return opaqueData(part) as { citations?: unknown[] };
+  };
+
+  it.each([
+    ['after the ones it was sent with', [{ n: 0 }], [{ n: 0 }, { n: 1 }, { n: 2 }]],
+    ['where it was sent with none', undefined, [{ n: 1 }, { n: 2 }]],
+  ])('are kept in order, %s', async (_, sent, expected) => {
+    expect((await read(start(sent), add({ n: 1 }) + add({ n: 2 }))).citations).toEqual(expected);
+  });
+
+  it('are added in time in proportion to their number', async () => {
+    const least = async (count: number) => {
+      const deltas = add(1).repeat(count);
+      let ms = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < 2; i++) {
+        const spent = cpuClock();
+        expect((await read(start([]), deltas)).citations).toHaveLength(count);
+        ms = Math.min(ms, spent());
+      }
+      return ms;
+    };
+    await least(1_000);
+    expect(await least(20_000)).toBeLessThan(8 * (await least(5_000)) + 50);
   });
 });

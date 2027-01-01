@@ -17,11 +17,20 @@ export type DeliveryRow = typeof schema.delivery.$inferSelect;
 export const PARKED_AT = '9999-12-31T23:59:59.999Z';
 
 /**
- * The next_attempt_at of a pending delivery that a later price alert of its watch at the same price
- * has replaced on its channel (`replaceWaiting`): never due either. Unlike a parked one it still
- * counts as waiting (gating.ts): its price is on its way there with the later alert.
+ * The next_attempt_at of a pending delivery that a later price alert of its watch at the same price,
+ * or a later health notice, has replaced on its channel (record.ts): never due either. Unlike a
+ * parked one it still counts as waiting (gating.ts, which reads price alerts alone): its price is on
+ * its way there with the later alert.
  */
 export const REPLACED_AT = '9999-12-31T23:59:59.998Z';
+
+/**
+ * The next_attempt_at of a pending push of an alert that the person no longer wants: they marked its
+ * listing as a wrong match, stopped following it or archived the watch before any push channel had
+ * accepted it (`withdrawWaiting`). Never due, whatever they do next. An alert with one, and with no
+ * push accepted, counts for nothing in the rules on a repeat and on a restock (gating.ts).
+ */
+export const WITHDRAWN_AT = '9999-12-31T23:59:59.997Z';
 
 /** The S§4 timestamp form. */
 export function iso(ms: number): string {

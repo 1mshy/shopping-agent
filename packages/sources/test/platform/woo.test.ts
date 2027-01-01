@@ -454,6 +454,34 @@ describe('wooReader.read: failures and hostile input', () => {
     expect(outcome.reason).toBe('variant_not_found');
     expect(performance.now() - started).toBeLessThan(2_000);
   });
+
+  it('compares many variations with many terms in proportion to both, and finds the one asked for', async () => {
+    const parent = JSON.parse(HOODIE);
+    const slug = (i: number) => `caf%c3%a9-${i}`;
+    parent[0].attributes = [
+      {
+        name: 'Color',
+        taxonomy: 'pa_color',
+        has_variations: true,
+        terms: Array.from({ length: 500 }, (_, i) => ({ name: `Café ${i}`, slug: slug(i) })),
+      },
+    ];
+    parent[0].variations = Array.from({ length: 8000 }, (_, i) => ({
+      id: i === 499 ? 102 : 10_000 + i,
+      attributes: [{ name: 'Color', value: slug(i < 500 ? i : 5) }],
+    }));
+    const { context, sent } = fakeContext({
+      [`${API}?slug=hoodie`]: ok(JSON.stringify(parent)),
+      [`${API}/102`]: ok(VARIATION),
+    });
+    const started = performance.now();
+    await wooReader.read(
+      woo(`${SHOP}/product/hoodie/`, { variant: { options: { Color: 'CAFÉ 499' } } }),
+      context,
+    );
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(sent.map((s) => s.url)).toEqual([`${API}?slug=hoodie`, `${API}/102`]);
+  });
 });
 
 describe('wooReader.read: inline markup in the title', () => {

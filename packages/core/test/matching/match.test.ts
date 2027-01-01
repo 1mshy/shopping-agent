@@ -2,7 +2,7 @@
 // (Acme, Zentro, Nexo) so the tests pin the rule, not a product the corpus or gold set holds.
 import type { MatchRelation } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
-import { decideMatch, matchListing } from '../../src/matching/match.ts';
+import { decideMatch, MATCH_LIMITS, matchListing } from '../../src/matching/match.ts';
 import type { MatchAsked, MatchListing } from '../../src/matching/types.ts';
 
 function ask(name: string, more: Partial<MatchAsked> = {}): MatchAsked {
@@ -490,5 +490,51 @@ describe('the must-have check after the label', () => {
     const asked = ask('Acme Glide 3', { mustHave: [must('colour', 'Black')] });
     const listing = item('Acme Glide 3 Mouse', { variant: { Color: 'White' } });
     expect(matchListing({ asked, listing }).differingAttrs).toEqual(['colour']);
+  });
+});
+
+describe('a text past the limits is not read by the rules', () => {
+  const name = 'Acme ZX100';
+  const unread = { relation: 'unknown', rule: 'too_long' };
+  /** A listing whose title and keys together hold exactly `characters`. */
+  const filled = (characters: number, more: Partial<Omit<MatchListing, 'title'>> = {}) =>
+    item(`${name} `.padEnd(characters, 'x '), more);
+
+  it('reads a listing of the most characters, and says unknown one past it', () => {
+    const { characters } = MATCH_LIMITS;
+    expect(decideMatch({ asked: ask(name), listing: filled(characters) }).rule).not.toBe(
+      'too_long',
+    );
+    expect(decideMatch({ asked: ask(name), listing: filled(characters + 1) })).toMatchObject(
+      unread,
+    );
+  });
+
+  it('counts every field of the listing, and the asked product by itself', () => {
+    const half = 'x'.repeat(MATCH_LIMITS.characters / 2);
+    const listing = item(name, { brand: half, variant: { [half]: 'x' } });
+    expect(decideMatch({ asked: ask(name), listing })).toMatchObject(unread);
+    const asked = ask(name, { mustHave: [{ attribute: half, value: half }] });
+    expect(decideMatch({ asked, listing: item(name) })).toMatchObject(unread);
+  });
+
+  it('reads a title of the most relation words, and says unknown one past it', () => {
+    const title = (words: number) => `${name}${' for Acme'.repeat(words)}`;
+    const { relationWords } = MATCH_LIMITS;
+    expect(decideMatch({ asked: ask(name), listing: item(title(relationWords)) }).rule).not.toBe(
+      'too_long',
+    );
+    expect(
+      decideMatch({ asked: ask(name), listing: item(title(relationWords + 1)) }),
+    ).toMatchObject(unread);
+  });
+
+  it('says unknown for an equal GTIN too: what the rest of the text says was not read', () => {
+    const gtin = '4006381333931';
+    const asked = ask(name, { gtin });
+    expect(decideMatch({ asked, listing: item(name, { gtin }) }).relation).toBe('exact');
+    expect(
+      decideMatch({ asked, listing: filled(MATCH_LIMITS.characters + 1, { gtin }) }),
+    ).toMatchObject(unread);
   });
 });

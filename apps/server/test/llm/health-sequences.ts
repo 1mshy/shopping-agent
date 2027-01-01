@@ -60,6 +60,9 @@ export interface Slot {
   readonly calls: Calls;
 }
 export type Word = 'down' | 'back' | null;
+const MINUTE = 60_000;
+const SLOT_MS = 15 * MINUTE;
+const HOUR_MS = 60 * MINUTE;
 
 /** Every server with every kind of call before it: one that worked is `s` or `q` by the server. */
 export const ALPHABET: readonly Slot[] = (Object.keys(SERVERS) as Server[]).flatMap((server) =>
@@ -100,56 +103,50 @@ export interface Played {
 }
 
 /**
- * The rule, written apart from the job: an outage ends when a model call has worked, a person's or
- * the probe's, and the probe is sent only while the last word is "down", nothing is found against
- * the endpoint, the free request is not answered 429 and no person's call has ended the outage. A
- * person's call counts from one run to the next: a run that finds something against the endpoint
- * while fewer than three failed calls stand sets aside what earlier runs saw.
- * `restartAt` is the slot before which the process starts again: it forgets its runs, not how many
- * calls failed since the last that worked, nor the last word.
+ * The rule, written apart from the job, for one endpoint. Found down: something is found against it.
+ * Found up again: a model call has worked, a person's or the probe's, and since then none has failed
+ * and no run has found anything. The probe is sent only while it is held down, nothing is found
+ * against it, the free request is not answered 429 and no call has worked.
+ * A "down" is said at the slot that finds it. A "back" is too, but the n-th within 24 hours once it
+ * has stood for n-1 hours, and never at a slot that could not reach the endpoint.
+ * `restartAt` is the slot before which the process starts again: it forgets only that the last slot
+ * could not reach the endpoint.
  */
 export function playedByRule(q: readonly Slot[], restartAt: number | null = null): Played {
-  let failed = 0;
   let missed = false;
-  /** A run of this outage has seen as many failed calls as open the breaker. */
-  let seen = false;
+  let worked = false;
   let down = false;
+  /** The slot it was last found to have gone down, or to be back, at. */
+  let since = 0;
+  let told = false;
+  const backs: number[] = [];
   const probes: number[] = [];
   const words = q.map(({ server, calls }, i): Word => {
-    if (i === restartAt) {
-      missed = false;
-      seen = false;
-    }
-    const three = FAILED[calls];
-    if (three !== undefined) failed += 3;
-    else if (calls === 'f') failed += 1;
-    else if (calls === 'x') failed = 1;
-    else if (calls !== '-') failed = 0;
+    if (i === restartAt) missed = false;
+    if (calls !== '-') worked = calls === 's' || calls === 'q';
     const { free, works } = SERVERS[server];
     if (free === 'skipped') return null;
 
-    const open = three?.[1] === 2;
+    const open = FAILED[calls]?.[1] === 2;
     const miss = !open && free === null;
     const first = miss && !missed;
     missed = miss;
     const found = open || miss || free === 401;
-    if (found || failed >= 3) seen = failed >= 3;
+    if (found) worked = false;
     if (first) return null;
-    if (found) {
-      if (down) return null;
-      down = true;
-      return 'down';
-    }
-    if (down && !(seen && failed === 0)) {
-      if (free === 429) return null;
+    if (down && !found && !worked && free !== 429) {
       probes.push(i + 1);
-      if (!works) return null;
-      failed = 0;
+      worked = works === true;
     }
-    seen = false;
-    const word = down ? 'back' : null;
-    down = false;
-    return word;
+    const is = found || (down && !worked);
+    if (is !== down) since = i;
+    down = is;
+    if (down === told) return null;
+    const earlier = backs.filter((k) => (i - k) * SLOT_MS < 24 * HOUR_MS).length;
+    if (!down && (i - since) * SLOT_MS < earlier * HOUR_MS) return null;
+    told = down;
+    if (!down) backs.push(i);
+    return down ? 'down' : 'back';
   });
   return { words, probes };
 }
@@ -174,7 +171,13 @@ export function falseBacks(
   });
 }
 
-const MINUTE = 60_000;
+/** What a notice of the job is about, by its key: `down 1,2`, `up 1`, `down 2 up 1`. */
+export function saidBy(key: string): string {
+  const [, down, up] = /^llm-outage:.*:down=([\d,]*):up=([\d,]*)$/.exec(key) ?? [];
+  if (down === undefined || up === undefined) throw new Error(`not a health notice: ${key}`);
+  return [down === '' ? [] : `down ${down}`, up === '' ? [] : `up ${up}`].flat().join(' ');
+}
+
 export const context = (over: Partial<JobContext> = {}): JobContext => ({
   signal: signal(),
   runId: 1,
@@ -276,7 +279,8 @@ export class SlotPlayer {
     const { db, clock } = this.#r;
     const T = schema.llmEndpoint;
     const E = schema.notificationEvent;
-    clock.advance(60 * MINUTE);
+    // Past the 24 hours in which the notices of the sequence before hold a "back".
+    clock.advance(25 * HOUR_MS);
     const born = new Date(clock.now()).toISOString();
     db.orm
       .update(T)
@@ -286,6 +290,8 @@ export class SlotPlayer {
         consecutiveFailures: 0,
         lastFailureAt: null,
         breakerOpenUntil: null,
+        workedAt: null,
+        health: null,
       })
       .where(eq(T.id, this.#id))
       .run();
@@ -311,10 +317,9 @@ export class SlotPlayer {
       if (this.#sent > 1) throw new Error('more than one probe at a slot');
       if (this.#sent === 1) probes.push(i + 1);
       const last = db.orm.select({ key: E.key }).from(E).orderBy(desc(E.id)).limit(1).get();
-      if (notices > 0 && !last?.key.startsWith(`llm-endpoint:${this.#id}:${born}:`)) {
-        throw new Error('a notice of another endpoint');
-      }
-      words.push(notices === 0 ? null : last?.key.endsWith(':down') ? 'down' : 'back');
+      const said = notices === 0 ? null : saidBy(last?.key ?? '');
+      if (said !== null && !/^(down|up) \d+$/.test(said)) throw new Error(`not one word: ${said}`);
+      words.push(said === null ? null : said.startsWith('down') ? 'down' : 'back');
     }
     return { words, probes };
   }

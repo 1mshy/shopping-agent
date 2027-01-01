@@ -384,6 +384,12 @@ describe('the counts of a search', () => {
     expect(countsOf(view())).toEqual({ shops: 2, qualified: 3, found: 5 });
   });
 
+  it('are none when the record leaves sources out: a store may be among them (P2-V3-f2)', () => {
+    const short = view({ coverage: { ...view().coverage, sourcesLeftOut: 1 } });
+    expect(countsOf(short)).toBeNull();
+    expect(searchHandles(short, [])).not.toHaveProperty('counts');
+  });
+
   it('say none qualified when the search has no headline', () => {
     const none = view();
     const result = { ...(none.result as { result: object }).result, headline: null };

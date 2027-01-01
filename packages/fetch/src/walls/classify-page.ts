@@ -144,7 +144,7 @@ function urlFindings(page: PageEvidence, blockShaped: boolean): Finding[] {
   if (path.startsWith('/cdn-cgi/challenge-platform/')) out.push(finding('cloudflare', 'challenge'));
   if (path.startsWith('/.well-known/sgcaptcha')) out.push(finding('siteground', 'challenge'));
   // A redirect to a page whose whole path is /blocked; PerimeterX's carries the asked URL in `url`.
-  if (blockShaped && path.replace(/\/+$/, '') === '/blocked') {
+  if (blockShaped && /^\/blocked\/*$/.test(path)) {
     out.push(finding(url.searchParams.has('url') ? 'perimeterx' : null, 'challenge'));
   }
   return out;
