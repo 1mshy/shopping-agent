@@ -205,7 +205,7 @@ describe('a model step that gave no answer', () => {
 });
 
 describe('a store read whose request gave no page', () => {
-  type Answer = FetchOutcome | 'no_price' | 'throws' | 'hangs' | 'priced';
+  type Answer = FetchOutcome | 'no_price' | 'too_much_work' | 'throws' | 'hangs' | 'priced';
   const page = (i: number) => `https://s${i}.example.ca/products/widget-pro`;
   const http = { rung: 'http' } as const;
   const network = (code: string): FetchOutcome => ({ kind: 'network_error', ...http, code });
@@ -227,6 +227,7 @@ describe('a store read whose request gave no page', () => {
       if (answer === 'priced') {
         w.reads.set(request.url, [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
       }
+      if (answer === 'too_much_work') w.reads.set(request.url, [{ fail: answer }]);
       if (typeof answer === 'string' || answer === undefined) {
         return w.readListing(request, readers, context);
       }
@@ -285,6 +286,7 @@ describe('a store read whose request gave no page', () => {
       'refused_by_policy',
     ],
     ['a reader that threw', 'throws', 'reader_error'],
+    ['P2-W3b, a page refused for the work it asks', 'too_much_work', 'too_much_work'],
   ];
 
   it.each(FAILED)('%s ends failed, with its reason', async (_, answer, reason) => {

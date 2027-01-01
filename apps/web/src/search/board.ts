@@ -215,12 +215,16 @@ export function summaryText(segments: readonly SummarySegment[]): string {
  */
 export function coverageItems(record: CoverageRecord): string[] {
   const stores = record.sources.filter((x) => x.kind === 'store');
-  const attempted = stores.filter((x) => x.attempted);
   const late = record.sources.filter((x) => x.timedOut);
+  // What a cancel stopped was not checked to its end: with the checked ones it makes those asked.
+  const stopped = record.sources.filter((x) => x.stopped);
+  const checked = stores.filter((x) => x.attempted && !x.stopped);
+  const storesStopped = stopped.filter((x) => x.kind === 'store').length;
   const items = [
-    s.coverageChecked(attempted.length, stores.filter((x) => x.enabled).length),
+    s.coverageChecked(checked.length, stores.filter((x) => x.enabled).length),
+    ...(storesStopped > 0 ? [s.coverageStopped(storesStopped)] : []),
     s.coverageWalled(record.sources.filter((x) => x.walled).length),
-    s.coverageNoPrice(attempted.filter((x) => x.verified === 0).length),
+    s.coverageNoPrice(checked.filter((x) => x.verified === 0).length),
     s.coverageUnverified(stores.reduce((n, x) => n + x.foundUnverified, 0)),
     s.coverageTimedOut(late.length),
   ];
@@ -229,6 +233,11 @@ export function coverageItems(record: CoverageRecord): string[] {
     if (x.kind === 'web_search') items.push(s.coverageEngineLate(x.engine));
     if (x.kind === 'marketplace') items.push(s.coverageMarketplaceLate(x.adapterId));
     if (x.kind === 'catalog') items.push(s.coverageCatalogLate);
+  }
+  for (const x of stopped) {
+    if (x.kind === 'web_search') items.push(s.coverageEngineStopped(x.engine));
+    if (x.kind === 'marketplace') items.push(s.coverageMarketplaceStopped(x.adapterId));
+    if (x.kind === 'catalog') items.push(s.coverageCatalogStopped);
   }
   for (const { step, ended } of record.modelSteps ?? []) {
     const what = worded(s.modelStep, step, s.modelStepUnknown).text;

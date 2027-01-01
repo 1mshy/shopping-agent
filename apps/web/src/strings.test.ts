@@ -147,6 +147,15 @@ describe('every code the watch page shows has words (M1)', () => {
       text: t.readFailureUnknown,
       code: 'brand_new_code',
     });
+    // So an older page that meets the cause P2-W3b added says the same, with the code.
+    const { too_much_work: words, ...before } = t.readFailure;
+    expect(words).toBe(
+      'the page is too large or too complex for this app to read, so no price was taken.',
+    );
+    expect(worded(before, 'too_much_work', t.readFailureUnknown)).toEqual({
+      text: t.readFailureUnknown,
+      code: 'too_much_work',
+    });
     // An inherited property name is not a word for a code.
     expect(worded(t.readFailure, 'toString', t.readFailureUnknown).code).toBe('toString');
   });

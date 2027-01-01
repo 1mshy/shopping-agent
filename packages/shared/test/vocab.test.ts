@@ -278,6 +278,7 @@ const SPEC: [list: string, schema: string, where: string, values: string[]][] = 
       'network_error',
       'refused_by_policy',
       'no_price',
+      'too_much_work',
       'multiple_prices',
       'other_id_here',
       'other_id_elsewhere',
@@ -304,10 +305,11 @@ describe('shared vocabularies', () => {
     }
   });
 
-  it('makes every fetch outcome but ok a read failure cause, plus the two reader outcomes and the three of what is not the listing (S§5.1, S§5.2, S§5.8)', () => {
+  it('makes every fetch outcome but ok a read failure cause, plus the three reader outcomes and the three of what is not the listing (S§5.1, S§5.2, S§5.8)', () => {
     expect(shared.READ_FAILURE_CAUSES).toEqual([
       ...shared.FETCH_OUTCOME_KINDS.filter((kind) => kind !== 'ok'),
       'no_price',
+      'too_much_work',
       'multiple_prices',
       'other_id_here',
       'other_id_elsewhere',

@@ -287,6 +287,8 @@ export const t = {
     refused_by_policy:
       'this app stopped it: by one of its safety rules, by the store’s robots.txt, or to hold back for a while after the store refused an earlier request.',
     no_price: 'the page was read but showed no price for this product.',
+    too_much_work:
+      'the page is too large or too complex for this app to read, so no price was taken.',
     multiple_prices: 'the page showed several prices for this product, so none was taken.',
     // The three of a read that something else than this listing's product answered (S§5.8). A new
     // number can be the same product made again, so none of them says that it is another product.
@@ -609,6 +611,7 @@ export const t = {
       refused_by_policy:
         'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
       reader_error: 'failed: this app met an error of its own while reading',
+      too_much_work: 'failed: the page is too large or too complex for this app to read',
     } as Record<string, string>,
     /** Why only a pasted link was looked at, by its reason (packages/shared `ONLY_PASTED_REASONS`). */
     onlyPasted: {
@@ -730,6 +733,8 @@ export const t = {
     coverageTitle: 'What was checked',
     coverageChecked: (attempted: number, enabled: number) =>
       `Stores checked: ${attempted} of ${enabled}`,
+    /** Of a cancelled search: these are not among those checked. */
+    coverageStopped: (n: number) => `Stores stopped by the cancel before they were done: ${n}`,
     coverageWalled: (n: number) => `Walled: ${n}`,
     coverageNoPrice: (n: number) => `No verified price: ${n} store${n === 1 ? '' : 's'}`,
     coverageUnverified: (n: number) => `Found without a verified price: ${n}`,
@@ -740,6 +745,10 @@ export const t = {
     coverageEngineLate: (engine: string) => `Search engine "${engine}" did not answer in time`,
     coverageMarketplaceLate: (id: string) => `Marketplace "${id}" did not answer in time`,
     coverageCatalogLate: 'The Shopify catalog did not answer in time',
+    coverageEngineStopped: (engine: string) =>
+      `Search engine "${engine}" was stopped by the cancel`,
+    coverageMarketplaceStopped: (id: string) => `Marketplace "${id}" was stopped by the cancel`,
+    coverageCatalogStopped: 'The Shopify catalog was stopped by the cancel',
     /** A model step that was due and gave no answer (the coverage record's `modelSteps`). */
     modelStepLost: (step: string, ended: string) => `AI model, ${step}: ${ended}`,
     modelStep: {

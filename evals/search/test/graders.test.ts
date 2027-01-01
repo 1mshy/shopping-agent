@@ -675,6 +675,8 @@ describe('coverage honesty', () => {
       sourceState(storeSource('a.example', over) as Parameters<typeof sourceState>[0]);
     expect(state({ attempted: false, completed: false })).toBe('not_attempted');
     expect(state({ completed: false })).toBe('failed');
+    expect(state({ completed: false, timedOut: true })).toBe('timed_out');
+    expect(state({ completed: false, stopped: true })).toBe('stopped');
     expect(state({ enabled: false, attempted: false, completed: false })).toBe('off');
   });
   it('refuses a record that contradicts itself', () => {

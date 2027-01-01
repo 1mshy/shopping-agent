@@ -9,7 +9,7 @@
 //    `variant_not_found`, `multiple_prices` or `converted_currency`: those are statements about
 //    the store's data. A `variant_not_found` flagged `unconfirmed` (the method's data has no
 //    variants to check the selector against) does not take part, nor do `no_price`,
-//    `unreadable_price`, `fetch_failed` and `not_applicable`: they abstain.
+//    `too_much_work`, `unreadable_price`, `fetch_failed` and `not_applicable`: they abstain.
 // 3. The highest rank among participants decides. If any participant of that rank refused, the
 //    result is that refusal: a lower-ranked read never overrules it (so an OpenGraph tag holding
 //    the default variant's price cannot answer for a JSON-LD ProductGroup with none selected).
@@ -20,8 +20,9 @@
 // 5. Otherwise the first read of the top rank with a sticker wins (else the first read of that
 //    rank), and disagreeing reads of a lower rank are settled by rank 1 (they stay in the
 //    candidate list).
-// 6. Nothing took part: the most telling abstention is the reason (an unconfirmed
-//    `variant_not_found`, then `unreadable_price`, then `no_price`), else `no_structured_data`.
+// 6. Nothing took part: the most telling abstention is the reason (`too_much_work`, as what the
+//    page holds is not known then, an unconfirmed `variant_not_found`, `unreadable_price`, then
+//    `no_price`), else `no_structured_data`.
 //
 // Every method's candidates are kept, the deciding method's first.
 import type { RawCandidate, ReadMethod } from '@agentic-dasher/shared';
@@ -156,6 +157,7 @@ export function decide(records: readonly MethodRecord[]): Decision {
 }
 
 const ABSTENTION_ORDER: readonly NoReadReason[] = [
+  'too_much_work',
   'variant_not_found',
   'unreadable_price',
   'no_price',

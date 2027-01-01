@@ -145,6 +145,10 @@ describe('why the last read of a listing failed', () => {
   it('is as it was for a page without a price, also one stored before, and gone after a good read', () => {
     expect(card('no_price')).toContain(OLD);
     expect(card('no_price')).not.toContain('msg warn');
+    // P2-W3b: a page that was refused before it was read has words of its own.
+    expect(card('too_much_work')).toContain('the page is too large or too complex for this app');
+    expect(card('too_much_work')).not.toContain(OLD);
+    expect(card('too_much_work')).not.toContain('msg warn');
     expect(card(null)).not.toContain('Last read failed because');
     expect(card(null)).not.toContain('msg warn');
     // What a page of an older build does with a reason it does not know.

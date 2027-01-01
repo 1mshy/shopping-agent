@@ -35,11 +35,11 @@ describe('a page past the parse bounds', () => {
     async (shape) => {
       const html = (HOSTILE[shape] as (n: number) => string)(600);
       const result = await readListing(request(URL_), [], context(html));
-      expect(result).toMatchObject({ kind: 'failed', reason: 'no_price', fetch: null });
+      expect(result).toMatchObject({ kind: 'failed', reason: 'too_much_work', fetch: null });
       expect(result.kind === 'failed' && result.detail).toMatch(/the page was not read: /);
       for (const reader of [jsonLdReader, microdataReader, openGraphReader]) {
         const outcome = reader.read(request(URL_), page(html, URL_));
-        expect(outcome).toMatchObject({ kind: 'no_read', reason: 'no_price', candidates: [] });
+        expect(outcome).toMatchObject({ kind: 'no_read', reason: 'too_much_work', candidates: [] });
       }
     },
   );
