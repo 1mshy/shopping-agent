@@ -29,7 +29,7 @@ async function load(): Promise<{ rel: string; fixture: WireFixture }[]> {
   );
   return Promise.all(
     names.sort().map(async (rel) => ({
-      rel,
+      rel: rel.split('\\').join('/'),
       fixture: parseFixture(JSON.parse(await readFile(join(ROOT, rel), 'utf8'))),
     })),
   );

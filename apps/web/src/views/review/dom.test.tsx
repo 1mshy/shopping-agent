@@ -27,10 +27,10 @@ import { Sitting } from './Sitting.tsx';
 // Node.
 const disk = 'node:fs';
 const { readFileSync } = (await import(disk)) as {
-  readonly readFileSync: (path: string, encoding: 'utf8') => string;
+  readonly readFileSync: (path: URL, encoding: 'utf8') => string;
 };
 const CSS = ['../../styles.css', './review.css']
-  .map((file) => readFileSync(decodeURIComponent(new URL(file, import.meta.url).pathname), 'utf8'))
+  .map((file) => readFileSync(new URL(file, import.meta.url), 'utf8'))
   .join('\n');
 
 let root: Root;

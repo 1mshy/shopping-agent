@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { secretsIn } from '../../wire/leak-check.ts';
@@ -12,8 +13,8 @@ import { DATASET } from '../dataset.ts';
 import { composeBatches } from '../lib/batches.ts';
 import { anthropicMessage, completion, startScriptedJudge, verdicts } from './scripted-judge.ts';
 
-const RUN_TS = new URL('../run.ts', import.meta.url).pathname;
-const REPORT_TS = new URL('../report.ts', import.meta.url).pathname;
+const RUN_TS = fileURLToPath(new URL('../run.ts', import.meta.url));
+const REPORT_TS = fileURLToPath(new URL('../report.ts', import.meta.url));
 const KEY_VAR = 'JUDGE_SPIKE_E2E_MADE_UP_TOKEN';
 // Made up; shares no 8-character run with the paths and labels the test writes.
 const KEY = 'Vb4Jw8Zq2Xm6Tr9Kd3Hy';

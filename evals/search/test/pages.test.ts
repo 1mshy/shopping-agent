@@ -407,15 +407,18 @@ describe('the file of a search', () => {
   const some = async (routes: Readonly<Record<string, Reply>> = SHOPS): Promise<KeptPages> =>
     keepPages(SEARCH, [], await kept(routes, Object.keys(routes)));
 
-  it('is read back as written, by its owner alone, and leaves no part behind', async () => {
+  it('is read back as written, and leaves no part behind', async () => {
     const pages = await some();
     writePages(dir, pages, KEY);
     expect(readPages(dir, 'r1', SEARCH.key)).toEqual(pages);
     expect(readdirSync(join(dir, 'pages'))).toEqual(['a1-mini.ca.1.json.gz']);
-    expect(statSync(join(dir, pagesFile(SEARCH.key))).mode & 0o777).toBe(0o600);
     expect(gunzipSync(readFileSync(join(dir, pagesFile(SEARCH.key)))).toString()).toBe(
       JSON.stringify(pages),
     );
+  });
+  it.runIf(process.platform !== 'win32')('is read by its owner alone', async () => {
+    writePages(dir, await some(), KEY);
+    expect(statSync(join(dir, pagesFile(SEARCH.key))).mode & 0o777).toBe(0o600);
   });
   it('is not written when a shop sends the model key back', async () => {
     const pages = await some({ 'https://a.example/': html(`<p>${KEY}</p>`) });
