@@ -3118,6 +3118,16 @@ It needs the container project `dasher-eval`, which is left up (SearXNG on port 
 - **A process list on this machine can show values from the shell's environment,** the owner's keys among them. No agent lists processes with their environment or full command line.
 - **Refused by the auto-mode check and not done another way:** three small tests for PR 219; the merge of main into PR 210's branch (GitHub merges it cleanly, and my checks ran on the merge).
 
+### Resumed 2027-01-01, 11:25 (UTC-4), seventeenth session (owner: "keep implementing from where you left off. Use a max of 5 subagents"; then "keep going until 3pm")
+
+- **Another computer.** The owner's Windows 11 laptop (i7-1270P): no Docker, no `.env`, no model key, and nothing of `lab/out/`, so no report, ruling, generator or eval run of an older session. What needs those waits for the Mac: PR 207 (the search run and its blind reading), P2-O3 (memory on the built image), P2-V2's rerun, every live trial of the chat. git comes from GitHub Desktop and checks files out with CRLF; the work is done in worktrees with LF under `.claude/worktrees`.
+- **The owner's word, asked in the session:** push, open pull requests and merge after an independent review, passing checks and green CI; **PR 198 is to be merged with its missed bar.**
+- **Main `4e746764` on Windows, for the first time** (four shards of two workers, with up to four agents beside it): lint, typecheck and build exit 0; 133 of 15,021 tests failed. Most are limits of 5 s and more that ran over under load; the rest are paths, file modes and open files on Windows, no fault of the product found. CI on Linux is green on the same commit. During that run I broke one matcher file on purpose in the same checkout for a mutation test, which I should not have done; the matcher's and the corpus's tests were run again on a clean checkout: 1,697 of 1,699 pass, two ran over their time. **P2-T2** mends what Windows needs.
+- **PR 198 (P2-8d-f27) merged 12:48 as `76d073f8`,** head `e5b3e5ef`. Its last independent review, on main merged in: no fault in the code (10,307 marks in 88 generated histories, 0 with a wrong maker; 18 of 18 breaks caught), four sentences of the docs untrue or inexact, all corrected. **The known cost is wider than was written:** near the edge of the money a run can end without its last round, so a reply that needed no mending can be lost too (1 of 383 generated turns at 1 to 40 times Haiku 5.5's price). The missed bar was not counted again: the replies are on the Mac. P2-8d-f22 is free to start, with a key.
+- **PR 223 merged 12:48 as `26ff05f9`,** head `638f1879`, tests and two sentences of the spec: of 16 single breaks of PR 222's band rule 10 were caught by no test, now all are; a time limit of its own for the test in `cut-by-us.test.ts` that failed CI twice. Reviewed: merge.
+- **Mine, not to be repeated:** the squash of PR 198 copied `Co-Authored-By: Claude` lines out of the branch's older commits into main, against the owner's setting. Every later merge gives its own text with `--body`.
+- **Left out on purpose:** the three small tests owed for PR 219, since a permission check refused the command that held them; "silk" in a filament's colour, since PR 207 is frozen on the same files.
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
