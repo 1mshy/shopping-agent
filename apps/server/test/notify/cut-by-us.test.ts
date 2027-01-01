@@ -295,7 +295,8 @@ describe('a push on its way when the machine sleeps or its clock is put forward'
     expect(runsOf(tmp.db, 'notify-outbox').filter((r) => r.status === 'timed_out')).toHaveLength(1);
     // The one that was on its way at the deadline is the one sent twice.
     expect(sent).toHaveLength(41);
-  });
+    // Ten minutes of the test's clock, second by second: 1.3 s alone, over 5 s on CI twice.
+  }, 30_000);
 });
 
 describe('a push on its way when the server is stopped', () => {
