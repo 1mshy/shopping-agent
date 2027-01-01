@@ -11,6 +11,8 @@ pnpm install
 pnpm check        # must pass before you open a PR
 ```
 
+On Windows the files must keep LF line endings: clone with `git clone -c core.autocrlf=false <url>`. With CRLF, `pnpm lint` and the corpus gate (`evals/gates`) fail.
+
 Editor: install the Biome extension. It is the only formatter and linter.
 
 ## Ground rules
