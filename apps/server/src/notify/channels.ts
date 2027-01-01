@@ -34,7 +34,7 @@ import { resolveTarget, secretContext } from './target.ts';
 /**
  * The messages of a channel that were refused, or could not be sent at all, and are not tried again
  * (S§5.11), each recorded after the channel last accepted one. When a try was made is not stored, so
- * `since` is when the first of them was recorded. Why is not stored either: the Test button asks.
+ * `since` is when the first of them was recorded. Why is not stored either: a test shows it.
  */
 export interface ChannelRefused {
   readonly since: string;
