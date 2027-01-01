@@ -18,6 +18,19 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · The tests on a Windows machine (P2-T2)
+
+- The tests ran on macOS and in the Linux CI only. On Windows a part of them failed for reasons that were not the product's. The product still ships as a Linux container, and CI stays Linux.
+- **A fault of the judge eval on Windows, mended.** A lab deleted its temporary folder before it closed the database in it, which Windows refuses. So every closed lab left the endpoint's encrypted key, with the key that decrypts it, in the temporary folder. The databases are now closed first, that of a batch under way too, and the folder goes even when a close fails; that failure is still told. Who ran the judge eval on Windows before this should delete the `dasher-judge-eval-*` folders (`evals/judge/README.md`).
+- **The corpus gate counted no case on Windows**, since it looked for its test files by another spelling of their path. It now counts all 1,022.
+- **The lab's one retry was skipped on Windows** for a refused connection, which two of its clients word otherwise there. Network figures of the lab taken on Windows before this could differ; none are recorded that we know of.
+- In the tests: paths made from URLs and lists of paths are read the same on every system. Two tests end a process by a signal, which Windows cannot send: there the process raises it itself, and the same is asserted.
+- Not run on Windows, which has no POSIX file modes: two tests of the secrets key file, one of the kept pages and one of the review file of the search eval. In two of the four the mode was one line of a longer test, whose rest now runs on Windows too.
+- **One known failure on Windows**: `packages/agent/test/recorder-fix-round.test.ts`, tool arguments 3,000 deep. The stack is smaller there: 1,000 deep passes, 1,500 and more ends the run as `failed`, with its record written. No model reply reaches it, since the adapters keep arguments deeper than 64 levels as text.
+- **Tests held to a time still fail on a busy or slow machine.** In one run of the whole suite beside other work, 75 tests in 31 files went over theirs, most of them the limit of 5 s. Run file by file, 72 of them passed there, some only on the fast cores or, in a throwaway copy or by an option of the runner, with a longer limit. The other three, the long generated sequences of `apps/server/test/llm/health-back.test.ts`, were not seen to pass on Windows. `evals/judge/test/no-must-haves.test.ts` needs 5 to 6 s here at best, with this change and without it. No limit was changed.
+- A checkout on Windows needs LF line endings (`CONTRIBUTING.md`, "Setup").
+- Not verified: nothing of this was run on macOS, and on Linux only CI will have run it.
+
 ### 2026-12-29 · A page left open over an update says so (P2-W4)
 
 - A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".
