@@ -123,6 +123,7 @@ it('is the only module that imports parse5 (S§3.3)', () => {
   const src = new URL('../../src/', import.meta.url);
   const importers = (readdirSync(src, { recursive: true }) as string[])
     .filter((f) => f.endsWith('.ts'))
-    .filter((f) => /from 'parse5'/.test(readFileSync(new URL(f, src), 'utf8')));
+    .filter((f) => /from 'parse5'/.test(readFileSync(new URL(f, src), 'utf8')))
+    .map((f) => f.split('\\').join('/'));
   expect(importers).toEqual(['structured/bounded-parse.ts']);
 });

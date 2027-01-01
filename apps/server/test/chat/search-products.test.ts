@@ -293,6 +293,18 @@ describe('a search that ends', () => {
 describe('partial (R11)', () => {
   const page = { read: { title: 'Widget Pro' } };
 
+  // The tests below hold what it stands for; a shop that refused or failed is not one of them.
+  it('means to the model what it is computed from', () => {
+    expect(chat.tools().get('search_products')?.definition.description).toContain(
+      'partial (cut-short search/source)',
+    );
+  });
+
+  it('is false when a read failed by something else than its time', async () => {
+    chat.script('Widget Pro', { [urlOf('quick')]: page, [urlOf('down')]: { fail: 'network' } });
+    expect((await search({ query: 'Widget Pro' })).json).toMatchObject({ partial: false });
+  });
+
   it('is true for the search’s own deadline: one read hangs, and the search ends completed', async () => {
     chat.script('Widget Pro', {
       [urlOf('quick')]: page,
@@ -314,6 +326,7 @@ describe('partial (R11)', () => {
       partial: false,
       coverage: { stores: { walled: 1, timed_out: 0 } },
     });
+    expect(json.coverage.stores).not.toHaveProperty('stopped_before_done');
   });
 
   it('is true when the deadline cut a step the coverage record does not name', async () => {
@@ -419,7 +432,12 @@ describe('a search that is cut', () => {
     expect(tookMs).toBeLessThan(timeLeftMs);
     expect(tookMs).toBeGreaterThanOrEqual(timeLeftMs - CUT_MARGIN_MS);
     expect(json).toMatchObject({ status: 'cancelled', partial: true });
-    expect(json.coverage).toMatchObject({ listings_verified: 1, stores: { timed_out: 1 } });
+    // Cut by the tool, not by the shop: it did not time out.
+    expect(json.coverage).toMatchObject({
+      listings_verified: 1,
+      stores: { attempted: 2, completed: 1, timed_out: 0, stopped_before_done: 1 },
+    });
+    expect(json.coverage.catalog).not.toHaveProperty('stopped_before_done');
     const rows = [...json.exact.rows, ...json.substitute.rows];
     expect(rows).toMatchObject([{ price: { amount_minor: 9_000, currency: 'CAD' } }]);
     expect(runs()[0]).toMatchObject({ status: 'cancelled' });

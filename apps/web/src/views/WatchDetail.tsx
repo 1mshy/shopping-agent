@@ -84,8 +84,8 @@ export function Rules({
   marketCurrency: string | null;
   /** Save was pressed: what the page said of the one before no longer holds. */
   onSave: () => void;
-  /** The watch as the server saved it. */
-  onSaved: (watch: WatchView) => void;
+  /** The watch as the server saved it, and what is said of it. */
+  onSaved: (watch: WatchView, said: string) => void;
   /** The server refused what this page still offered: reads the watch again. */
   onStale: () => Promise<void>;
 }) {
@@ -205,7 +205,11 @@ export function Rules({
     setBusy(true);
     try {
       const answer = await request<{ watch: WatchView }>('PATCH', `/watches/${watch.id}`, body);
-      onSaved(answer.watch);
+      // Where no rule was left the server put its default in (core watches/intake.ts).
+      const stored = answer.watch.rules.dropBasisPoints;
+      const putIn = basisPoints === null && stored !== null;
+      const said = putIn ? t.rulesSavedWithDrop(basisPointsToPercent(stored)) : t.rulesSaved;
+      onSaved(answer.watch, said);
       // Now saved, unless it was changed again meanwhile.
       setChanged((now) => differing(now, { drop, target: inField, restock }));
     } catch (err) {
@@ -675,6 +679,8 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** What was last said of a Save of the rules: it goes when the next one begins. */
+  const rulesSaid = useRef<string>(t.rulesSaved);
   /** Counts the reads of the page: an answer that a later read overtook is not shown. */
   const newest = useRef(0);
 
@@ -820,9 +826,13 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         watch={watch}
         listings={listings}
         marketCurrency={marketCurrency}
-        onSave={() => setNotice((now) => (now === t.rulesSaved ? null : now))}
-        onSaved={(saved) => {
-          setNotice(t.rulesSaved);
+        onSave={() => {
+          const last = rulesSaid.current;
+          setNotice((now) => (now === last ? null : now));
+        }}
+        onSaved={(saved, said) => {
+          rulesSaid.current = said;
+          setNotice(said);
           setDetail((now) => (now === null ? now : { ...now, watch: saved }));
           void load();
         }}

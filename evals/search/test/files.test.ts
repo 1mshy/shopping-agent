@@ -651,16 +651,20 @@ describe('what the stores answered, in the review file', () => {
       overCap: 0,
     });
   });
-  it('are in a review file that only its owner can read, as the kept answers are', () => {
-    const mode = (name: string) => statSync(path(name)).mode & 0o777;
-    keep(1, '149.50');
-    run(14_950);
-    expect([mode('review.json'), mode(pagesFile('a1-mini.ca#1'))]).toEqual([0o600, 0o600]);
-    // One made before, and readable by all, is closed when it is made again.
-    chmodSync(path('review.json'), 0o644);
-    writeReport(dir);
-    expect(mode('review.json')).toBe(0o600);
-  });
+  const posix = process.platform !== 'win32';
+  it.runIf(posix)(
+    'are in a review file that only its owner can read, as the kept answers are',
+    () => {
+      const mode = (name: string) => statSync(path(name)).mode & 0o777;
+      keep(1, '149.50');
+      run(14_950);
+      expect([mode('review.json'), mode(pagesFile('a1-mini.ca#1'))]).toEqual([0o600, 0o600]);
+      // One made before, and readable by all, is closed when it is made again.
+      chmodSync(path('review.json'), 0o644);
+      writeReport(dir);
+      expect(mode('review.json')).toBe(0o600);
+    },
+  );
   it('are remarked on when they make the file larger than the review queue takes', () => {
     expect(QUEUE_LIMIT_BYTES).toBe(REVIEW_IMPORT_LIMIT_BYTES);
     const long = '7'.repeat(6_000);

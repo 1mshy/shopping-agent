@@ -47,6 +47,7 @@ const base: WatchListingView = {
   condition: 'new',
   conditionUnknown: false,
   alerts: { can: true },
+  dropNotTold: null,
   currency: 'CAD',
   price: {
     effective: { amountMinor: 11_995, currency: 'CAD' },
@@ -150,7 +151,7 @@ describe('a read that something else than the product answered (P2-S14)', () => 
 
   it('says nothing for any other failure, a good read, or a code it does not know', () => {
     const others = READ_FAILURE_CAUSES.filter((c) => !(NEW as readonly string[]).includes(c));
-    expect(others).toHaveLength(11);
+    expect(others).toHaveLength(12);
     for (const cause of [...others, null, 'brand_new_code', 'toString']) {
       expect(said(cause), String(cause)).toBeNull();
     }
@@ -265,6 +266,8 @@ describe('"This is still my product" (P2-S18)', () => {
     expect(said({ variant, lastError: 'no_price' })).toContain(t.product.versions);
     expect(said({ variant, lastError: null })).not.toContain(t.product.versions);
     expect(said({ variant, lastError: 'wall' })).not.toContain(t.product.versions);
+    // P2-W3b: a page refused unread showed nothing of its versions.
+    expect(said({ variant, lastError: 'too_much_work' })).not.toContain(t.product.versions);
     expect(said({ variant: null, lastError: 'no_price' })).not.toContain(t.product.versions);
   });
 

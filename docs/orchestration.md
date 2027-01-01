@@ -4,7 +4,7 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-12-29, 22:03 (end of the sixteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; 30 pull requests merged in it; open: PRs 205 and 207 (each with its next step ruled) and 198 (waiting for the owner)). Before that: 2026-12-25, 19:51 (end of the fifteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; 23 pull requests merged in it; open: PRs 194 and 193 (each waiting for a review), 178, 147, 157, 135, 115 and 148 (each waiting for the owner)). Before that: 2026-12-25, 02:12 (end of the fourteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; PRs 166, 168, 169 and 170 merged in it; open: PRs 172, 173, 171 and 161 (each waiting for a review or a small round), 165 (waiting for the live run to be read), 147, 157, 135, 115 and 148 (each waiting for the owner)). Before that: 2026-12-23, 22:37 (end of the eleventh Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 129, 130, 131, 134, 136 and 137 merged in it; open: PRs 128 and 133 (the chat, waiting for the live run), 132, 138, 139 and 140 (each waiting for a review), 135 and 115 (each waiting for the owner), and the timing tests on a local branch that is not pushed; the tenth session's handoff stands before this session's log). Before that: 2026-12-22, 23:52 (end of the ninth Phase 2 session, stopped on a word of the owner's relayed by an agent; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112 and 108 107, 114, 113 and 111 merged in it, P2-J1's run done, four gates drilled; open: PRs 115, 116, 117 and 118; the eighth session's handoff stands before this session's log).
+Last updated 2027-01-01, 14:33 (end of the seventeenth Phase 2 session, stopped at the owner's hour; **its handoff is the last section before the gate table**, after the session's log; no agent is running; PRs 198, 223, 224, 225, 226 merged in it; open: PRs 205, 207). Before that: 2026-12-29, 22:03 (end of the sixteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; 30 pull requests merged in it; open: PRs 205 and 207 (each with its next step ruled) and 198 (waiting for the owner)). Before that: 2026-12-25, 19:51 (end of the fifteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; 23 pull requests merged in it; open: PRs 194 and 193 (each waiting for a review), 178, 147, 157, 135, 115 and 148 (each waiting for the owner)). Before that: 2026-12-25, 02:12 (end of the fourteenth Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; no agent is running; PRs 166, 168, 169 and 170 merged in it; open: PRs 172, 173, 171 and 161 (each waiting for a review or a small round), 165 (waiting for the live run to be read), 147, 157, 135, 115 and 148 (each waiting for the owner)). Before that: 2026-12-23, 22:37 (end of the eleventh Phase 2 session, stopped on the owner's word; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 129, 130, 131, 134, 136 and 137 merged in it; open: PRs 128 and 133 (the chat, waiting for the live run), 132, 138, 139 and 140 (each waiting for a review), 135 and 115 (each waiting for the owner), and the timing tests on a local branch that is not pushed; the tenth session's handoff stands before this session's log). Before that: 2026-12-22, 23:52 (end of the ninth Phase 2 session, stopped on a word of the owner's relayed by an agent; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112 and 108 107, 114, 113 and 111 merged in it, P2-J1's run done, four gates drilled; open: PRs 115, 116, 117 and 118; the eighth session's handoff stands before this session's log).
 
 ## Phase 2: Fast search and the harness
 
@@ -3117,6 +3117,65 @@ It needs the container project `dasher-eval`, which is left up (SearXNG on port 
 - **The scratchpad is shared by all agents.** Two agents overwrote each other's files there, and PR 218 carried another pull request's text for some minutes. Agents' files get the unit's name.
 - **A process list on this machine can show values from the shell's environment,** the owner's keys among them. No agent lists processes with their environment or full command line.
 - **Refused by the auto-mode check and not done another way:** three small tests for PR 219; the merge of main into PR 210's branch (GitHub merges it cleanly, and my checks ran on the merge).
+
+### Resumed 2027-01-01, 11:25 (UTC-4), seventeenth session (owner: "keep implementing from where you left off. Use a max of 5 subagents"; then "keep going until 3pm")
+
+- **Another computer.** The owner's Windows 11 laptop (i7-1270P): no Docker, no `.env`, no model key, and nothing of `lab/out/`, so no report, ruling, generator or eval run of an older session. What needs those waits for the Mac: PR 207 (the search run and its blind reading), P2-O3 (memory on the built image), P2-V2's rerun, every live trial of the chat. git comes from GitHub Desktop and checks files out with CRLF; the work is done in worktrees with LF under `.claude/worktrees`.
+- **The owner's word, asked in the session:** push, open pull requests and merge after an independent review, passing checks and green CI; **PR 198 is to be merged with its missed bar.**
+- **Main `4e746764` on Windows, for the first time** (four shards of two workers, with up to four agents beside it): lint, typecheck and build exit 0; 133 of 15,021 tests failed. Most are limits of 5 s and more that ran over under load; the rest are paths, file modes and open files on Windows, no fault of the product found. CI on Linux is green on the same commit. During that run I broke one matcher file on purpose in the same checkout for a mutation test, which I should not have done; the matcher's and the corpus's tests were run again on a clean checkout: 1,697 of 1,699 pass, two ran over their time. **P2-T2** mends what Windows needs.
+- **PR 198 (P2-8d-f27) merged 12:48 as `76d073f8`,** head `e5b3e5ef`. Its last independent review, on main merged in: no fault in the code (10,307 marks in 88 generated histories, 0 with a wrong maker; 18 of 18 breaks caught), four sentences of the docs untrue or inexact, all corrected. **The known cost is wider than was written:** near the edge of the money a run can end without its last round, so a reply that needed no mending can be lost too (1 of 383 generated turns at 1 to 40 times Haiku 5.5's price). The missed bar was not counted again: the replies are on the Mac. P2-8d-f22 is free to start, with a key.
+- **PR 223 merged 12:48 as `26ff05f9`,** head `638f1879`, tests and two sentences of the spec: of 16 single breaks of PR 222's band rule 10 were caught by no test, now all are; a time limit of its own for the test in `cut-by-us.test.ts` that failed CI twice. Reviewed: merge.
+- **Mine, not to be repeated:** the squash of PR 198 copied `Co-Authored-By: Claude` lines out of the branch's older commits into main, against the owner's setting. Every later merge gives its own text with `--body`.
+- **Left out on purpose:** the three small tests owed for PR 219, since a permission check refused the command that held them; "silk" in a filament's colour, since PR 207 is frozen on the same files.
+
+- **P2-W3, what the app knew and did not say, in two halves.** The first, **PR 224, merged 13:52 as `60d20975`** (head `b36d4765`): a channel that refuses for good, a watch whose shops all fail, why no alert comes after another product or a change of condition, and the default drop rule that comes back. Review: old and new rules over 8,401 evaluations, 4,544 stored rows equal; one sentence promised an alert that a watch by name holds, mended with the smaller points and three tests.
+- **The second half, PR 225, merged as `08a05d57`:** a cancelled search says what it stopped; a page refused for its work has its own cause. Review: in 271 cancelled searches nothing wrongly stopped; 150 random sweep lives equal to main's but for the name. Corrected: two sentences, and tests for two of three breaks nobody caught. **Left:** a crash during a cancel has no test. **Known limit:** a shop that answered with such a page counts as timed out if that search then reaches its deadline, as a shop with a network error has since Phase 1. I pushed one commit of it with a formatting fault and mended it in the next.
+- **P2-T2, the tests on Windows, PR 226, merged as `0f7553b0`:** the corpus gate counted no case there; the judge eval left its temporary folder; paths and signals in tests. Review: no test weaker on Linux. Mended after it: the key goes first, and one database that does not close keeps no other open. CI failed once on `coverage.reference.test.ts` (5,038 ms of 5,000); it has 30 s now.
+- **PR 205 (P2-S31) is not merged: of its five fixed lines three are MISSED on the second unseen set,** told drops in 6 of 32 kinds, returns in 7, and false alerts in 3 (two of those the rule leaves alone on purpose) (640 histories, hashed 12:56 before the reviewer saw the head; `lab/out/session-17/review-205/`). The rule as ruled does what it says: false alerts after a naming 314 > 141, in the plain kinds 0. But where the product is made again under a new SKU with an edited title, its SKU gets a suffix, it becomes sizes, or its SKU was changed before, about half to two thirds of the told drops are lost (39 > 17, 34 > 18, 39 > 14, 37 > 17). The builder's own 460 histories said the same. Its text on GitHub has the whole.
+
+### Handoff, 2027-01-01, 14:33 (UTC-4), end of the seventeenth Phase 2 session (owner: "keep going until 3pm")
+
+Written for an orchestrator who starts with no memory of this session. What the sixteenth session's handoff says still stands where this one does not change it: **its search run, PR 207 and its reports are on the Mac** (`lab/out/session-13/`). This session worked on the owner's Windows laptop; its briefs, reviews and generated sets are in `lab/out/session-17/` there (gitignored).
+
+#### State at the stop
+
+- **Merged:** PRs 198, 223, 224, 225, 226. No migration. No model was asked and nothing was spent. **No agent is running.**
+- **Gates:** none moved. **The corpus gate fails on main on any system,** since PR 206 edited `alert-price-rules` and `alert-restock` after the baseline was taken, and PRs 218 and 222 changed verdicts. It is taken again **once**, after PR 207.
+
+#### Open pull requests
+
+| PR | Unit | What it still needs |
+|---|---|---|
+| [205](https://github.com/1mshy/shopping-agent/pull/205) (draft) | P2-S31 | **The owner's word on the loss** (below). Then the two mends its review names (the listing's own SKU must not come from a stranger's page; a product whose endpoint states the adopted title is no stranger), the result into the progress entry, and **a third unseen set**: both so far have been seen |
+| [207](https://github.com/1mshy/shopping-agent/pull/207) | P2-V4 | As the sixteenth handoff has it: the whole search run on the Mac, the blind reading, main merged in |
+
+#### Next units
+
+1. **On the Mac:** the search run to its end, PR 207, then the corpus baseline once, P2-V2's rerun, P2-O3 (needs Docker).
+2. **P2-8d-f22,** free since PR 198 is in; it needs the key. **The model outage drill once more on main.** P2-V5 after PR 205.
+3. **Small and owed:**
+   - A shop that answered is told as timed out when its read failed or was refused and the search then reached its deadline (`packages/core/src/search/coverage.ts`, `timedOut`).
+   - `evals/review/convert.ts:40` and `golden.ts:42` look for the home path with `/`: on Windows the person's user name would stand in the written file. Found by reading. **Commit no such file made on Windows before it is mended.**
+   - A reset connection is not known by Windows' words in `lab/transport`. A crash during a cancel has no test.
+   - Main's request for the chat can pass 20 KiB by 5 bytes (found in PR 198's review, older than it).
+   - The description of `search_products` does not name a source left out; its 59 words are used up.
+   - PR 219's three tests; "silk" in a filament's colour (PR 218); the end of a word where a page came back without the version (PR 217).
+4. What P2-W3 added to the pages was not looked at in a browser, on a phone width or with a screen reader.
+5. The worktrees of this session (`base`, `pr198`, `pr205`, `w3a`, `w3b`, `small`, `win`, `review-*`, on the Windows laptop) can go, but for `pr205`.
+
+#### For the owner
+
+- **PR 205: is the loss acceptable?** It ends nearly all false alerts where a shop leads to one stranger and both state a SKU, and it silences about half to two thirds of the drops where the shop makes the person's product again under a new SKU. How often shops do either is not known. My view: not as it is; the two mends first, and an end for what it remembers.
+- Should the reason and the time of a channel's refusal be stored, so that its card can say "401, on this date"? It needs a migration.
+- Rulings I took, each may be overruled: three failed reads in a row make "no shop can be read"; the words are "stopped by the cancel", not "by you"; the shop of a page refused for its work does not count as completed; the recorder's test at 3,000 levels deep stays red on Windows.
+- The sixteenth session's other questions still stand.
+
+#### What went wrong, so that it is not repeated
+
+- **A mutation test in the checkout that a baseline run was reading.** One checkout for one job.
+- **A squash merge copied `Co-Authored-By: Claude` lines into main** (PR 198). Give the merge its own `--body`.
+- **A script of mine went on after lint had failed, and pushed.** Stop at the first exit code that is not 0.
+- **Twelve test workers on this laptop** make limits of 5 s run over. Two workers a process, about eight in all.
 
 ### Phase 2 exit gates
 

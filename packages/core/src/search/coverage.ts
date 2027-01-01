@@ -14,9 +14,10 @@ export type CoverageSourceRef =
 
 /**
  * What the pipeline reports. Causality: a source is enabled before it is attempted, and attempted
- * before anything else is reported of it; `run_cut` (the deadline or a cancel) is last, and every
- * attempted source that has not completed then counts as timed out. Events after the cut are
- * refused, so the pipeline feeds a read's result before it cuts the run.
+ * before anything else is reported of it; `run_cut` is last. By the deadline, every attempted source
+ * that has not completed then counts as timed out. By a cancel none does: the pipeline says before it
+ * which sources had something under way (`source_stopped`), and the others ended as they had (P2-W3b).
+ * Events after the cut are refused, so the pipeline feeds a read's result before it cuts the run.
  *
  * A listing is reported, by its listing key (S§5.3), under each source that found or read it: a
  * Catalog lead later verified at its shop is unpriced under the Catalog and verified under the
@@ -32,7 +33,8 @@ export type CoverageEvent =
         | 'source_attempted'
         | 'source_completed'
         | 'source_walled'
-        | 'source_timed_out';
+        | 'source_timed_out'
+        | 'source_stopped';
       readonly source: CoverageSourceRef;
     }
   | {
@@ -46,7 +48,7 @@ export type CoverageEvent =
       readonly hit: number;
       readonly reason: CandidateDropReason;
     }
-  | { readonly type: 'run_cut' };
+  | { readonly type: 'run_cut'; readonly by?: 'cancel' };
 
 export const COVERAGE_REFUSALS = [
   'not_a_state', // A state this fold did not return (a copy, a spread, a JSON round trip).
@@ -89,6 +91,7 @@ const SOURCE_EVENTS = new Set([
   'source_completed',
   'source_walled',
   'source_timed_out',
+  'source_stopped',
   'listing_unpriced',
   'listing_verified',
   'hit_dropped',
@@ -104,6 +107,7 @@ interface SourceEntry {
   completedAt: number;
   walledAt: number;
   timedOutAt: number;
+  stoppedAt: number;
   /** Counts at the journal's head version. */
   found: number;
   verified: number;
@@ -113,6 +117,8 @@ interface SourceEntry {
 interface Journal {
   head: number;
   cutAt: number;
+  /** What cut it, once `cutAt` is set. */
+  cutBy: 'deadline' | 'cancel';
   readonly sources: Map<string, SourceEntry>;
   /** `<source key>\n<listing key>` → when found and when verified. */
   readonly listings: Map<string, { readonly at: number; verifiedAt: number }>;
@@ -170,6 +176,7 @@ export function startCoverage(): CoverageState {
   return stateOf({
     head: 0,
     cutAt: NEVER,
+    cutBy: 'deadline',
     sources: new Map(),
     listings: new Map(),
     hits: new Map(),
@@ -191,6 +198,7 @@ function fork(j: Journal, version: number): Journal {
       completedAt: seen(s.completedAt),
       walledAt: seen(s.walledAt),
       timedOutAt: seen(s.timedOutAt),
+      stoppedAt: seen(s.stoppedAt),
       found: 0,
       verified: 0,
       drops: noDrops(),
@@ -211,7 +219,7 @@ function fork(j: Journal, version: number): Journal {
     hits.set(key, h);
     (sources.get(key.slice(0, key.indexOf('\n'))) as SourceEntry).drops[h.reason] += 1;
   }
-  return { head: version, cutAt: seen(j.cutAt), sources, listings, hits };
+  return { head: version, cutAt: seen(j.cutAt), cutBy: j.cutBy, sources, listings, hits };
 }
 
 /** Feeds one event. A refused event changes nothing; the refusal says why. Never throws. */
@@ -224,6 +232,7 @@ export function feedCoverage(state: CoverageState, event: CoverageEvent): Covera
     const j = held.head === state.version ? held : fork(held, state.version);
     j.head += 1;
     j.cutAt = j.head;
+    j.cutBy = (event as { readonly by?: unknown }).by === 'cancel' ? 'cancel' : 'deadline';
     return { ok: true, state: stateOf(j) };
   }
   if (typeof type !== 'string' || !SOURCE_EVENTS.has(type)) {
@@ -292,6 +301,7 @@ export function feedCoverage(state: CoverageState, event: CoverageEvent): Covera
       completedAt: NEVER,
       walledAt: NEVER,
       timedOutAt: NEVER,
+      stoppedAt: NEVER,
       found: 0,
       verified: 0,
       drops: noDrops(),
@@ -307,6 +317,7 @@ export function feedCoverage(state: CoverageState, event: CoverageEvent): Covera
   if (e.type === 'source_completed') entry.completedAt = stamp(entry.completedAt);
   if (e.type === 'source_walled') entry.walledAt = stamp(entry.walledAt);
   if (e.type === 'source_timed_out') entry.timedOutAt = stamp(entry.timedOutAt);
+  if (e.type === 'source_stopped') entry.stoppedAt = stamp(entry.stoppedAt);
   if (e.type === 'listing_unpriced' || e.type === 'listing_verified') {
     const verified = e.type === 'listing_verified';
     const listing = j.listings.get(entryKey);
@@ -339,7 +350,7 @@ export function coverageRecord(state: CoverageState): CoverageRecord {
   }
   // The head's running counts are its own; an older state reads a copy of what it saw.
   const j = held.head === state.version ? held : fork(held, state.version);
-  const cut = j.cutAt !== NEVER;
+  const outOfTime = j.cutAt !== NEVER && j.cutBy === 'deadline';
   const entries = [...j.sources.entries()].sort(([a, x], [b, y]) => {
     const kind = KIND_ORDER.indexOf(x.ref.kind) - KIND_ORDER.indexOf(y.ref.kind);
     return kind !== 0 ? kind : a < b ? -1 : a > b ? 1 : 0;
@@ -353,8 +364,9 @@ export function coverageRecord(state: CoverageState): CoverageRecord {
         attempted,
         completed,
         walled: s.walledAt !== NEVER,
-        // The deadline or a cancel cut every source that had not finished (S§6).
-        timedOut: attempted && !completed && (s.timedOutAt !== NEVER || cut),
+        // The deadline cut every source that had not finished (S§6).
+        timedOut: attempted && !completed && (s.timedOutAt !== NEVER || outOfTime),
+        ...(attempted && !completed && s.stoppedAt !== NEVER ? { stopped: true as const } : {}),
         foundUnverified: s.found - s.verified,
         verified: s.verified,
       };

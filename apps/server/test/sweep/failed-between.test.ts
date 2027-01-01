@@ -29,7 +29,7 @@ import {
 
 type Step =
   | Scripted
-  | { readonly fail: 'multiple_prices' }
+  | { readonly fail: 'multiple_prices' | 'too_much_work' }
   | { readonly usd: number }
   | { readonly says: ListingRead['condition']; readonly price: number };
 interface Shop {
@@ -63,9 +63,9 @@ function resultFor(step: Step): ListingReadResult {
     const read = readOf({ sticker: step.price, condition: step.says });
     return { kind: 'read', read, methods: [], candidates: read.candidates };
   }
-  if ('fail' in step && step.fail === 'multiple_prices') {
+  if ('fail' in step && (step.fail === 'multiple_prices' || step.fail === 'too_much_work')) {
     const r = resultOf({ fail: 'no_price' });
-    return r.kind === 'failed' ? { ...r, reason: 'multiple_prices' } : r;
+    return r.kind === 'failed' ? { ...r, reason: step.fail } : r;
   }
   return resultOf(step as Scripted);
 }
@@ -109,6 +109,7 @@ describe('a drop at a shop where a check failed between the two low reads', () =
     'login_required',
     'payment_required',
     'no_price',
+    'too_much_work',
     'multiple_prices',
   ] as const)('%s between: told once, resting on the second low read', async (fail) => {
     const shop = shopOf(insertWatch(tmp.db, clock));

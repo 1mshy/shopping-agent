@@ -33,6 +33,7 @@ const TYPES = [
   'source_completed',
   'source_walled',
   'source_timed_out',
+  'source_stopped',
   'listing_unpriced',
   'listing_unpriced',
   'listing_verified',
@@ -45,7 +46,10 @@ const TYPES = [
 function randomEvent(rand: (n: number) => number): CoverageEvent {
   const type = pick(rand, TYPES);
   if (type === 'run_cut') {
-    return rand(3) === 0 ? { type } : { type: 'source_enabled', source: pick(rand, SOURCES) };
+    const by = rand(6);
+    if (by === 0) return { type };
+    if (by === 1) return { type, by: 'cancel' };
+    return { type: 'source_enabled', source: pick(rand, SOURCES) };
   }
   if (type === 'hit_dropped') {
     return {
@@ -79,19 +83,20 @@ function naive(events: readonly CoverageEvent[]): { record: CoverageRecord; refu
     comp: boolean;
     wall: boolean;
     to: boolean;
+    stop: boolean;
     keys: Map<string, boolean>;
     hits: Map<number, string>;
   };
   const src = new Map<string, S>();
-  let cut = false;
+  let cut: 'deadline' | 'cancel' | null = null;
   const refused: number[] = [];
   events.forEach((e, i) => {
     if (e.type === 'run_cut') {
-      cut = true;
+      cut ??= e.by ?? 'deadline';
       return;
     }
     const k = keyOf(e.source);
-    if (cut) {
+    if (cut !== null) {
       refused.push(i);
       return;
     }
@@ -123,6 +128,7 @@ function naive(events: readonly CoverageEvent[]): { record: CoverageRecord; refu
       comp: false,
       wall: false,
       to: false,
+      stop: false,
       keys: new Map(),
       hits: new Map(),
     };
@@ -132,6 +138,7 @@ function naive(events: readonly CoverageEvent[]): { record: CoverageRecord; refu
     if (e.type === 'source_completed') t.comp = true;
     if (e.type === 'source_walled') t.wall = true;
     if (e.type === 'source_timed_out') t.to = true;
+    if (e.type === 'source_stopped') t.stop = true;
     if (e.type === 'listing_unpriced' || e.type === 'listing_verified') {
       t.keys.set(
         e.listingKey,
@@ -152,7 +159,8 @@ function naive(events: readonly CoverageEvent[]): { record: CoverageRecord; refu
       attempted: s.att,
       completed: s.comp,
       walled: s.wall,
-      timedOut: s.att && !s.comp && (s.to || cut),
+      timedOut: s.att && !s.comp && (s.to || cut === 'deadline'),
+      ...(s.att && !s.comp && s.stop ? { stopped: true } : {}),
       foundUnverified: s.keys.size - verified,
       verified,
     };
@@ -227,4 +235,5 @@ it('gives every state it ever returned, on any line of feeding, the record of it
     }
   }
   expect(fed).toBeGreaterThan(20_000);
-});
+  // 1,500 logs, each judged again from its start at every step: 5.04 s on CI once, over the usual limit.
+}, 30_000);

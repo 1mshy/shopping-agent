@@ -230,7 +230,12 @@ describe('the progress log (S§5.6, S§4.2 search_event)', () => {
         const path = join(d, e.name);
         if (e.isDirectory()) walk(path);
         else if (/searchEvent\b/.test(readFileSync(path, 'utf8')))
-          writers.push(path.slice(dir.length + 1));
+          writers.push(
+            path
+              .slice(dir.length + 1)
+              .split('\\')
+              .join('/'),
+          );
       }
     };
     walk(dir);

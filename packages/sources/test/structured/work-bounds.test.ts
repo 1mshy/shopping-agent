@@ -47,7 +47,7 @@ const graph = (n: number) => ({
   ],
 });
 
-const refused = { kind: 'no_read', reason: 'no_price', candidates: [] };
+const refused = { kind: 'no_read', reason: 'too_much_work', candidates: [] };
 
 describe('the budget of one read', () => {
   it('references that multiply past it are a failed read that says why', () => {
@@ -68,7 +68,7 @@ describe('the budget of one read', () => {
     const html = (n: number) =>
       ldPage(graph(n)).replace('</head>', `${tags}</head>`).replace('</body>', `${item}</body>`);
     const failed = await readListing(request(URL_), [], context(html(120)));
-    expect(failed).toMatchObject({ kind: 'failed', reason: 'no_price' });
+    expect(failed).toMatchObject({ kind: 'failed', reason: 'too_much_work', fetch: null });
     const response = page(html(120), URL_);
     for (const reader of READERS)
       expect(reader.read(request(URL_), response)).toMatchObject(refused);
@@ -85,7 +85,7 @@ describe('the budget of one read', () => {
     const html = `<html><head>${tags}</head><body>${items}</body></html>`;
     expect(await readListing(request(URL_), [], context(html))).toMatchObject({
       kind: 'failed',
-      reason: 'no_price',
+      reason: 'too_much_work',
     });
     const good = ldPage({ '@type': 'Product', name: 'Widget', offers: offer('9.99') });
     const both = good.replace('</head>', `${tags}</head>`).replace('</body>', `${items}</body>`);

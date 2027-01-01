@@ -74,7 +74,7 @@ describe('shutdown with a connection that never finishes', () => {
         PORT: String(port),
         HOST: '127.0.0.1',
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
     child = proc;
     let output = '';
@@ -126,7 +126,9 @@ describe('shutdown with a connection that never finishes', () => {
     expect(existsSync(wal)).toBe(true);
     waitingFor = 'the exit';
     const asked = Date.now();
-    proc.kill('SIGTERM');
+    // Windows has no signal to send: `kill` ends the process at once. There the probe raises it.
+    if (process.platform === 'win32') proc.stdin.write('now\n');
+    else proc.kill('SIGTERM');
     const code = await exited;
     const took = Date.now() - asked;
     await Promise.all([headers.closed, body.closed]);
