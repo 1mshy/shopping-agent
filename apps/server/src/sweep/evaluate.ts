@@ -114,7 +114,7 @@ import {
   type UntoldDrop,
 } from '@agentic-dasher/shared';
 import type { Market } from '@agentic-dasher/sources';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   alertEventKey,
   answeredSince,
@@ -752,7 +752,8 @@ function judgePrice(
  * what it sells (S§5.8 "A drop is of the same goods"); null where there is none. For the view of a
  * listing that nothing else holds: the same judgement as the sweep's, and it writes nothing. A failed
  * check before that read is not known any more, so the drop can be one whose confirmation that check
- * still kept waiting; it would not have been told either.
+ * still kept waiting; it would not have been told either. None for a read an alert was recorded of:
+ * the dearer read it was judged by can have left the window since.
  */
 export function dropNotTold(
   db: Database,
@@ -768,6 +769,19 @@ export function dropNotTold(
   const rules = readWatchRules(watch.rules);
   const judged = judgePrice(db, watch, rules, listingId, newest, at, statedAsOf(db));
   if (judged === null || !judged.ofOtherGoods) return null;
+  const { notificationEvent: event } = schema;
+  const told = db.orm
+    .select({ id: event.id })
+    .from(event)
+    .where(
+      and(
+        eq(event.observationId, newest.id),
+        eq(event.watchId, watch.id),
+        eq(event.kind, 'price_drop'),
+      ),
+    )
+    .get();
+  if (told !== undefined) return null;
   const { decision, baseline } = judged;
   return decision.fire && baseline !== null ? { price: decision.price, from: baseline } : null;
 }

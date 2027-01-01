@@ -169,7 +169,7 @@ describe('a drop that is found and not told', () => {
     const other = listing({ alerts: { can: true }, dropNotTold: null });
     expect(page(CAN, [other, changed('refurbished')])).toEqual({
       kind: 'warn',
-      text: 'The newest price at shop.example.com, CA$200.00, is a drop from its recent CA$300.00, but no alert comes of it: the page now says refurbished, and no earlier price it is compared with was higher while the page said so. An alert can come if the price falls further. To be told at a price whatever the condition, set a target under Rules.',
+      text: 'The newest price at shop.example.com, CA$200.00, is a drop from its usual recent price, CA$300.00, but no alert comes of it: the page last said refurbished, and no earlier price it is compared with was higher while the page said so. An alert can come if the price falls further. To be told at a price of your choice, set a target under Rules.',
     });
   });
   it.each([
@@ -178,7 +178,7 @@ describe('a drop that is found and not told', () => {
     ['used_good', 'used'],
     ['for_parts', 'for parts or repair'],
   ] as const)('says %s in words', (condition, words) => {
-    expect(page(CAN, [changed(condition)])?.text).toContain(`the page now says ${words}, and`);
+    expect(page(CAN, [changed(condition)])?.text).toContain(`the page last said ${words}, and`);
   });
   it('is not said where no alert can come: that reason stands', () => {
     expect(page(EVERY.paused, [changed('new')])?.text).toBe(page(EVERY.paused)?.text);

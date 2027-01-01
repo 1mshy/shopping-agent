@@ -253,7 +253,7 @@ export const t = {
     'It is not known yet whether an alert can come from this watch: that depends on the next price read.',
   /** At the top of a watch that can alert: a drop that its rule finds and does not tell. */
   dropNotTold: (host: string, price: string, from: string, what: string) =>
-    `The newest price at ${host}, ${price}, is a drop from its recent ${from}, but no alert comes of it: the page now says ${what}, and no earlier price it is compared with was higher while the page said so. An alert can come if the price falls further. To be told at a price whatever the condition, set a target under Rules.`,
+    `The newest price at ${host}, ${price}, is a drop from its usual recent price, ${from}, but no alert comes of it: the page last said ${what}, and no earlier price it is compared with was higher while the page said so. An alert can come if the price falls further. To be told at a price of your choice, set a target under Rules.`,
   noAlertHereCurrency: (read: string, own: string) =>
     `The newest price here was read in ${read}, and this watch compares only prices in ${own}: no alert comes from this listing until a price in ${own} is read.`,
   noAlertHere: {

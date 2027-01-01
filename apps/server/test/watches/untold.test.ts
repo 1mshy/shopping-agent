@@ -4,6 +4,7 @@
 // files; the reads and the clock are scripted.
 import { schema } from '@agentic-dasher/db';
 import type { WatchDetail, WatchView } from '@agentic-dasher/shared';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkListing } from '../../src/sweep/index.ts';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
@@ -18,6 +19,7 @@ import {
   insertWatch,
   listingRow,
   MIN,
+  PROFILE,
   readOf,
   resultOf,
   type Scripted,
@@ -177,6 +179,38 @@ describe('a drop the rule finds and does not tell, as the page changed what it s
     await read(id, 'refurbished', 20_000, 8);
     expect(await untold(watch)).toBeNull();
     expect(eventsOf(tmp.db)).toEqual([]);
+  });
+
+  it('ends with the window of the reads it is judged by', async () => {
+    const { watch, id } = watched();
+    await read(id, 'new', 30_000, 4);
+    await read(id, 'refurbished', 20_000, 2);
+    expect(await untold(watch)).not.toBeNull();
+    clock.advance(31 * DAY);
+    expect(await untold(watch)).toBeNull();
+  });
+
+  it('none for a read that an alert was recorded of, when its dearer read has left the window', async () => {
+    const at = { profileId: PROFILE, type: 'ntfy' as const, config: {}, secretEnc: null };
+    const phone = tmp.db.orm
+      .insert(schema.channel)
+      .values({ ...at, name: 'Phone', createdAt: clock.iso(), disabledAt: null, removedAt: null })
+      .returning()
+      .get();
+    const { watch, id } = watched();
+    await read(id, 'new', 30_000);
+    clock.advance(20 * DAY);
+    await read(id, 'used', 30_000, 4);
+    await read(id, 'new', 20_000, 2);
+    expect(eventsOf(tmp.db)).toHaveLength(1);
+    // The phone refused it for good, so it stands in no later alert's way.
+    tmp.db.orm
+      .update(schema.delivery)
+      .set({ state: 'failed', outcome: 'failed', attempts: 1, nextAttemptAt: null })
+      .where(eq(schema.delivery.channelId, phone.id))
+      .run();
+    clock.advance(11 * DAY);
+    expect(await untold(watch)).toBeNull();
   });
 
   it('none for a drop of the same goods, for one a target tells, and on a paused watch', async () => {
