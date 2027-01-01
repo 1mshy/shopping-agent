@@ -107,6 +107,10 @@ function given(
   };
 }
 
+/** The same without who started each search (P2-8d-f27), which is given after everything else. */
+const unmarked = (records: readonly Record[]): Record[] =>
+  JSON.parse(JSON.stringify(records).replaceAll(',"started_by":"the chat"', ''));
+
 /** A record without the facts that go in last (`withFacts`), which may only be added to what `was` there. */
 function withoutFacts(now: Record, was: Record): Record {
   const {
@@ -847,17 +851,24 @@ describe('in a conversation', () => {
     const prices = Array.from({ length: 24 }, (_, i) => 100_000_000 + 50_000_000 * i);
     const [full, plain, ...less] = await atPrices(prices, talk);
     // Between those two, in smaller steps: what goes first takes little room, and so little money.
-    const from = (plain?.nanos ?? 0) - 50_000_000;
-    const steps = Array.from({ length: 20 }, (_, i) => from + 2_500_000 * i);
-    const [, whole] = await atPrices(steps, talk);
-    // The facts that were given last go first, alone.
+    const finer = (to: number, step: number) =>
+      atPrices(
+        Array.from({ length: 20 }, (_, i) => to - step * (20 - i)),
+        talk,
+      );
+    const [, whole] = await finer(plain?.nanos ?? 0, 2_500_000);
+    // Who started each search takes least: it goes first of all, alone (P2-8d-f27).
+    const [marked, second] = await finer(whole?.nanos ?? 0, 125_000);
+    expect(marked?.records).toEqual(full?.records);
+    expect(JSON.stringify(full?.records)).toContain('"started_by":"the chat"');
+    const all = unmarked(full?.records ?? []);
+    expect(second?.records).toEqual(all);
+    // Then the facts that were given last, alone.
     expect(JSON.stringify(full?.records)).toMatch(/"headline":\{[^}]*"cond_then"/);
     expect(JSON.stringify(full?.records)).toContain('"availability_read_at"');
     expect(JSON.stringify(whole?.records)).not.toContain('"availability_read_at"');
     expect(JSON.stringify(whole?.records)).not.toMatch(/"headline":\{[^}]*"cond_then"/);
-    expect(full?.records.map((r, i) => withoutFacts(r, whole?.records[i] ?? {}))).toEqual(
-      whole?.records,
-    );
+    expect(all.map((r, i) => withoutFacts(r, whole?.records[i] ?? {}))).toEqual(whole?.records);
     expect(full?.unpaid).toBe(0);
     const isMore = (r: Record) => 'other_offers' in r || (r.listing_id && 'searches' in r);
     expect(whole?.records.some(isMore)).toBe(true);
