@@ -5,11 +5,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { t } from '../strings.ts';
+import { formatTime } from '../ui.tsx';
 import { type Channel, ChannelRow } from './Channels.tsx';
 
 const STORED: Channel = {
   ...{ id: 3, name: 'Phone', type: 'ntfy', enabled: true, removedAt: null, hasSecret: true },
   config: { serverUrl: 'https://ntfy.example.org', topic: 'deals' },
+  refused: null,
 };
 const WARNED = t.channelSecretOtherServer('https://ntfy.example.org');
 let root: Root;
@@ -103,4 +105,27 @@ it('the card says after the Save that it has to be given again, until it is', as
   await press(t.save);
   expect(sent.at(-1)).toMatchObject({ secret: 'tk_new' });
   expect(says(t.channelSecretCleared)).toBe(false);
+});
+
+it('says that it refuses, since when and what to do, until it accepts one or is switched off', async () => {
+  const told = () => [...document.querySelectorAll('[role="status"]')].map((e) => e.textContent);
+  const since = '2026-11-20T09:30:00.000Z';
+  const line = t.channelRefused(3, formatTime(since));
+  expect(line).toMatch(/^3 messages to this channel failed for good: refused, or not possible/);
+  expect(line).toContain(`The first was recorded on ${formatTime(since)}`);
+  expect(line).toContain('Press “Test”');
+  expect(t.channelRefused(1, 'X')).toMatch(/^A message to this channel .* It was recorded on X,/);
+
+  expect(says('failed for good')).toBe(false);
+  await act(async () => root.unmount());
+  await open({ ...STORED, refused: { since, messages: 3 } });
+  expect(told()).toContain(line);
+  // A Save does not show that the channel takes messages again.
+  answer = { ...STORED, refused: { since, messages: 3 } };
+  await type('secret', 'tk_new');
+  await press(t.save);
+  expect(told()).toContain(line);
+  await act(async () => root.unmount());
+  await open({ ...STORED, enabled: false, refused: { since, messages: 3 } });
+  expect(says('failed for good')).toBe(false);
 });

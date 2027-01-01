@@ -18,6 +18,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · What a quiet watch or channel does not tell, said where it is shown (P2-W3a)
+
+- The browser walk (P2-W2) left four things the app knew and did not say. Only what is said changed: no rule, timing or delivery of an alert.
+- A push channel that refuses for good says so on its card: how many messages failed since it last accepted one, when the first of them was recorded, and what to do. When a try was refused, and why, is not stored, so the card does not say it; the Test button shows what the channel answers now.
+- The list of watches says beside "active" that no shop can be read at the moment, once every page a watch follows has failed three reads or more in a row. One page that can be read, and it is not said.
+- The head of a watch's page says that no alert can come while the store answers with another product number, by the record the sweep refuses by.
+- The head of the page also says when the rule found a drop and did not tell it, because the page changed what it sells (new to refurbished, used to new): the price, what it fell from, and that a target can be set. The sweep and the page ask one function. A watch by name still holds a listing the lookup found while that reads as not new, its target too (P2-C2), and the head then says that.
+- The drop that "cannot be switched off" is no defect. Beside a target or the restock alert it stays off, and a drop then sends nothing (now tested). With no other rule the 5% default is stored again, as the intake rule has it since Phase 0. The form said only "Rules saved."; it now says what was stored, why, and how to be rid of it.
+- Against the sources of before, 24 of the new tests failed, in 6 files (three more came with the review). The stored events and deliveries of the sweep and notify tests are the same before and after: 683 tests that store into a database, compared row by row, 0 differ.
+- Not covered: a page that is no product's page any more is still told on the listing's card only. A channel whose refused messages were recorded just before one it accepted says nothing until it refuses the next.
+- Not verified: none of it was looked at in a browser or with a screen reader, and no real channel was asked.
+
 ### 2026-12-29 · A page left open over an update says so (P2-W4)
 
 - A tab left open over an update runs the old page against the new server. It now says in one line that the app was updated, with a "Reload" button, and never reloads by itself. How it learns of it is in spec 5.12 "A page older than its server".

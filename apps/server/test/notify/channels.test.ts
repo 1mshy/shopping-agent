@@ -254,6 +254,78 @@ describe('secrets never leave secret_enc', () => {
   });
 });
 
+describe('a channel that refuses for good (P2-W3a)', () => {
+  let n = 0;
+  /** One more message to every channel, a minute later, and the pass that sends it. */
+  async function message() {
+    clock.advance(60_000);
+    const created = new Date(clock.ms).toISOString();
+    n += 1;
+    recordEvent(tmp.db, {
+      ...{ profileId: PROFILE, now: clock.now },
+      event: { kind: 'system', key: `system:refused:${n}`, text: 'hello' },
+    });
+    await runOutboxPass({ db: tmp.db, secrets, now: clock.now, sleep: clock.sleep });
+    return created;
+  }
+  const phoneAt = (serverUrl: string) =>
+    channels.create(PROFILE, {
+      ...{ type: 'ntfy', name: 'Phone', secret: TOKEN },
+      config: { serverUrl, topic: 'dasher' },
+    });
+  const refusedOf = (id: number) => {
+    const listed = channels.list(PROFILE).find((c) => c.id === id);
+    expect(channels.get(PROFILE, id).refused).toEqual(listed?.refused);
+    return listed?.refused;
+  };
+
+  it('is told with how many messages, and since when the first was recorded', async () => {
+    const ntfy = await server([{ status: 200 }, { status: 401 }, { status: 403 }]);
+    const phone = phoneAt(ntfy.url);
+    expect(phone.refused).toBeNull();
+    await message();
+    expect(refusedOf(phone.id)).toBeNull();
+    const since = await message();
+    expect(refusedOf(phone.id)).toEqual({ since, messages: 1 });
+    await message();
+    expect(refusedOf(phone.id)).toEqual({ since, messages: 2 });
+    // The app's own feed takes every message.
+    const feed = channels.list(PROFILE).find((c) => c.type === 'in_app');
+    expect(feed?.refused).toBeNull();
+    // Correcting it does not end it, nor does a test: an accepted message does.
+    expect(channels.update(PROFILE, phone.id, { secret: TOKEN }).refused?.messages).toBe(2);
+    expect((await channels.test(PROFILE, phone.id)).attempt.kind).toBe('accepted');
+    expect(refusedOf(phone.id)?.messages).toBe(2);
+    await message();
+    expect(refusedOf(phone.id)).toBeNull();
+  });
+
+  it('is not a fault that passes, nor a message given up on because no answer came', async () => {
+    const down = phoneAt(await refusedUrl());
+    await message();
+    expect(deliveriesOf(tmp.db).find((d) => d.channelId === down.id)?.state).toBe('pending');
+    expect(refusedOf(down.id)).toBeNull();
+    tmp.db.orm
+      .update(schema.delivery)
+      .set({
+        ...{ state: 'failed', outcome: 'failed', nextAttemptAt: null },
+        ...{ attempts: 12, unanswered: 12, endReason: 'unanswered' },
+      })
+      .where(eq(schema.delivery.channelId, down.id))
+      .run();
+    expect(refusedOf(down.id)).toBeNull();
+  });
+
+  it('is told without a change to any event or delivery', async () => {
+    const phone = phoneAt((await server([{ status: 403 }])).url);
+    await message();
+    const rows = () => [eventsOf(tmp.db), deliveriesOf(tmp.db)];
+    const before = rows();
+    expect(refusedOf(phone.id)?.messages).toBe(1);
+    expect(rows()).toEqual(before);
+  });
+});
+
 describe('a stored secret belongs to the server it was given for', () => {
   const NEW = 'tk_another_secret_0a1b2c3d';
   const kinds = {

@@ -306,6 +306,53 @@ describe('the number a page can offer', () => {
   });
 });
 
+describe('the watch of a listing refused for another product number (P2-W3a)', () => {
+  const watchOf = async (watchId: number) =>
+    ((await (await app.request(`/watches/${watchId}`)).json()) as WatchDetail).watch;
+  const says = { can: false, reason: 'other_product' };
+
+  it('says that no alert can come, and why, until the product is back', async () => {
+    const at = await refused();
+    expect((await viewOf(at.watchId, at.id)).alerts).toEqual(says);
+    expect((await watchOf(at.watchId)).alerts).toEqual(says);
+    // The shop answers at each read, so the list does not say that it cannot be read.
+    for (let i = 0; i < 3; i++) await read(at.id);
+    expect(await watchOf(at.watchId)).toMatchObject({ alerts: says, noShopReadable: false });
+    await read(at.id, { js: OWN });
+    expect((await watchOf(at.watchId)).alerts).toEqual({ can: true });
+  });
+
+  it('or until the person says that it is still theirs, or the read fails for another reason', async () => {
+    const at = await refused();
+    // The same number, now at the address the shop sends the link on to.
+    const gadget = {
+      body: '<!doctype html><title>Gadget</title>',
+      at: `${HOST}/products/gadget`,
+    };
+    await read(at.id, { js: ELSEWHERE, page: gadget });
+    expect(checkRow(tmp.db, at.id)?.lastError).toBe('other_id_elsewhere');
+    expect((await watchOf(at.watchId)).alerts).toEqual(says);
+    await pressed(at, '900', '700');
+    expect((await watchOf(at.watchId)).alerts).toEqual({ can: true });
+    again();
+    const walled = await refused();
+    await read(walled.id, { js: WALL, page: WALL });
+    expect((await watchOf(walled.watchId)).alerts).toEqual({ can: true });
+  });
+
+  it('beside another listing that can, only the listing says it', async () => {
+    const at = await refused();
+    const other = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
+    follow(tmp.db, at.watchId, other);
+    const r = readOf();
+    const result = { kind: 'read' as const, read: r, methods: [], candidates: r.candidates };
+    const deps = depsOf(tmp, clock, async () => result);
+    await checkListing(deps, other, { force: true });
+    expect((await watchOf(at.watchId)).alerts).toEqual({ can: true });
+    expect((await viewOf(at.watchId, at.id)).alerts).toEqual(says);
+  });
+});
+
 describe('taking the number', () => {
   it('is for every watch that follows the listing, asks the shop nothing, and reads it from then on', async () => {
     const at = await refused();

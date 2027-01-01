@@ -165,6 +165,9 @@ export const t = {
     `The last price read at ${host}, ${price}, is already at or under this target.`,
   restockLabel: 'Alert when back in stock',
   rulesSaved: 'Rules saved.',
+  /** The drop was emptied with no other rule on, so the server stored its default. */
+  rulesSavedWithDrop: (percent: string) =>
+    `Rules saved, with a drop of at least ${percent}%: a watch always has a rule, and no other one is set here. To be rid of the drop, set a target price or tick “Alert when back in stock”, and empty the drop again. To get no alerts at all, pause the watch.`,
   listingsTitle: 'Listings',
   noListings: 'No listings yet.',
   price: 'Price',
@@ -221,6 +224,8 @@ export const t = {
     gone: 'No alert can come from this watch while the page of what it follows is gone. The listing below says how it is looked for again.',
     store_blocked:
       'No alert can come from this watch while the store of what it follows is blocked. To get alerts, watch this product at another store.',
+    other_product:
+      'As last read, no alert can come from this watch: for the link of what it follows, the store now answers with another product number than before, so no price is taken. If the product comes back there, it is read again by itself. The listing below says more, and what you can do.',
     restock_not_on:
       'No alert can come from this watch while its restock alert is ticked but was never switched on. Under Rules, untick “Alert when back in stock” and save, then tick it and save again.',
     out_of_reach:
@@ -246,6 +251,9 @@ export const t = {
     `No alert can come from this watch while it follows no listing. ${suggested ? 'Press “Follow” on a listing below if it is this product.' : 'Paste a link to the product on the Watches page to watch that page.'}`,
   alertsNotKnown:
     'It is not known yet whether an alert can come from this watch: that depends on the next price read.',
+  /** At the top of a watch that can alert: a drop that its rule finds and does not tell. */
+  dropNotTold: (host: string, price: string, from: string, what: string) =>
+    `The newest price at ${host}, ${price}, is a drop from its usual recent price, ${from}, but no alert comes of it: the page last said ${what}, and no earlier price it is compared with was higher while the page said so. An alert can come if the price falls further. To be told at a price of your choice, set a target under Rules.`,
   noAlertHereCurrency: (read: string, own: string) =>
     `The newest price here was read in ${read}, and this watch compares only prices in ${own}: no alert comes from this listing until a price in ${own} is read.`,
   noAlertHere: {
@@ -255,11 +263,13 @@ export const t = {
       'No alert comes from this listing while nothing confirms that it is this product. If it is, press “Stop following”, then “Follow”.',
   },
   /** On the list of watches. */
+  noShopReadable: 'no shop can be read for a price at the moment',
   noAlertMark: {
     marked_wrong: 'no alert while what it follows is marked as another product',
     unconfirmed: 'no alert while what it follows is not confirmed as this product',
     gone: 'no alert while the page is gone',
     store_blocked: 'no alert while the store is blocked',
+    other_product: 'no alert while the store answers with another product number',
     restock_not_on: 'no alert while restock is ticked but not switched on',
     out_of_reach: 'no alert while no price could meet its rules',
     nothing_followed: 'no alert while it follows no listing',
@@ -510,6 +520,9 @@ export const t = {
   /** After the Save, until the channel is changed again. */
   channelSecretCleared:
     'The stored credential was removed, because the new address is not on the server it was given for. If the new address needs a credential, give it under “Edit channel”.',
+  /** `since`: when the first was recorded. When it was refused, and why, is not stored. */
+  channelRefused: (messages: number, since: string) =>
+    `${messages === 1 ? 'A message' : `${messages} messages`} to this channel failed for good: refused, or not possible to send. ${messages === 1 ? 'It was recorded' : 'The first was recorded'} on ${since}, and the channel has accepted none since. What failed is not sent again; the app keeps it under Alerts. Press “Test” to see what the channel answers now, then correct its address or its credential under “Edit channel”. This note goes away once the channel accepts a message; a test does not count.`,
   enableChannel: 'Enable',
   disableChannel: 'Disable',
   removeChannel: 'Remove',
