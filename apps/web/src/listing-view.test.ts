@@ -47,6 +47,7 @@ const base: WatchListingView = {
   condition: 'new',
   conditionUnknown: false,
   alerts: { can: true },
+  dropNotTold: null,
   currency: 'CAD',
   price: {
     effective: { amountMinor: 11_995, currency: 'CAD' },

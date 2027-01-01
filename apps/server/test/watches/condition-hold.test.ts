@@ -276,6 +276,19 @@ describe('what the page says over time', () => {
     expect((await w.view()).condition).toBe('refurbished');
   });
 
+  it('refurbished, and then refused for another product number: that is said first', async () => {
+    const w = await watching(NAME, TARGET, NAME);
+    await read(w.id, { condition: 'refurbished' });
+    expect((await w.view()).alerts).toMatchObject({ reason: 'condition' });
+    const { listing: l, listingCheck: c } = schema;
+    const refused = { id: '700', at: clock.iso() };
+    tmp.db.orm.update(l).set({ otherProduct: { refused } }).where(eq(l.id, w.id)).run();
+    const at = { lastReadAt: refused.at, firstErrorAt: refused.at };
+    const failed = { ...at, lastError: 'other_id_here' as const };
+    tmp.db.orm.update(c).set(failed).where(eq(c.listingId, w.id)).run();
+    expect((await w.view()).alerts).toEqual({ can: false, reason: 'other_product' });
+  });
+
   it('refurbished, and then new: alerts come', async () => {
     const w = await watching(NAME, TARGET, NAME);
     await read(w.id, { condition: 'refurbished' });

@@ -18,6 +18,7 @@ const EVERY: { readonly [R in No['reason']]: Extract<No, { reason: R }> | No } =
   unconfirmed: { can: false, reason: 'unconfirmed' },
   gone: { can: false, reason: 'gone' },
   store_blocked: { can: false, reason: 'store_blocked' },
+  other_product: { can: false, reason: 'other_product' },
   condition: { can: false, reason: 'condition', says: 'used' },
   target_currency: { can: false, reason: 'target_currency', target: 'CAD', watch: 'USD' },
   restock_not_on: { can: false, reason: 'restock_not_on' },
@@ -157,6 +158,33 @@ describe('what the person can do', () => {
   });
 });
 
+describe('a drop that is found and not told', () => {
+  const cad = (amountMinor: number) => ({ amountMinor, currency: 'CAD' as const });
+  const changed = (condition: WatchListingView['condition']) =>
+    listing({
+      ...{ alerts: { can: true }, storeHost: 'shop.example.com', condition },
+      dropNotTold: { price: cad(20_000), from: cad(30_000) },
+    });
+  it('stands at the top of the page, with the prices, why, and what to do', () => {
+    const other = listing({ alerts: { can: true }, dropNotTold: null });
+    expect(page(CAN, [other, changed('refurbished')])).toEqual({
+      kind: 'warn',
+      text: 'The newest price at shop.example.com, CA$200.00, is a drop from its usual recent price, CA$300.00, but no alert comes of it: the page last said refurbished, and no earlier price it is compared with was higher while the page said so. An alert can come if the price falls further. To be told at a price of your choice, set a target under Rules.',
+    });
+  });
+  it.each([
+    ['new', 'new'],
+    ['open_box', 'open box'],
+    ['used_good', 'used'],
+    ['for_parts', 'for parts or repair'],
+  ] as const)('says %s in words', (condition, words) => {
+    expect(page(CAN, [changed(condition)])?.text).toContain(`the page last said ${words}, and`);
+  });
+  it('is not said where no alert can come: that reason stands', () => {
+    expect(page(EVERY.paused, [changed('new')])?.text).toBe(page(EVERY.paused)?.text);
+  });
+});
+
 describe('a listing’s own card', () => {
   it('says what nothing else on the card says', () => {
     const own = (reason: No['reason']) =>
@@ -166,11 +194,10 @@ describe('a listing’s own card', () => {
     );
     expect(own('unconfirmed')).toContain('“Stop following”');
     expect(own('marked_wrong')).toContain('“Stop following”');
-    // The gone line, the store's badge and the condition's sentence stand there already, and the
-    // rules are the watch's.
-    for (const r of ['gone', 'store_blocked', 'condition', 'target_currency'] as const) {
-      expect(own(r)).toBeNull();
-    }
+    // The gone line, the store's badge, the other product's line and the condition's sentence stand
+    // there already, and the rules are the watch's.
+    const elsewhere = ['gone', 'store_blocked', 'other_product', 'condition'] as const;
+    for (const r of [...elsewhere, 'target_currency'] as const) expect(own(r)).toBeNull();
     expect(noAlertHere(listing({ alerts: CAN }), watch(CAN))).toBeNull();
     expect(noAlertHere(listing({ alerts: null }), watch(CAN))).toBeNull();
   });
@@ -189,7 +216,7 @@ describe('a listing’s own card', () => {
 });
 
 describe('the list of watches', () => {
-  const shown = (alerts: WatchAlerts) =>
+  const shown = (alerts: WatchAlerts, noShopReadable = false) =>
     renderToStaticMarkup(
       <WatchCard
         watch={
@@ -197,6 +224,7 @@ describe('the list of watches', () => {
             ...{ id: 1, kind: 'query', input: 'Widget', status: 'active', lookup: null, alerts },
             ...{ reference: null, counts: { tracked: 1, candidate: 0, excluded: 0 } },
             lastAlerts: { price_drop: null, restock: null },
+            noShopReadable,
           } as unknown as WatchView
         }
         onOpen={() => {}}
@@ -212,5 +240,11 @@ describe('the list of watches', () => {
     for (const alerts of [CAN, NOT_YET, EVERY.paused, EVERY.archived]) {
       expect(shown(alerts)).not.toContain('no alert');
     }
+  });
+  it('says beside "active" that no shop can be read, where that is so', () => {
+    expect(shown(CAN, true)).toContain(
+      '<span class="badge warn">no shop can be read for a price at the moment</span>',
+    );
+    expect(shown(CAN)).not.toContain('can be read');
   });
 });
