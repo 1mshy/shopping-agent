@@ -1,6 +1,6 @@
 // One batch through the server's judge step on the scripted adapter: no network.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EndpointKey, type WireRequest, wireFailure } from '@agentic-dasher/llm';
@@ -14,7 +14,9 @@ import {
   type ModelEndpoint,
 } from '../../../apps/server/src/search/model/index.ts';
 import type { JudgeRequest } from '../../../apps/server/src/search/types.ts';
+import { KEY_FILE_NAME } from '../../../apps/server/src/secrets/index.ts';
 import { hits, SEC, World } from '../../../apps/server/test/search/harness.ts';
+import { openDatabase } from '../../../packages/db/src/index.ts';
 import { KeyLeak } from '../../search/lib/secret.ts';
 import { unreplied } from '../lib/attempts.ts';
 import { appendLine } from '../lib/files.ts';
@@ -205,6 +207,37 @@ describe('the folder of a lab, which holds the key', () => {
     expect(() => lab.close()).toThrow('it did not close');
     expect(existsSync(folder)).toBe(false);
     expect(() => lab.close()).not.toThrow();
+  });
+
+  it('is gone when one database throws as it closes and a batch has another open', async () => {
+    let told: unknown = null;
+    let left: boolean | null = null;
+    const { lab, folder } = await opened(() => {
+      if (left !== null) return;
+      try {
+        lab.close();
+      } catch (error) {
+        told = error;
+      }
+      left = existsSync(folder);
+    }, true);
+    await lab.judge(BATCH).catch(() => {});
+    expect(left).toBe(false);
+    expect(told).toMatchObject({ message: 'it did not close' });
+  });
+
+  it('loses its key even where a database stays open', async () => {
+    const { lab, folder } = await opened(() => {});
+    writeFileSync(join(folder, KEY_FILE_NAME), 'made up');
+    const held = openDatabase(join(folder, 'held.db'));
+    try {
+      lab.close();
+    } catch {
+      // Windows keeps a folder with an open database in it.
+    }
+    expect(existsSync(join(folder, KEY_FILE_NAME))).toBe(false);
+    held.close();
+    rmSync(folder, { recursive: true, force: true });
   });
 
   it('is gone when the lab is closed in the middle of a batch', async () => {
