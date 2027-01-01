@@ -24,7 +24,11 @@ import {
 } from '../../../apps/server/src/search/model/index.ts';
 import type { JudgeRequest } from '../../../apps/server/src/search/types.ts';
 import { SEARCH_DEADLINE_MS } from '../../../apps/server/src/search/types.ts';
-import { createSecretBox, loadOrCreateKey } from '../../../apps/server/src/secrets/index.ts';
+import {
+  createSecretBox,
+  KEY_FILE_NAME,
+  loadOrCreateKey,
+} from '../../../apps/server/src/secrets/index.ts';
 import {
   type Database,
   DEFAULT_PROFILE_ID,
@@ -148,13 +152,26 @@ export interface LabOptions {
 export async function openLab(options: LabOptions): Promise<Lab> {
   const dir = mkdtempSync(join(tmpdir(), 'dasher-judge-eval-'));
   chmodSync(dir, 0o700);
-  // The folder goes first: it holds the key, and a database that does not close must not keep it.
-  const remove = atEnd(() => rmSync(dir, { recursive: true, force: true }));
+  // The key goes first, whatever follows. Then each database closes, since Windows cannot delete a
+  // folder that has one open, and one that fails to close keeps no other open. The first failure is
+  // thrown at the end; on Windows a database that stays open also leaves its folder, without the key.
+  const open = new Set<Database>();
+  const close = atEnd(() => {
+    const failures: unknown[] = [];
+    const attempt = (step: () => void) => {
+      try {
+        step();
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    attempt(() => rmSync(join(dir, KEY_FILE_NAME), { force: true }));
+    for (const db of open) attempt(() => db.close());
+    attempt(() => rmSync(dir, { recursive: true, force: true }));
+    if (failures.length > 0) throw failures[0];
+  });
   const template = openDatabase(join(dir, 'template.db'));
-  const close = () => {
-    remove();
-    template.close();
-  };
+  open.add(template);
   let probed: Probed;
   try {
     migrate(template);
@@ -173,6 +190,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
     const file = join(dir, `batch-${n}.db`);
     template.backupTo(file);
     const db = openDatabase(file);
+    open.add(db);
     try {
       const events: RunEvent[] = [];
       const log: unknown[] = [];
@@ -238,6 +256,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
       return BatchRecord.parse(JSON.parse(options.clean(JSON.stringify(record))));
     } finally {
       db.close();
+      open.delete(db);
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${file}${suffix}`, { force: true });
     }
   }

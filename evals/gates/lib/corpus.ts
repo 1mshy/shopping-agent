@@ -153,10 +153,12 @@ export function readResults(
 ): { readonly cases: Results; readonly others: readonly { name: string; status: string }[] } {
   const cases = new Map<string, Map<string, string>>();
   const others: { name: string; status: string }[] = [];
+  // The report writes its paths with `/` on Windows too.
+  const areas = `${areasDir.split(sep).join('/')}/`;
   for (const file of (report as VitestReport).testResults) {
-    if (!file.name.startsWith(`${areasDir}${sep}`)) continue;
+    if (!file.name.startsWith(areas)) continue;
     if (file.assertionResults.length === 0) {
-      others.push({ name: relative(areasDir, file.name), status: 'no test ran in it' });
+      others.push({ name: file.name.slice(areas.length), status: 'no test ran in it' });
     }
     for (const t of file.assertionResults) {
       const area = SUITE.exec(t.ancestorTitles.at(-1) ?? '')?.[1];

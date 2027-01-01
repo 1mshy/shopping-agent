@@ -66,7 +66,8 @@ function runtimeGraph(): { files: string[]; packages: string[] } {
       else packages.add(specifier);
     }
   }
-  return { files: [...files].map((f) => relative(SRC, f)).sort(), packages: [...packages].sort() };
+  const names = [...files].map((f) => relative(SRC, f).split('\\').join('/'));
+  return { files: names.sort(), packages: [...packages].sort() };
 }
 
 describe('no Catalog payload is persisted', () => {

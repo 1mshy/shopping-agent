@@ -26,7 +26,7 @@ it.each([
     try {
       const file = join(import.meta.dirname, 'tidy-child.ts');
       const child = spawn(process.execPath, [file, lock, how], {
-        stdio: ['ignore', 'pipe', 'ignore'],
+        stdio: ['pipe', 'pipe', 'ignore'],
         timeout: CHILD_LIMIT_MS,
         killSignal: 'SIGKILL',
       });
@@ -37,7 +37,9 @@ it.each([
       expect(dir).toContain('dasher-judge-eval-');
       if (how !== 'throw') {
         expect([existsSync(dir), existsSync(lock)]).toEqual([true, true]);
-        child.kill(how);
+        // Windows has no signal to send: `kill` ends the child at once. There the child raises its own.
+        if (process.platform === 'win32') child.stdin.write('now\n');
+        else child.kill(how);
       }
       expect((await exited)[0]).toBe(code);
       expect([existsSync(dir), existsSync(lock)]).toEqual([false, false]);

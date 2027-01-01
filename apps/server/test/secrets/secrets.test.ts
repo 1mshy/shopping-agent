@@ -101,12 +101,10 @@ describe('loadOrCreateKey', () => {
     );
   });
 
-  it('creates a 0600 key file on first use and reads the same key afterwards', () => {
+  it('creates a key file on first use and reads the same key afterwards', () => {
     const data = join(dir, 'data');
     const first = loadOrCreateKey({ dataDir: data, env: {} });
     expect(first.source).toBe('created');
-    const file = join(data, KEY_FILE_NAME);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
     const again = loadOrCreateKey({ dataDir: data, env: { SECRET_KEY: '' } });
     expect(again.source).toBe('file');
     expect(again.key.equals(first.key)).toBe(true);
@@ -115,7 +113,15 @@ describe('loadOrCreateKey', () => {
     expect(createSecretBox(again.key).decryptString(envelope)).toBe(SECRET);
   });
 
-  it('tightens a key file readable by others to 0600', () => {
+  // Windows keeps no POSIX modes.
+  const posix = process.platform !== 'win32';
+  it.runIf(posix)('creates the key file with mode 0600', () => {
+    const data = join(dir, 'data');
+    loadOrCreateKey({ dataDir: data, env: {} });
+    expect(statSync(join(data, KEY_FILE_NAME)).mode & 0o777).toBe(0o600);
+  });
+
+  it.runIf(posix)('tightens a key file readable by others to 0600', () => {
     const file = join(dir, KEY_FILE_NAME);
     writeFileSync(file, randomBytes(32).toString('base64'), { mode: 0o644 });
     loadOrCreateKey({ dataDir: dir });

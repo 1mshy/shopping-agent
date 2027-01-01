@@ -11,10 +11,10 @@ import { RunView } from './RunView.tsx';
 // Node.
 const disk = 'node:fs';
 const { readFileSync } = (await import(disk)) as {
-  readonly readFileSync: (path: string, encoding: 'utf8') => string;
+  readonly readFileSync: (path: URL, encoding: 'utf8') => string;
 };
 const sheet = '../../styles.css';
-const CSS = readFileSync(decodeURIComponent(new URL(sheet, import.meta.url).pathname), 'utf8');
+const CSS = readFileSync(new URL(sheet, import.meta.url), 'utf8');
 
 let root: Root;
 let answer: (status: number, body: object) => void;

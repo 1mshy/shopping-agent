@@ -18,6 +18,19 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · The tests on a Windows machine (P2-T2)
+
+- The tests ran on macOS and in the Linux CI only. On Windows a part of them failed for reasons that were not the product's. The product still ships as a Linux container, and CI stays Linux.
+- **A fault of the judge eval on Windows, mended.** A lab deleted its temporary folder before it closed the database in it, which Windows refuses. So every closed lab left its database with the endpoint's encrypted key in the temporary folder, and one closed during a batch left the key that decrypts it too. Now that key goes first, then each database is closed, that of a batch under way too, and then the folder goes; a close that fails is told at the end. A database that really stays open still keeps its folder on Windows, without the key. Who ran the judge eval on Windows before this should delete the `dasher-judge-eval-*` folders (`evals/judge/README.md`).
+- **The corpus gate counted no case on Windows**, since it looked for its test files by another spelling of their path. It now counts all 1,022. The gate itself still fails, on every system: two areas were edited by PR 206 after the baseline was taken, which is to be taken again once.
+- **The lab's one retry was skipped on Windows** for a refused connection, which two of its clients word otherwise there. A connection that is reset is still not known by its words there (`os error 10054`), so it is not tried again. Network figures of the lab taken on Windows before this could differ; none are recorded that we know of.
+- In the tests: paths made from URLs and lists of paths are read the same on every system. Two tests end a process by a signal, which Windows cannot send: there the process raises it itself, and the same is asserted.
+- Newly left out on Windows, which has no POSIX file modes: two tests of the secrets key file, one of the kept pages and one of the review file of the search eval. In two of the four the mode was one line of a longer test, whose rest now runs on Windows too.
+- **One known failure on Windows**: `packages/agent/test/recorder-fix-round.test.ts`, tool arguments 3,000 deep. The stack is smaller there: 1,000 deep passes, 1,500 and more ends the run as `failed`, with its record written. No model reply reaches it, since the adapters keep arguments deeper than 64 levels as text.
+- **Tests held to a time still fail on a busy or slow machine.** In one run of the whole suite beside other work, 75 tests in 31 files went over theirs, most of them the limit of 5 s. Run file by file, 72 of them passed there, some only on the fast cores or, in a throwaway copy or by an option of the runner, with a longer limit. The other three, the long generated sequences of `apps/server/test/llm/health-back.test.ts`, were not seen to pass on Windows. `evals/judge/test/no-must-haves.test.ts` needs 5 to 6 s here at best, with this change and without it. One limit was changed, for a test that went 38 ms over its 5 s in CI: 30 s for the coverage record's long comparison.
+- A checkout on Windows needs LF line endings (`CONTRIBUTING.md`, "Setup").
+- Not verified: nothing of this was run on macOS, and on Linux only CI will have run it.
+
 ### 2027-01-01 · A cancelled search says what it stopped, and a page too large to read says so (P2-W3b)
 
 - After a cancel, a shop whose read was cut was counted both as checked and as timed out. Now the cancel makes it neither: the strip has a line "Stores stopped by the cancel before they were done", and the checked and the stopped make the shops asked. Only a shop with another page that had timed out before is counted as timed out too. A search engine, a marketplace or the Catalog is named as stopped. What had ended before the cancel stays as it ended. Spec 2.8, 5.6 and 5.12.

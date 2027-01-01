@@ -235,4 +235,5 @@ it('gives every state it ever returned, on any line of feeding, the record of it
     }
   }
   expect(fed).toBeGreaterThan(20_000);
-});
+  // 1,500 logs, each judged again from its start at every step: 5.04 s on CI once, over the usual limit.
+}, 30_000);

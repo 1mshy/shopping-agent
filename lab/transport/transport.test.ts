@@ -195,4 +195,19 @@ describe('errorCode', () => {
     ).toBe('protocol');
     expect(errorCode(Object.assign(new Error('something'), { code: 'EWEIRD' }))).toBe('EWEIRD');
   });
+  it('knows a refused connection in the words of Windows', () => {
+    const impit =
+      'Failed to connect to the server.\nReason: hyper_util::client::legacy::Error(\n    Connect,\n    ConnectError(\n        "tcp connect error",\n        127.0.0.1:1,\n        Os {\n            code: 10061,\n            kind: ConnectionRefused,\n';
+    const wreq =
+      'GET http://127.0.0.1:1/: error sending request for uri (http://127.0.0.1:1/): client error (Connect): tcp connect error: No connection could be made because the target machine actively refused it. (os error 10061)';
+    for (const [name, message] of [
+      ['ConnectError', impit],
+      ['RequestError', wreq],
+    ] as const) {
+      expect(errorCode(Object.assign(new Error(message), { name })), name).toBe('ECONNREFUSED');
+    }
+    // The number alone is none: here it is a port.
+    const port = Object.assign(new Error('no route to 192.0.2.1:10061'), { name: 'RequestError' });
+    expect(errorCode(port)).toBe('RequestError');
+  });
 });
