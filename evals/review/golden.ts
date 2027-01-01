@@ -1,6 +1,7 @@
 // Writes the golden expected figures for the parity test from the predecessor's own offline
 // rescoring output. It copies the script's figures verbatim (no arithmetic here) and records how
-// they were obtained.
+// they were obtained. The home folder's path is written as `~`; where it stands in the script's own
+// output nothing is written.
 //
 // Usage (see README "Parity"):
 //   node evals/review/golden.ts --script-output <rescored.json> --predecessor <dir> \
@@ -9,8 +10,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { tildePath, withoutHome } from './lib/home.ts';
 
 const { values } = parseArgs({
   options: {
@@ -39,7 +41,6 @@ const reviewRel = need('review');
 const script = 'scripts/web-discovery-eval.py';
 const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const home = homedir();
-const tilde = (p: string) => (p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p);
 
 const rescored = JSON.parse(readFileSync(out, 'utf8'));
 const published = JSON.parse(readFileSync(join(root, runRel), 'utf8'));
@@ -71,11 +72,11 @@ const golden = {
     'Figures computed by the predecessor’s own offline rescoring (scripts/web-discovery-eval.py --rescore --review), copied verbatim from its --json output. Expected values for evals/review/test/parity.test.ts.',
   obtainedBy: {
     method: 'script output',
-    command: need('command'),
+    command: withoutHome(need('command'), home),
     python: need('python'),
     sandbox:
       'macOS sandbox-exec profile: (allow default)(deny network*)(deny file-write* under the predecessor tree); the run JSON was a copy in a scratch directory and --json wrote only there',
-    repository: tilde(root),
+    repository: tildePath(resolve(root), home),
     branch: need('branch'),
     commit: need('commit'),
     script,
@@ -95,4 +96,9 @@ const golden = {
     Object.fromEntries(ROW_FIELDS.map((k) => [k, row[k]])),
   ),
 };
-process.stdout.write(`${JSON.stringify(golden, null, 2)}\n`);
+const text = `${JSON.stringify(golden, null, 2)}\n`;
+if (withoutHome(text, home) !== text) {
+  console.error('refused: the path of your home folder stands in a text that would be written');
+  process.exit(1);
+}
+process.stdout.write(text);

@@ -137,7 +137,7 @@ Applied to `meta`, the request path, headers and body, and the response headers 
   - Anthropic request ids (`req_…`, in error bodies) and message ids (`msg_…`, in every Messages reply and in every compatibility-endpoint chunk), masked after the prefix: each names one request in Anthropic's logs and no test needs it. Tool-use ids (`toolu_…`) are kept;
   - Anthropic thinking blobs, all but their first 8 characters: the `signature` of a `signature_delta` and of a `thinking` block, and the `data` of a `redacted_thinking` block (and the same fields in a request body that sends such a block back). They are opaque, encrypted, and bound to something (account or conversation) that cannot be checked from outside, and this repository is public. Values of 8 characters or fewer, such as the empty `signature` of `content_block_start`, are untouched, and so is any other `signature` field (OpenRouter's);
   - `ft:` model ids;
-  - user names in `/home/<name>/`, `/Users/<name>/` and `\Users\<name>\` paths.
+  - user names in `/home/<name>/`, `/Users/<name>/` and `\Users\<name>\` paths, in any letter case, the separators also JSON-escaped or percent-encoded.
 - **Response bytes** are masked in place with `*` of the same length, across chunk boundaries. Masks are widened so they never split a JSON escape or a UTF-8 character, so the chunks keep their sizes, JSON stays valid and SSE framing is unchanged.
 
 **The accepted cost.** Model output that merely looks like a secret is masked too: `sk-learn-pipeline`, `Bearer tokens1234`, `Basic information`, `/home/runner/`. Such a recording is still a faithful record of the wire, apart from those bytes.

@@ -7,6 +7,7 @@ Hand-review files and their offline rescoring (S§5.16: "Hand-review JSON plus o
 | `lib/format.ts` | Zod schemas: the predecessor's review file as it is, and this project's review file |
 | `lib/convert.ts`, `convert.ts` | Converter from a predecessor review file plus the run it reviews (function and CLI) |
 | `lib/rescore.ts`, `rescore.ts` | Rescoring (pure functions and CLI) |
+| `lib/home.ts` | Keeps the home folder's path, and so a person's user name, out of what `convert.ts` and `golden.ts` write, however the path is spelled |
 | `predecessor/*.json` | The two predecessor review files, converted: the seed S§5.16 names |
 | `predecessor/convert-predecessor.sh` | How those were produced (`--out`) and how to check them again (`--check`) |
 | `predecessor/golden/*.figures.json` | The predecessor script's own rescoring output, verbatim: the parity test's expected values |
@@ -107,7 +108,7 @@ node evals/review/convert.ts --predecessor ~/Documents/GitHub/hermes-shopping \
 sh evals/review/predecessor/convert-predecessor.sh --check 51db126 browser-agent   # both files, compare
 ```
 
-It reads only the two files, never writes into the predecessor, and refuses (exit 1) rather than guesses: an unknown setup name, a review entry for a product not in the run, extra keys on a rejection, an empty reason, a currency that is not an upper-case ISO code with minor units, a run without `learned_results`, a non-UTC run time, an unknown field, and **store lists that do not follow from the rows** (rescoring derives them from the rows, so the converter first checks every `*_stores` list of the run against them).
+It reads only the two files, never writes into the predecessor, and refuses (exit 1) rather than guesses: an unknown setup name, a review entry for a product not in the run, extra keys on a rejection, an empty reason, a currency that is not an upper-case ISO code with minor units, a run without `learned_results`, a non-UTC run time, an unknown field, the path of your home folder in a text that would be carried over, and **store lists that do not follow from the rows** (rescoring derives them from the rows, so the converter first checks every `*_stores` list of the run against them).
 
 Prices: the run JSON is parsed with number source text kept (`JSON.parse` source access), so a price is the exact text Python wrote; exponent notation would be written out by moving digits, never through a float; minor units come only from `moneyFromDecimal`, and a refusal is kept as `amountMinor: null` plus the code (none occurred: all 809 prices convert).
 

@@ -18,6 +18,12 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · Small things owed: the home folder's path, a reset connection, three tests (P2-W4b)
+
+- **The two scripts that write hand-review files looked for the home folder's path with `/` only**, so on Windows the person's user name would have stood in a file of this public repository. They now write `~` for it however the path is spelled: `\` or `/`, escaped in JSON, percent-encoded, in another letter case, as a `file:` URL, with a drive as `C:`, `/c` or `/mnt/c`, or by Windows' short name. Where the path stands in a text they only carry over, they write nothing and say so. No committed file holds a home folder's path (searched for `Users` and `home` paths, in any letter case).
+- The recorder of model exchanges masked the user name after `/home/`, `/Users/` and `\Users\` as spelled there. It now does so in any letter case, with the separators escaped more than once or percent-encoded, and takes the whole of a name with spaces. More text that only looks like such a path is masked than before (`/users/...` in an address). Its check before a commit also looks for the home folder's name, which on Windows can differ from the user's.
+- Not covered: the run records of two labs (`lab/transport/run.ts`, `lab/directory-gate/run.ts`) hold the command line as typed. They go to the gitignored `lab/out/`.
+
 ### 2027-01-01 · The tests on a Windows machine (P2-T2)
 
 - The tests ran on macOS and in the Linux CI only. On Windows a part of them failed for reasons that were not the product's. The product still ships as a Linux container, and CI stays Linux.

@@ -7,11 +7,15 @@
 //
 // --check compares a fresh conversion with an existing file (as parsed JSON, so formatting does
 // not matter) and exits 1 when they differ. Exit 1 on a refusal, 2 on a usage error.
+//
+// The repository is written with `~`. A file that would name the home folder anywhere else, in a text
+// it carries over, is refused.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { ConversionRefused, convertPredecessor } from './lib/convert.ts';
+import { tildePath, withoutHome } from './lib/home.ts';
 
 const { values } = parseArgs({
   options: {
@@ -37,27 +41,33 @@ if (!predecessor || !review || !run || !commit || !branch || (!out && !check) ||
 }
 const root = resolve(predecessor as string);
 const home = homedir();
-const repository = root.startsWith(`${home}/`) ? `~${root.slice(home.length)}` : root;
 
 try {
   const file = convertPredecessor({
     reviewText: readFileSync(join(root, review as string), 'utf8'),
     runText: readFileSync(join(root, run as string), 'utf8'),
     source: {
-      repository,
+      repository: tildePath(root, home),
       branch: branch as string,
       commit: commit as string,
       reviewFile: review as string,
       runFile: run as string,
     },
   });
+  const text = `${JSON.stringify(file, null, 2)}\n`;
+  if (withoutHome(text, home) !== text) {
+    throw new ConversionRefused(
+      'the path of your home folder stands in a text of the review or of the run, and the file is ' +
+        'public. Take it out there first',
+    );
+  }
   const listings = file.products.reduce((t, p) => t + p.listings.length, 0);
   const verdicts = file.products.reduce((t, p) => t + p.verdicts.length, 0);
   const summary =
     `${file.id}: ${file.products.length} products, ${listings} listings, ${verdicts} verdicts, ` +
     `${file.conversion?.lossy.length ?? 0} lossy notes`;
   if (out) {
-    writeFileSync(out, `${JSON.stringify(file, null, 2)}\n`);
+    writeFileSync(out, text);
     console.info(`${summary}; wrote ${out}`);
   } else if (check) {
     const existing = JSON.parse(readFileSync(check, 'utf8'));

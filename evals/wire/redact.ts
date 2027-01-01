@@ -24,9 +24,17 @@ const WHOLE_MATCH = [
   /\b(?:org|user|proj)[-_][A-Za-z0-9]{16,}\b/g, // OpenAI-style organisation/user/project ids
   /\bft:[A-Za-z0-9._:-]+/g, // fine-tuned model ids name the owning organisation
 ];
+// A local user's name: what follows `/home/`, `/Users/` or `\Users\` in any letter case, the
+// separators also escaped in JSON (once or more) or percent-encoded. A name's spaces are taken with
+// it where the path goes on behind them.
+const NAME = String.raw`(?:(?!%(?:5c|2f|22))[^/\\" \t\r\n\f\v]|\\u[0-9a-f]{4})+`;
+const LOCAL_USER = new RegExp(
+  String.raw`(?:[\\/]|%5c|%2f)(?:home|users)(?:[\\/]|%5c|%2f)+(${NAME}(?:(?: ${NAME}){1,3}(?=[\\/]))?)`,
+  'dgi',
+);
 const GROUP_ONE = [
   /\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=*-]{8,})/dg,
-  /(?:\/home\/|\/Users\/|\\\\Users\\\\|\\Users\\)([^/\\" \t\r\n\f\v]+)/dg, // local user names
+  LOCAL_USER,
   // Anthropic request ids (`req_…`, error bodies) and message ids (`msg_…`): each names one
   // request in Anthropic's logs, which no test needs. The prefix stays readable.
   /\b(?:req|msg)_([A-Za-z0-9]{16,})/dg,
