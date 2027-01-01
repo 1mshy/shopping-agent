@@ -167,6 +167,21 @@ describe('decide: refusals', () => {
     );
   });
 
+  // P2-W3b: part of the page was not read, so nothing is said of what the page holds.
+  it('a page refused for its work abstains, and is the reason before any other abstention', () => {
+    const work = refused('microdata', 'too_much_work');
+    expect(winner([work, read('json_ld', 900)]).method).toBe('json_ld');
+    for (const other of ['no_price', 'unreadable_price'] as const) {
+      expect(failure([refused('json_ld', other), work]).reason).toBe('too_much_work');
+    }
+    expect(failure([refused('platform_json', 'variant_not_found', true), work]).reason).toBe(
+      'too_much_work',
+    );
+    expect(failure([refused('platform_json', 'multiple_prices'), work]).reason).toBe(
+      'multiple_prices',
+    );
+  });
+
   it('keeps every candidate, the winner first', () => {
     const d = decide([read('opengraph', 1000), read('json_ld', 900)]);
     expect(d.candidates.map((c) => c.method)).toEqual(['json_ld', 'opengraph']);

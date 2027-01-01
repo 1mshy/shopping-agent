@@ -5,9 +5,11 @@ import { distinct, Id } from './common.ts';
 import { Host, SourceId } from './vocab.ts';
 
 /**
- * The S§2.8 fields of one source. `completed`: its work finished; `timedOut`: the deadline or a
- * cancel cut it; `walled`: at least one of its requests met a wall. The counts are listings found
- * without a verified price, and verified listings.
+ * The S§2.8 fields of one source. `completed`: its work finished; `timedOut`: the deadline cut it, or
+ * what it was asked ran out of its own time; `stopped` (P2-W3b): a cancel came while something it was
+ * asked was under way, and that was not finished. Absent when none did, and in a record from before
+ * it, where `timedOut` stands for a cancel too. `walled`: at least one of its requests met a wall. The
+ * counts are listings found without a verified price, and verified listings.
  */
 const accounting = {
   enabled: z.boolean(),
@@ -15,19 +17,29 @@ const accounting = {
   completed: z.boolean(),
   walled: z.boolean(),
   timedOut: z.boolean(),
+  stopped: z.literal(true).optional(),
   foundUnverified: z.int().nonnegative(),
   verified: z.int().nonnegative(),
 };
-type Accounting = { [K in keyof typeof accounting]: z.infer<(typeof accounting)[K]> };
+type Accounting = z.infer<z.ZodObject<typeof accounting>>;
 
 function consistent(s: Accounting, ctx: z.RefinementCtx): void {
   const refuse = (path: keyof Accounting, message: string) =>
     ctx.addIssue({ code: 'custom', path: [path], message });
   if (s.attempted && !s.enabled) refuse('attempted', 'a disabled source is never attempted');
-  for (const path of ['completed', 'walled', 'timedOut', 'foundUnverified', 'verified'] as const) {
+  const needAttempt = [
+    'completed',
+    'walled',
+    'timedOut',
+    'stopped',
+    'foundUnverified',
+    'verified',
+  ] as const;
+  for (const path of needAttempt) {
     if (!s.attempted && s[path]) refuse(path, `${path} needs an attempt`);
   }
   if (s.completed && s.timedOut) refuse('timedOut', 'a timed-out source did not complete');
+  if (s.completed && s.stopped) refuse('stopped', 'a stopped source did not complete');
 }
 
 /**
@@ -77,7 +89,8 @@ function droppedNeedsAttempt(
  * (`server_error` is a 5xx); `network_error` got no HTTP answer. `currency_not_given` (P2-F7-f2): the
  * shop's own data gave the product in another currency than the read needs, and its answer to the
  * request for that one was no such page, or gave no price to read (S§5.6 has each case).
- * `reader_error`: the reader itself stopped on an error.
+ * `reader_error`: the reader itself stopped on an error. `too_much_work` (P2-W3b): the page came, and
+ * was refused unread for the work that reading it would ask (S§2.7).
  */
 export const STORE_READ_FAILURES = [
   'timed_out',
@@ -92,6 +105,7 @@ export const STORE_READ_FAILURES = [
   'currency_not_given',
   'refused_by_policy',
   'reader_error',
+  'too_much_work',
 ] as const;
 export const StoreReadFailure = z.enum(STORE_READ_FAILURES);
 export type StoreReadFailure = z.infer<typeof StoreReadFailure>;

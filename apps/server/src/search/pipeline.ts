@@ -5,7 +5,8 @@
 // Every arm and every read gets the run's one AbortSignal and deadline and is raced against them,
 // so nothing holds the run past the cut. Each read's result is fed to the coverage record the
 // moment it arrives, so the cut never loses one; at the cut, the arms' last accounting runs, then
-// `run_cut`. Reads start as soon as an arm names a candidate, at most `readsPerSearch` at once.
+// `run_cut` (`cutRun`). Reads start as soon as an arm names a candidate, at most
+// `readsPerSearch` at once.
 // Each arm catches its own failure, the handling of its answer included (a malformed answer is
 // the arm's failure): the run goes on without it, the source attempted and not completed, and one
 // log record with a code says so.
@@ -18,6 +19,9 @@
 // attempted, unless a read was made there. One host is one store source: the first store id this
 // run used for the host stands for it, and the listings of every market prefix count under it.
 //
+// P2-W3b: at the deadline every source asked and not completed is timed out; at a cancel, those
+// with something they were asked still under way are `stopped`, and the others stay as they ended.
+//
 // Every candidate is read fresh, a listing a watch follows included, and its own observation is
 // shown; `saveRead` marks it as the search's, so the watch path never reads it (S§5.8).
 //
@@ -26,9 +30,10 @@
 // and its decision is kept in the stored result; a ready intent (a refined search) skips stage 1.
 //
 // P2-F7: the record says what gave nothing. A read whose request gave no page ends `failed` with a
-// reason (`failureOf`), never `no_price`, which is a page that was read; the reasons of a store's
-// reads are in its entry too. A model step that was due and gave no answer is in `modelSteps`: `cut`
-// when the run was cut by then (a step the cut left no time to start included), else `failed`.
+// reason (`failureOf`), never `no_price`, which is a page that was read, and so does a page refused
+// unread for its work (`too_much_work`, P2-W3b); the reasons of a store's reads are in its entry
+// too. A model step that was due and gave no answer is in `modelSteps`: `cut` when the run was cut
+// by then (a step the cut left no time to start included), else `failed`.
 //
 // Catalog-derived, as this module reads the term (S§5.3): any value taken from a Catalog answer
 // (a lead's title, seller, identifiers, options, price hint, links, attribution, id). The line in
@@ -112,7 +117,7 @@ import {
 import type { Timers } from '../scheduler/time.ts';
 import type { ReadListingFn } from '../sweep/check.ts';
 import { CHECK_REQUEST_BUDGET } from '../sweep/policy.ts';
-import { CUT, type Deadline } from './deadline.ts';
+import { CUT, type CutReason, type Deadline } from './deadline.ts';
 import type { EventLog } from './events.ts';
 import {
   nameOf,
@@ -383,7 +388,8 @@ function noting(reader: EndpointReader, held: () => void): EndpointReader {
 function gaveNoPrice(result: ListingReadResult | null, held: boolean): boolean {
   // A read in a currency that is not known has no sticker either (the reader contract).
   if (result?.kind === 'read') return result.read.sticker === null;
-  if (held || result === null) return held;
+  // Refused unread: the page itself said nothing.
+  if (held || result === null || result.reason === 'too_much_work') return held;
   // In a failed read, a method on the `http` rung is a reader that was given the page.
   return result.fetch === null || result.methods.some((m) => m.rung === 'http');
 }
@@ -512,6 +518,22 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     storeId: hosts.get(host)?.storeId ?? null,
   });
 
+  /** What is asked of a source and not answered yet, a store's reads and search aside (`hosts`). */
+  const asking = new Set<{ readonly source: CoverageSourceRef }>();
+  /** The answer of `source`, raced against the cut; one the cut came before stays in `asking`. */
+  async function answerOf<T>(source: CoverageSourceRef, work: Promise<T>): Promise<T | typeof CUT> {
+    const asked = { source };
+    asking.add(asked);
+    let cut = false;
+    try {
+      const answer = await deadline.race(work);
+      cut = answer === CUT;
+      return answer;
+    } finally {
+      if (!cut) asking.delete(asked);
+    }
+  }
+
   const entries = new Map<string, Entry>();
   const queue = limiter(deps.readsPerSearch, cutNow, deadline.signal);
 
@@ -614,7 +636,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       result = await deadline.race(new Promise<never>(() => {}));
     }
     if (result === CUT) {
-      // Left in flight: the store is attempted and not completed, so the cut times it out.
+      // Left in flight: the store is attempted and not completed, and the cut says why (`cutRun`).
       e.state = 'cut';
       return;
     }
@@ -632,8 +654,10 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       }
     }
     const fetchFailure = result?.kind === 'failed' ? result.fetch : null;
+    const tooMuch = result?.kind === 'failed' && result.reason === 'too_much_work';
     // The page answered (an observation, or no usable price), or the read failed.
-    const answered = result !== null && (result.kind === 'read' || result.fetch === null);
+    const answered =
+      result !== null && !tooMuch && (result.kind === 'read' || result.fetch === null);
     if (answered) h.answered = true;
     else h.failed = true;
     const wall =
@@ -641,12 +665,14 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     const failure =
       answered || wall !== null
         ? null
-        : failureOf(
-            fetchFailure,
-            answers,
-            deadline.at,
-            result?.kind === 'failed' && result.methods.some((m) => forCurrency(m.outcome)),
-          );
+        : tooMuch
+          ? 'too_much_work'
+          : failureOf(
+              fetchFailure,
+              answers,
+              deadline.at,
+              result?.kind === 'failed' && result.methods.some((m) => forCurrency(m.outcome)),
+            );
     if (failure !== null) h.failures.add(failure);
     if (h.storeId === null && saved !== null) h.storeId = saved.storeId;
     const at = sourceOf(e.host);
@@ -734,6 +760,25 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
   }
 
+  /**
+   * The run's cut, last in the record. A cancel stopped only what was under way, and what had ended by
+   * then it neither stopped nor timed out (P2-W3b). `why` null: the run crashed.
+   */
+  function cutRun(why: CutReason | null): void {
+    if (why === 'cancelled') {
+      const stopped = [...asking].map((a) => a.source);
+      for (const [host, h] of hosts) {
+        if (h.inFlight > 0 || (h.searching && h.asked > 0)) stopped.push(sourceOf(host));
+      }
+      for (const source of stopped) {
+        attempt(source);
+        feed({ type: 'source_stopped', source });
+      }
+    }
+    feed(why === 'cancelled' ? { type: 'run_cut', by: 'cancel' } : { type: 'run_cut' });
+    cutReads();
+  }
+
   /** What the Catalog answered and what became of each offer (P2-V3); null: no answer. */
   let catalogAnswer: CatalogAnswer | null = null;
   const lostSteps: LostStep[] = [];
@@ -772,10 +817,10 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   } catch (error) {
     // A crash: nothing more starts, and the run ends failed, saying so, with the record of what
     // it had reached. The stored detail is a fixed sentence and the error's class name.
+    const why = deadline.cut();
     deadline.dispose();
     log({ level: 'error', event: 'search_crashed', searchRunId, error: errorName(error) });
-    feed({ type: 'run_cut' });
-    cutReads();
+    cutRun(why);
     return {
       status: 'failed',
       intent,
@@ -928,7 +973,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         return;
       }
       attempt(CATALOG);
-      const outcome = await deadline.race(
+      const outcome = await answerOf(
+        CATALOG,
         catalog.source.search(
           {
             query,
@@ -1061,7 +1107,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         beforeCut.push(() => {
           if (!reported) attempt(UNREPORTED);
         });
-        const outcome = await deadline.race(
+        const outcome = await answerOf(
+          UNREPORTED,
           web.search(
             q,
             { country: market.country, language: market.language },
@@ -1177,10 +1224,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       }
     }
     const reason = deadline.cut();
-    if (reason !== null) {
-      feed({ type: 'run_cut' });
-      cutReads();
-    }
+    if (reason !== null) cutRun(reason);
 
     // Stage 5: tiers 1-2 on what each listing's own page states, then the judge if one is injected.
     const asked = {
@@ -1500,8 +1544,9 @@ const OPTIONAL_PARTS = ['answer', 'droppedHits', 'readFailures'] as const;
 type OptionalPart = (typeof OPTIONAL_PARTS)[number] | 'modelSteps';
 
 /**
- * The source as the schema takes it: whole, or without its optional part (it has at most one), which
- * is named to `leftOut` only when it alone was at fault; null when the rest is refused too.
+ * The source as the schema takes it: whole, or without its optional part (it has at most one, the
+ * flag `stopped` aside), which is named to `leftOut` only when it alone was at fault; null when the
+ * rest is refused too.
  */
 function soundSource(
   source: CoverageSource,

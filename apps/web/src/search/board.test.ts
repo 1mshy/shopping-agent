@@ -726,6 +726,64 @@ describe('the coverage strip', () => {
     );
   });
 
+  // P2-W3b: a shop a cancel cut was counted as checked and as timed out.
+  describe('of a cancelled search', () => {
+    const cut = { completed: false, verified: 0 };
+    const engine = {
+      kind: 'web_search',
+      engine: 'web-search',
+      host: undefined,
+      storeId: undefined,
+    };
+    const items = (stop: object) =>
+      coverageItems({
+        sources: [
+          storeSource('www.bestbuy.ca'),
+          storeSource('shop.example.ca', { ...cut, walled: true }),
+          storeSource('slow.example.ca', { ...cut, ...stop }),
+          storeSource('slower.example.ca', { ...cut, ...stop }),
+          storeSource('cap.example.ca', { ...cut, attempted: false }),
+          storeSource('x', { ...engine, ...cut, ...stop }),
+          storeSource('x', { ...engine, kind: 'catalog', engine: undefined, ...cut, ...stop }),
+          storeSource('x', {
+            ...engine,
+            kind: 'marketplace',
+            engine: undefined,
+            adapterId: 'kijiji',
+            ...cut,
+            ...stop,
+          }),
+        ],
+      } as unknown as CoverageRecord);
+
+    it('counts what was checked and what was stopped, which add up to what was asked', () => {
+      expect(items({ stopped: true })).toEqual([
+        'Stores checked: 2 of 5',
+        'Stores stopped by the cancel before they were done: 2',
+        'Walled: 1',
+        'No verified price: 1 store',
+        'Found without a verified price: 0',
+        'Timed out: 0',
+        'Search engine "web-search" was stopped by the cancel',
+        'The Shopify catalog was stopped by the cancel',
+        'Marketplace "kijiji" was stopped by the cancel',
+      ]);
+    });
+
+    it('a record stored before the two were told apart is shown as it was, without an error', () => {
+      expect(items({ timedOut: true })).toEqual([
+        'Stores checked: 4 of 5',
+        'Walled: 1',
+        'No verified price: 3 stores',
+        'Found without a verified price: 0',
+        'Timed out: 5',
+        'Search engine "web-search" did not answer in time',
+        'The Shopify catalog did not answer in time',
+        'Marketplace "kijiji" did not answer in time',
+      ]);
+    });
+  });
+
   it('comes from the end event, else the stored run', () => {
     expect(board({ live: live([]) }).coverage).toHaveLength(6);
     expect(board({ run: run({}) }).coverage).toHaveLength(6);
@@ -850,6 +908,7 @@ describe('P2-F7-f1: why a read failed', () => {
       'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
     ],
     ['reader_error', 'failed: this app met an error of its own while reading'],
+    ['too_much_work', 'failed: the page is too large or too complex for this app to read'],
   ])('%s has a sentence of its own', (failure, text) => {
     expect(stateOf(failed(failure))).toEqual({ text, code: null });
   });

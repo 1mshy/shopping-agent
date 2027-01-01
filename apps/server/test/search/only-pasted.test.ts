@@ -498,6 +498,27 @@ describe('the shop’s product data was read, and a later request failed', () =>
   });
 });
 
+// P2-W3b: the page came and was refused for the work that reading it would ask. It showed no price
+// to this app, and that says nothing of the page.
+describe('the page was refused for the work that reading it would ask', () => {
+  const words = 'Words of the shop about it. '.repeat(40);
+  const heavy = {
+    ...page(''),
+    body: [`<html><body>${'<div>'.repeat(600)}${words}</body></html>`],
+  };
+
+  it('a pasted link: it could not be read', async () => {
+    const got = await paste(LINK, { [LINK]: heavy });
+    expect(got.asked).toHaveLength(1);
+    expectOnlyPasted(got, ['failed', 'too_much_work'], 'page_not_read');
+  });
+
+  it('a shop whose own product data was read, and gave no price', async () => {
+    const got = await paste(PRODUCT, { [`${PRODUCT}.js`]: js('CAD', null), [PRODUCT]: heavy });
+    expectOnlyPasted(got, ['failed', 'too_much_work'], 'page_gave_no_price');
+  });
+});
+
 describe('the page was read and gave no usable price', () => {
   it.each([
     ['4: no title either', ''],
