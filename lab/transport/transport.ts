@@ -136,7 +136,8 @@ export function errorCode(e: unknown): string {
     return 'timeout';
   }
   if (/ENOTFOUND|EAI_AGAIN|\bdns\b|failed to lookup|resolve/i.test(text)) return 'dns';
-  if (/ECONNREFUSED|connection refused/i.test(text)) return 'ECONNREFUSED';
+  // Windows words it otherwise: `kind: ConnectionRefused`, or the sentence ending `(os error 10061)`.
+  if (/ECONNREFUSED|connection ?refused|\(os error 10061\)/i.test(text)) return 'ECONNREFUSED';
   if (/ECONNRESET|connection reset|reset by peer|UND_ERR_SOCKET/i.test(text)) return 'ECONNRESET';
   if (/EPIPE|broken pipe/i.test(text)) return 'EPIPE';
   if (/certificate|\btls\b|\bssl\b|handshake|CERT_|alert/i.test(text)) return 'tls';
