@@ -12,7 +12,7 @@ const svc = w.build();
 const started = svc.start({ input: 'Widget Pro', origin: 'user' });
 if (!started.ok) throw new Error('not started');
 await w.advance(2 * SEC);
-const answer = svc.cancel(started.searchRunId);
+const answer = svc.cancel(started.searchRunId, { askedByPerson: true });
 const { dir, file } = w.tmp;
 writeSync(1, JSON.stringify({ dir, file, id: started.searchRunId, at: w.clock.iso, answer }));
 process.kill(process.pid, 'SIGKILL');

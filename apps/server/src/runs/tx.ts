@@ -2,8 +2,8 @@
 // a BEGIN IMMEDIATE transaction that waits at most RUN_LOCK_WAIT_MS (or the caller's own `waitMs`)
 // for the write lock and leaves the connection outside a transaction, whatever fails. It only ever
 // rolls back a transaction it opened: on a connection already inside a caller's transaction it
-// throws NestedTransactionError and touches nothing. Not the scheduler's `immediate()` (scheduler/store.ts), which does not roll
-// back a COMMIT that fails.
+// throws NestedTransactionError and touches nothing. Not the scheduler's `immediate()`
+// (scheduler/store.ts), which does not roll back a COMMIT that fails.
 import { RunStoreBusyError } from '@agentic-dasher/agent';
 import type { Database } from '@agentic-dasher/db';
 import { sql } from 'drizzle-orm';

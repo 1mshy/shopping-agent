@@ -287,19 +287,26 @@ export function endAbandoned(
   });
 }
 
-/** The coverage record the run's log holds (its `coverage` block), or null when it has none. */
+/**
+ * The coverage record the run's log holds (its `coverage` block), or null when it has none. A log
+ * that cannot be read (a damaged row) has none: it must not stop the end of the run.
+ */
 export function loggedCoverage(db: Database, searchRunId: number): CoverageRecord | null {
   const e = schema.searchEvent;
   const isCoverage = sql`json_extract(${e.payload}, '$.block.type') = 'coverage'`;
-  const last = db.orm
-    .select({ payload: e.payload })
-    .from(e)
-    .where(and(eq(e.searchRunId, searchRunId), eq(e.event, 'block'), isCoverage))
-    .orderBy(desc(e.seq))
-    .limit(1)
-    .get();
-  const block = last?.payload.block as { readonly coverage?: unknown } | undefined;
-  return CoverageRecord.safeParse(block?.coverage).data ?? null;
+  try {
+    const last = db.orm
+      .select({ payload: e.payload })
+      .from(e)
+      .where(and(eq(e.searchRunId, searchRunId), eq(e.event, 'block'), isCoverage))
+      .orderBy(desc(e.seq))
+      .limit(1)
+      .get();
+    const block = last?.payload.block as { readonly coverage?: unknown } | undefined;
+    return CoverageRecord.safeParse(block?.coverage).data ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** P2-6b's stream: at most `limit` of a run's rows after `afterSeq`, in seq order, as stored. */

@@ -119,9 +119,9 @@ export function updateOpenRun(
 }
 
 /**
- * When a running search was asked to stop, stored before its end is (P2-W4d), so that it outlives
- * the process. The first time stays. Best effort, and the one write here that does not wait for the
- * lock: where the database is busy or refuses it, the end writes it.
+ * When a running search that a person cancels was asked to stop, stored before its end is (P2-W4d),
+ * so that it outlives the process. The first time stays. Best effort, and the one write here that
+ * does not wait for the lock: where the database is busy or refuses it, the end writes it.
  */
 export function storeCancel(db: Database, id: number, at: string): void {
   const write = () => {
@@ -188,7 +188,7 @@ export function finishRun(
  * At boot: every run still open was left by a process that died (one process runs searches). Each
  * ends `failed`, saying so, keeping the coverage it saved, with an `end` after its events. One whose
  * cancel is stored keeps that time, and takes the coverage its log holds, which says what the cancel
- * stopped. Not one without: a shutdown stops a search as a cancel does, and nobody asked for that.
+ * stopped. Not one without: a shutdown, or the chat, stops a search as a person's cancel does.
  */
 export function recoverRuns(db: Database, at: string, skip: ReadonlySet<number>): number {
   return briefly(db, () => {
