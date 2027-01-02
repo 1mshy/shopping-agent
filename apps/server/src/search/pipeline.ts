@@ -761,6 +761,17 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
   }
 
+  /** The stores whose work has ended, and not in a failure, are completed: told before the cut. */
+  function storesEnded(): void {
+    for (const [host, h] of hosts) {
+      const source = sourceOf(host);
+      if (h.searching && h.asked > 0) attempt(source);
+      else if (h.inFlight === 0 && h.answered && !h.failed) {
+        feed({ type: 'source_completed', source });
+      }
+    }
+  }
+
   /**
    * The run's cut, last in the record. It stopped or timed out only what was under way, and what had
    * ended by then stays as it ended (P2-W3b, P2-W4a). `why` null: the run crashed, and what that left
@@ -821,6 +832,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     const why = deadline.cut();
     deadline.dispose();
     log({ level: 'error', event: 'search_crashed', searchRunId, error: errorName(error) });
+    storesEnded();
     cutRun(why);
     return {
       status: 'failed',
@@ -1233,13 +1245,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
 
     // The coverage record: the arms' last accounting and the stores whose work ended, then the cut.
     for (const hook of beforeCut) hook();
-    for (const [host, h] of hosts) {
-      const source = sourceOf(host);
-      if (h.searching && h.asked > 0) attempt(source);
-      else if (h.inFlight === 0 && h.answered && !h.failed) {
-        feed({ type: 'source_completed', source });
-      }
-    }
+    storesEnded();
     const reason = deadline.cut();
     if (reason !== null) cutRun(reason);
 

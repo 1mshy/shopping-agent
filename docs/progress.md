@@ -26,6 +26,8 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - What a person sees: a smaller "timed out" count under a search that took its 40 seconds, and a search engine or the Catalog that failed at once is no longer named as late. The counts of stores checked, refused and without a price are the same. For the chat `timed_out` is smaller in the same way; such a result is still partial, by its time.
 - A result stored before this is told as before: its record does not say which of its "timed out" had ended.
 - Shown by made-up searches: one with every kind of end, cut by the deadline and by a cancel, and 40 random ones, where no shop whose one read had ended is timed out. They fail without the change.
+- **A crash during a cancel** now has tests. A search that throws then ends as failed, with when the cancel came and what it stopped. One whose process dies is ended as failed by the next start, once, and the page says that the server stopped. Both were so before. One thing was wrong in any crash: shops that had answered were not counted as completed when it came early in the search. They are now. Spec 5.6.
+- MISSED: after such a death nothing says that a cancel had been asked for, since that is stored only with the end. To store it at once would be one more write for each cancel; it is not done.
 - Not verified: nothing was looked at in a browser, and no real shop was asked.
 
 ### 2027-01-01 · The tests on a Windows machine (P2-T2)
