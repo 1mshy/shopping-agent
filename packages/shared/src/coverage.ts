@@ -9,8 +9,9 @@ import { Host, SourceId } from './vocab.ts';
  * something it was asked was under way, or that ran out of its own time (in a record from before
  * P2-W4a, also any source that had failed by a deadline); `stopped` (P2-W3b): a cancel came while
  * something it was asked was under way, and that was not finished. Absent when none did, and in a
- * record from before it, where `timedOut` stands for a cancel too. `walled`: at least one of its requests met a wall. The
- * counts are listings found without a verified price, and verified listings.
+ * record from before it, where `timedOut` stands for a cancel too, as it does for any stop in that of
+ * a search whose process died with no cancel stored (P2-W4e). `walled`: at least one of its requests
+ * met a wall. The counts are listings found without a verified price, and verified listings.
  */
 const accounting = {
   enabled: z.boolean(),
