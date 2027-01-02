@@ -44,6 +44,60 @@ const oneNotice = (notices: ArmRecord['notices']) => {
   return { where: 'the outage', broke: n === 1 ? null : `${n} notices` };
 };
 
+/**
+ * What was wrongly done to a breaker between two looks at it, or null. Two things clear one in this
+ * drill (README.md lists what does in the product), and only with the server up: a search, and the
+ * probe of that endpoint. Neither leaves a failure counted then. At any other time no count may fall, no
+ * window be cleared or end earlier, and no call be recorded as worked; and a search may count no more
+ * failures than it made calls.
+ */
+function wronglyMoved(arm: ArmRecord, look: ArmRecord['breakers'][number]): string | null {
+  const { phase, slot, over, calls, endpoint, before, after } = look;
+  const up = arm.plan.down === 'up' || phase !== 'outage';
+  const probed = arm.jobCalls.some(
+    (c) => c.phase === phase && c.slot === slot && c.probed.includes(endpoint),
+  );
+  if (up && (over === 'search' || probed)) {
+    const asked = over === 'search' ? 'a search' : 'a probe';
+    return after.failures === 0
+      ? null
+      : `its count is ${after.failures} after ${asked} with the server up`;
+  }
+  const when = up ? 'with no search and no probe of it' : 'while the server was down';
+  const rose = after.failures - before.failures;
+  return firstOf(
+    rose < 0 && `its count went from ${before.failures} to ${after.failures} ${when}`,
+    after.openUntil < before.openUntil && `its window was cleared or ends earlier ${when}`,
+    after.workedAt > before.workedAt && `a call was recorded as worked ${when}`,
+    over === 'search' &&
+      rose > calls &&
+      `its count rose by ${rose}, and the search made ${calls} call(s) to it`,
+  );
+}
+
+/**
+ * Every look of this arm and of the control. Only this arm's looks at a breaker that had counted a
+ * failure make n: the others can break the check, and cannot show that it holds.
+ */
+function breakerCheck(control: ArmRecord, arm: ArmRecord): Check {
+  const wrong = (r: ArmRecord, whose: string) =>
+    r.breakers.map((b) => ({
+      where: `${whose}endpoint ${b.endpoint}, ${b.phase} slot ${b.slot}, ${b.over === 'search' ? 'over a search' : 'nobody searching'}`,
+      broke: wronglyMoved(r, b),
+    }));
+  const counted = arm.breakers.filter((b) => b.before.failures > 0);
+  const looksAt = (id: number) => counted.filter((b) => b.endpoint === id).length || 'none';
+  return {
+    ...check(
+      'breakers_are_cleared_only_by_a_call_that_works',
+      'looks at a breaker that had counted a failure',
+      [...wrong(control, 'control, '), ...wrong(arm, '')],
+      arm.endpoints.map((id) => `endpoint ${id}: ${looksAt(id)}`).join(', '),
+    ),
+    n: counted.length,
+  };
+}
+
 /** The checks of one outage arm, against the control arm of the same run. */
 export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
   const down = of(arm.searches, 'outage');
@@ -246,6 +300,7 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
         }),
       'nobody searches between the recovery and the notice, so nothing but a probe can have worked',
     ),
+    breakerCheck(control, arm),
     check('every_notice_and_alert_is_accepted_in_app_only', 'deliveries', [
       ...arm.deliveries.map((d, i) => ({
         where: `delivery ${i + 1} (${d.of})`,
@@ -299,8 +354,9 @@ function badProbe({ keyed, body }: ArmRecord['jobCalls'][number]['heard'][number
  * What the server's jobs ask the model for (S§5.7 "The health probe"): its record, which is free, and
  * one small call at most for an endpoint at a health slot, only once that endpoint is notified as
  * down and while its breaker is not open. None with the model up, and none to a server that does not
- * answer. No breaker counts a probe that fails, or opens for one. Every arm is read; a closed port
- * hears nothing, and a probe sent to one is still in the run rows.
+ * answer. No breaker counts a probe that fails, or opens for one (what clears one is a check of each
+ * arm). Every arm is read; a closed port hears nothing, and a probe sent to one is still in the run
+ * rows.
  */
 export function requestCheck(arms: readonly ArmRecord[]): Check {
   const kinds = arms.flatMap((a) =>
@@ -330,11 +386,14 @@ export function requestCheck(arms: readonly ArmRecord[]): Check {
             .at(-1)?.word;
         const early = c.probed.find((id) => wordAt(id) !== 'down');
         const shut = c.probed.find((id) => c.open.includes(id));
+        /** A breaker that was moved is no call: what moved it need not have sent one. */
+        const called = c.heard.length + c.probed.length > 0;
         return {
           where: `${a.plan.arm}, ${c.phase} slot ${c.slot}`,
           broke: firstOf(
-            a.plan.arm === 'control' && 'a model call with the model up',
-            a.plan.down === 'hang' &&
+            called && a.plan.arm === 'control' && 'a model call with the model up',
+            called &&
+              a.plan.down === 'hang' &&
               c.phase === 'outage' &&
               'a model call to a server that does not answer',
             c.heard.length !== c.probed.length &&

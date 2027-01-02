@@ -42,6 +42,14 @@ export interface RowShot {
   /** What the results board says of the row's identity. */
   readonly label: string | null;
 }
+/** A breaker as its endpoint's row holds it, its instants in ms, 0 for none. */
+export interface BreakerShot {
+  readonly failures: number;
+  readonly failedAt: number;
+  readonly openUntil: number;
+  /** The last call that worked, with none failed since. */
+  readonly workedAt: number;
+}
 /** One search as the route gives it and the board words it. */
 export interface SearchShot {
   readonly when: string;
@@ -388,16 +396,20 @@ export async function openWorld(options: WorldOptions) {
         .map((r) =>
           Number.parseInt((r.detail as { endpoint?: string } | null)?.endpoint ?? '', 10),
         ),
-    /** Each endpoint's breaker as its row holds it; `openUntil` is 0 for one with no window. */
-    breakers: (): { endpoint: number; failures: number; openUntil: number }[] =>
+    /** Each endpoint's breaker, as it is now. */
+    breakers: (): { readonly endpoint: number; readonly breaker: BreakerShot }[] =>
       db.orm
         .select()
         .from(schema.llmEndpoint)
         .all()
         .map((e) => ({
           endpoint: e.id,
-          failures: e.consecutiveFailures ?? 0,
-          openUntil: e.breakerOpenUntil === null ? 0 : Date.parse(e.breakerOpenUntil),
+          breaker: {
+            failures: e.consecutiveFailures ?? 0,
+            failedAt: e.lastFailureAt === null ? 0 : Date.parse(e.lastFailureAt),
+            openUntil: e.breakerOpenUntil === null ? 0 : Date.parse(e.breakerOpenUntil),
+            workedAt: e.workedAt === null ? 0 : Date.parse(e.workedAt),
+          },
         })),
     listingUrls,
     channels: (): string[] =>
