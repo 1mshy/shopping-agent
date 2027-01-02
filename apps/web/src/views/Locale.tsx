@@ -4,7 +4,7 @@ import type { SettingsResponse } from '@agentic-dasher/shared';
 import { type FormEvent, useEffect, useState } from 'react';
 import { ApiFailure, describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
-import { Button, Message } from '../ui.tsx';
+import { Button, Form, Message } from '../ui.tsx';
 
 const COMMON_CURRENCIES = ['EUR', 'USD', 'GBP', 'CAD', 'AUD', 'CHF', 'JPY', 'SEK'];
 
@@ -70,7 +70,7 @@ export function LocaleStep({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <form onSubmit={submit} className="card">
+    <Form onSubmit={submit} className="card">
       <h1>{t.localeTitle}</h1>
       <p>{t.localeIntro}</p>
       <label htmlFor="country">{t.countryLabel}</label>
@@ -119,6 +119,6 @@ export function LocaleStep({ onDone }: { onDone: () => void }) {
           {busy ? t.saving : t.localeSubmit}
         </Button>
       </div>
-    </form>
+    </Form>
   );
 }

@@ -47,7 +47,8 @@ function Row({
   const row = endpointRow(endpoint, Date.now(), (iso) => formatTime(iso));
   const path = `/llm/endpoints/${endpoint.id}`;
   // Each form goes with its save, back to the button that opened it. The editor is a new one when the
-  // record changed under it, and "Confirm these prices" goes once they are: to the editor's button too.
+  // record changed under it, as by a switch or a test, and "Confirm these prices" goes once they are:
+  // to the editor's button too.
   const editor = useRef<HTMLButtonElement>(null);
   const rekeyer = useRef<HTMLButtonElement>(null);
   const holdAtEditor = useFocusHeld(editor);
@@ -72,11 +73,13 @@ function Row({
         `${path}/${row.on ? 'disable' : 'enable'}`,
         {},
       );
+      holdAtEditor();
       changed(r.endpoint);
     });
   const probe = () =>
     act(l.probing, async () => {
       const r = await request<SaveResult>('POST', `${path}/probe`, {});
+      holdAtEditor();
       setSaid(probeSaid(r));
       changed(r.endpoint);
     });

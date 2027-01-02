@@ -1,4 +1,4 @@
-// Small shared pieces: times, safe external links, money text, messages, buttons.
+// Small shared pieces: times, safe external links, money text, messages, buttons, forms.
 import {
   type ComponentProps,
   type KeyboardEvent,
@@ -177,17 +177,58 @@ function onlyOnce(e: KeyboardEvent) {
   if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
 }
 
+/**
+ * For what holds fields or buttons: an Enter that is held down acts once in it, where the browser would
+ * send a form, press a button or open a link at each repeat. A box of several lines takes line after
+ * line, but only of an Enter pressed in it, not of one still held on the button that gave it the focus.
+ *
+ * Nothing but a repeat is left out, and nothing waits for the key to come up, which the page may not be
+ * told. So the next press always acts, as does what is no repeat of a key: a click, a phone's keyboard,
+ * a screen reader. An input method has its Enter to itself.
+ */
+export function useEnterOnce() {
+  /** What Enter was pressed in, until the focus leaves it. */
+  const from = useRef<EventTarget | null>(null);
+  return {
+    onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+      if (!e.repeat) from.current = e.target;
+      else if (!(e.target instanceof HTMLTextAreaElement && e.target === from.current)) {
+        e.preventDefault();
+      }
+    },
+    onBlur() {
+      from.current = null;
+    },
+  };
+}
+
+/**
+ * The app's form: one press of Enter in a field sends it once, however long it is held. The second of a
+ * double press is for its `Button` to leave out, which the browser presses for Enter.
+ */
+export function Form(props: Omit<ComponentProps<'form'>, 'onKeyDown' | 'onBlur'>) {
+  return <form {...props} {...useEnterOnce()} />;
+}
+
 /** Keys that go to another control or scroll the page. */
 const LEAVING_KEYS: ReadonlySet<string> = new Set([
   ...['Tab', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'],
 ]);
-const SIGNS = ['click', 'pointerdown', 'wheel', 'touchmove', 'keydown'] as const;
+const SIGNS = ['click', 'pointerdown', 'wheel', 'touchmove', 'keydown', 'focusin'] as const;
 let goneOn = false;
+/** The control the focus came to last, unless the person has gone on from it since. */
+let standsOn: HTMLElement | null = null;
 function note(e: Event) {
-  if (e.type === 'click') {
+  if (e.type === 'focusin') {
+    // Not the form or the card around a plain text that was clicked.
+    const at = e.target as HTMLElement;
+    standsOn = at.tabIndex < 0 ? null : at;
+  } else if (e.type === 'click') {
     if (e.target instanceof Element && e.target.closest('a, button') !== null) goneOn = false;
   } else if (e.type !== 'keydown' || LEAVING_KEYS.has((e as Event & { key: string }).key)) {
     goneOn = true;
+    standsOn = null;
   }
 }
 
@@ -198,32 +239,39 @@ function note(e: Event) {
  */
 export const hasGoneOn = (): boolean => goneOn;
 
+const isGone = (at: Element) => !at.isConnected || at.matches(':disabled');
+
 /**
  * For a button that can go away with what it does. Called at the press, or before its answer is shown:
  * once what has the focus is gone or `disabled`, `to` gets it. Nothing is moved while it still stands,
  * nor once the person has gone on to something else, nor where the press gave the button no focus (a
- * mouse in Safari).
+ * mouse in Safari). Who went on by Tab stands on another control, and that can go with the same answer,
+ * as one of the same row does: then `to` gets the focus too.
  */
 export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
   const held = useRef<Element | null>(null);
+  /** Called at the answer, and the person had gone on: for the next drawing only. */
+  const late = useRef(false);
   useEffect(() => {
     // The same listener is added to a document once only, however many views ask.
     for (const s of SIGNS) document.addEventListener(s, note, { capture: true, passive: true });
   }, []);
   // After every drawing: the button can go at a later one than the next.
   useEffect(() => {
-    if (goneOn) held.current = null;
-    const was = held.current;
-    if (was === null) return;
+    const pressed = held.current;
+    if (pressed === null) return;
+    const was = goneOn ? standsOn : pressed;
     const now = document.activeElement;
-    const gone = !was.isConnected || was.matches(':disabled');
-    if (!gone && now === was) return;
+    const gone = was !== null && isGone(was);
+    const waits = goneOn ? was !== null && !late.current && !isGone(pressed) : now === was;
+    if (!gone && waits) return;
     held.current = null;
     if (gone && (now === was || now === null || now === document.body)) to.current?.focus();
   });
   return useCallback(() => {
     const now = document.activeElement;
     held.current = now === document.body ? null : now;
+    late.current = goneOn;
   }, []);
 }
 

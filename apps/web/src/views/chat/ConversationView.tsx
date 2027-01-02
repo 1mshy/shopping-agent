@@ -19,7 +19,7 @@ import {
 import { messageViews, suggestionLetters, unanswered } from '../../chat/messages.ts';
 import { keepPlace } from '../../chat/place.ts';
 import { t } from '../../strings.ts';
-import { Button, formatTime, useFocusHeld, WordedText } from '../../ui.tsx';
+import { Button, Form, formatTime, useFocusHeld, WordedText } from '../../ui.tsx';
 import { focusCard, ProposalCard } from './ProposalCard.tsx';
 import { MessageItem } from './Reply.tsx';
 
@@ -189,7 +189,7 @@ export function ConversationView({
           </Button>
         )}
       </div>
-      <form onSubmit={send}>
+      <Form onSubmit={send}>
         <label htmlFor={inputId}>{c.inputLabel}</label>
         <textarea
           id={inputId}
@@ -208,7 +208,7 @@ export function ConversationView({
         >
           {sending ? c.sending : c.send}
         </Button>
-      </form>
+      </Form>
     </section>
   );
 }

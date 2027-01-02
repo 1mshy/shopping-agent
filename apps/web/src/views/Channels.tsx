@@ -2,7 +2,7 @@ import { type FormEvent, useRef, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import { nameAmong } from '../names.ts';
 import { t } from '../strings.ts';
-import { Button, formatTime, Message, useFocusHeld } from '../ui.tsx';
+import { Button, Form, formatTime, Message, useFocusHeld } from '../ui.tsx';
 
 export interface Channel {
   id: number;
@@ -124,7 +124,7 @@ export function ChannelForm({ channel, name, changed }: Props) {
       </div>
     );
   return (
-    <form
+    <Form
       ref={form}
       tabIndex={-1}
       aria-label={name === undefined ? title : t.about(title, name)}
@@ -231,7 +231,7 @@ export function ChannelForm({ channel, name, changed }: Props) {
         </div>
         <Message kind="error" text={error} />
       </fieldset>
-    </form>
+    </Form>
   );
 }
 

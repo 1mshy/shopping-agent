@@ -3,7 +3,7 @@ import type { ReviewEntry } from '@agentic-dasher/shared';
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FilesController } from '../../review/files.ts';
 import { w } from '../../review/words.ts';
-import { Button, formatTime, Message, useFocusHeld } from '../../ui.tsx';
+import { Button, Form, formatTime, Message, useFocusHeld } from '../../ui.tsx';
 import { Progress } from './parts.tsx';
 
 function ImportForm({ controller }: { controller: FilesController }) {
@@ -19,7 +19,7 @@ function ImportForm({ controller }: { controller: FilesController }) {
     void controller.bringIn(chosen.current?.files?.[0] ?? null, handle);
   }
   return (
-    <form className="card" onSubmit={send}>
+    <Form className="card" onSubmit={send}>
       <h2>{w.importTitle}</h2>
       <label htmlFor="review-import-file">{w.importFile}</label>
       <input
@@ -51,7 +51,7 @@ function ImportForm({ controller }: { controller: FilesController }) {
       <Button type="submit" className="primary" closed={importing}>
         {importing ? w.importing : w.importGo}
       </Button>
-    </form>
+    </Form>
   );
 }
 

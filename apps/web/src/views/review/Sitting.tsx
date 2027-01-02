@@ -7,7 +7,7 @@ import { type Action, actionOf } from '../../review/keys.ts';
 import { isFree, type SittingController } from '../../review/sitting.ts';
 import { pairOf, valueAt } from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
-import { Message } from '../../ui.tsx';
+import { Message, useEnterOnce } from '../../ui.tsx';
 import { Card, HEADING } from './Card.tsx';
 import { FILE_HEADING, FileBox } from './FileBox.tsx';
 import { showQuestion, writeOn } from './look.ts';
@@ -85,6 +85,8 @@ export function Sitting({
 }) {
   const state = useSyncExternalStore(controller.subscribe, controller.state, controller.state);
   const { sheet, at, said, notes, keys } = state;
+  // Its buttons are plain ones, and some keep the focus: an answer that is refused, the file.
+  const enterOnce = useEnterOnce();
 
   useEffect(() => controller.open(), [controller]);
   useEffect(() => {
@@ -155,7 +157,7 @@ export function Sitting({
   const unsaved = Object.keys(notes).length;
   const free = isFree(state);
   return (
-    <section className="review review-sitting">
+    <section className="review review-sitting" {...enterOnce}>
       {back}
       <h1>
         {w.title}: {sheet.run.id}

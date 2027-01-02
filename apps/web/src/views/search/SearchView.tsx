@@ -4,7 +4,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiFailure, request } from '../../http.ts';
 import { recentItem } from '../../search/board.ts';
 import { t, type Worded } from '../../strings.ts';
-import { Button, formatTime, LoadMore, WordedText } from '../../ui.tsx';
+import { Button, Form, formatTime, LoadMore, WordedText } from '../../ui.tsx';
 import { failureWords } from './RunView.tsx';
 
 const s = t.search;
@@ -68,7 +68,7 @@ export function SearchView({
   return (
     <section>
       <h1>{s.title}</h1>
-      <form className="row" onSubmit={submit}>
+      <Form className="row" onSubmit={submit}>
         <input
           aria-label={s.inputLabel}
           placeholder={s.inputLabel}
@@ -79,7 +79,7 @@ export function SearchView({
         <Button type="submit" className="primary" closed={busy}>
           {busy ? s.starting : s.submit}
         </Button>
-      </form>
+      </Form>
       <div role="alert">
         {error !== null && (
           <p className="msg error">

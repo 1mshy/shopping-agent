@@ -6,6 +6,7 @@ import { t, worded } from '../strings.ts';
 import {
   Button,
   ExternalLink,
+  Form,
   formatTime,
   isHttpUrl,
   Message,
@@ -164,7 +165,7 @@ export function WatchesView({
   return (
     <section>
       <h1>{t.watchesTitle}</h1>
-      <form className="row" onSubmit={submit}>
+      <Form className="row" onSubmit={submit}>
         <input
           aria-label={t.pastePlaceholder}
           placeholder={t.pastePlaceholder}
@@ -175,7 +176,7 @@ export function WatchesView({
         <Button type="submit" className="primary" closed={busy}>
           {busy ? t.checking : t.pasteSubmit}
         </Button>
-      </form>
+      </Form>
       <Message kind="error" text={error} />
       <Message kind="ok" text={notice} />
       <label className="inline">

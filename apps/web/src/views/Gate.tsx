@@ -2,7 +2,7 @@
 import { type FormEvent, useState } from 'react';
 import { ApiFailure, describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
-import { Button, Message } from '../ui.tsx';
+import { Button, Form, Message } from '../ui.tsx';
 
 /** PASSWORD_MIN_LENGTH of packages/shared auth.ts, repeated so the bundle does not pull in zod. */
 export const PASSWORD_MIN_LENGTH = 15;
@@ -41,7 +41,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <form onSubmit={submit} className="card">
+    <Form onSubmit={submit} className="card">
       <h1>{t.setupTitle}</h1>
       <p>{t.setupIntro}</p>
       <label htmlFor="pw">{t.passwordLabel}</label>
@@ -70,7 +70,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
           {busy ? t.saving : t.setupSubmit}
         </Button>
       </div>
-    </form>
+    </Form>
   );
 }
 
@@ -98,7 +98,7 @@ export function Login({ onDone, notice }: { onDone: () => void; notice: string |
   }
 
   return (
-    <form onSubmit={submit} className="card">
+    <Form onSubmit={submit} className="card">
       <h1>{t.loginTitle}</h1>
       <Message kind="warn" text={notice} />
       <label htmlFor="pw">{t.passwordLabel}</label>
@@ -116,6 +116,6 @@ export function Login({ onDone, notice }: { onDone: () => void; notice: string |
           {t.loginSubmit}
         </Button>
       </div>
-    </form>
+    </Form>
   );
 }

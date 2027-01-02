@@ -30,7 +30,7 @@ import {
   valueAt,
 } from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
-import { formatTime, MoneyText } from '../../ui.tsx';
+import { Button, Form, formatTime, MoneyText } from '../../ui.tsx';
 import { AnswerText, PageLink, Shops, Theirs, Title } from './parts.tsx';
 import { Read } from './Read.tsx';
 
@@ -253,7 +253,7 @@ function BestOffer({
         </p>
       )}
       <Settled state={state} controller={controller} />
-      <form
+      <Form
         onSubmit={(e) => {
           e.preventDefault();
           void controller.saveOffer();
@@ -289,9 +289,9 @@ function BestOffer({
         </p>
         {errorOf('amount')}
         <div className="actions">
-          <button type="submit" className="primary" aria-disabled={closed}>
+          <Button type="submit" className="primary" closed={closed}>
             {w.offerSave}
-          </button>
+          </Button>
           <button
             type="button"
             aria-disabled={closed}
@@ -300,7 +300,7 @@ function BestOffer({
             {w.offerNone}
           </button>
         </div>
-      </form>
+      </Form>
       <PairNote state={state} controller={controller} pair={pair} />
     </>
   );

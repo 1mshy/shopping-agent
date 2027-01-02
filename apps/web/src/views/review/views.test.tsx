@@ -20,6 +20,7 @@ import {
 } from '../../review/fixtures.ts';
 import { SittingController } from '../../review/sitting.ts';
 import { w } from '../../review/words.ts';
+import { Button, Form } from '../../ui.tsx';
 import { Card } from './Card.tsx';
 import { FileBox } from './FileBox.tsx';
 import { FileList } from './FileList.tsx';
@@ -28,14 +29,18 @@ import { act, Sitting } from './Sitting.tsx';
 
 type Kept = Extract<ReviewRead, { state: 'kept' }>;
 type Element = ReactElement<Record<string, unknown>>;
-/** Every element drawn, its components called: those used here have no hook. */
+/** These have hooks, and are not called: what stands in them is looked at. */
+const HOOKED: readonly unknown[] = [Form, Button];
+/** Every element drawn, its components called: the others used here have no hook. */
 function elements(node: ReactNode): Element[] {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (typeof node !== 'object' || node === null || !('props' in node)) return [];
   const element = node as Element;
   const { type, props } = element;
   const inside =
-    typeof type === 'function' ? (type as (p: object) => ReactNode)(props) : props.children;
+    typeof type === 'function' && !HOOKED.includes(type)
+      ? (type as (p: object) => ReactNode)(props)
+      : props.children;
   return [element, ...elements(inside as ReactNode)];
 }
 const text = (node: ReactNode) =>

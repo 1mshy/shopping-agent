@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // The app's buttons as the keyboard and a screen reader meet them (S§5.12 "Buttons", P2-W5): each says
 // what it acts on, keeps the focus while its request runs and sends one request only, and hands the
-// focus on where it goes away with its result. Every button that sends something is in the table at
-// the end.
+// focus on where it goes away with its result. Every button that sends something is in a table near the
+// end, and every form in the one after it: one press of Enter in a field sends it once (P2-W6).
 import type { WatchDetail, WatchListingView, WatchView } from '@agentic-dasher/shared';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -18,7 +18,7 @@ import { sheet } from '../review/fixtures.ts';
 import { candidate, coverageRecord, message } from '../search/fixtures.ts';
 import type { SseMessage } from '../search/live.ts';
 import { t } from '../strings.ts';
-import { Button, formatTime } from '../ui.tsx';
+import { Button, Form, formatTime } from '../ui.tsx';
 import { AlertsView } from './Alerts.tsx';
 import { type Channel, ChannelForm, ChannelRow } from './Channels.tsx';
 import { ConversationList, StartButton } from './chat/ConversationList.tsx';
@@ -26,6 +26,7 @@ import { ConversationView } from './chat/ConversationView.tsx';
 import { ProposalCard } from './chat/ProposalCard.tsx';
 import { Login, Setup } from './Gate.tsx';
 import { LocaleStep } from './Locale.tsx';
+import { EndpointForm } from './llm/EndpointForm.tsx';
 import { EndpointList } from './llm/EndpointList.tsx';
 import { LlmStep } from './llm/LlmStep.tsx';
 import { FileList } from './review/FileList.tsx';
@@ -152,6 +153,35 @@ function wait() {
       letGo();
     });
 }
+/** Goes on by Tab, to a control that has the focus from then on. */
+const tabTo = (to: () => HTMLElement) =>
+  act(async () => {
+    happen(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    to().focus();
+  });
+/**
+ * Enter goes down where the focus is, or repeats while it is held. The browser then does this, unless
+ * the page prevents it: it presses a button, puts a line into a box of several, and sends the form of
+ * any other field by a press of that form's button.
+ */
+const enter = (init: KeyboardEventInit = {}) =>
+  act(async () => {
+    const at = document.activeElement as HTMLElement;
+    const all = { key: 'Enter', bubbles: true, cancelable: true, ...init };
+    if (!at.dispatchEvent(new KeyboardEvent('keydown', all))) return;
+    if (at instanceof HTMLTextAreaElement) {
+      at.setRangeText('\n', at.selectionStart, at.selectionEnd, 'end');
+      at.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    } else if (at instanceof HTMLButtonElement) at.click();
+    else at.closest('form')?.querySelector<HTMLButtonElement>('button[type=submit]')?.click();
+  });
+/** The key stays down for some seconds: far longer than a button just answered does nothing. */
+async function stayDown() {
+  for (let i = 0; i < 4; i++) {
+    passed += 600;
+    await enter({ repeat: true });
+  }
+}
 const focused = () => document.activeElement;
 const sent = (method: string) => asked.filter((a) => a.startsWith(`${method} `));
 const said = () =>
@@ -260,6 +290,80 @@ describe('on the settings page', () => {
     expect(buttons().map(nameOf)).not.toContain('Remove: Phone');
     expect(focused()).toBe(document.body);
   });
+
+  it('after Tab to another button of the row, the heading has the focus once the row is gone', async () => {
+    answers['DELETE /channels/1'] = { channel: { ...channel(1, 'Phone'), removedAt: AT } };
+    answers['DELETE /llm/endpoints/1'] = {};
+    for (const [remove, other, title] of [
+      ['Remove: Phone', 'Edit channel: Phone', t.channelsTitle],
+      [`Remove it: ${ONE}`, `Switch off: ${ONE}`, t.llm.sectionTitle],
+    ] as const) {
+      const letGo = wait();
+      await press(remove);
+      await tabTo(() => named(other));
+      await letGo();
+      expect(buttons().map(nameOf)).not.toContain(other);
+      expect(focused()?.textContent).toBe(title);
+    }
+  });
+
+  it.each(GOES_ON)('but not where %s came after that Tab', async (_what, goOn) => {
+    answers['DELETE /channels/1'] = { channel: { ...channel(1, 'Phone'), removedAt: AT } };
+    const letGo = wait();
+    await press('Remove: Phone');
+    await tabTo(() => named('Edit channel: Phone'));
+    await act(async () => goOn());
+    await letGo();
+    expect(buttons().map(nameOf)).not.toContain('Remove: Phone');
+    expect(focused()).toBe(document.body);
+  });
+
+  it('nor where a click on plain text gave the focus to the form around it', async () => {
+    answers['DELETE /channels/1'] = { channel: { ...channel(1, 'Phone'), removedAt: AT } };
+    await press('Edit channel: Phone');
+    const letGo = wait();
+    await press('Remove: Phone');
+    await act(async () => {
+      happen(new Event('pointerdown', { bubbles: true }));
+      document.querySelector<HTMLElement>('li form.channel-form')?.focus();
+    });
+    await letGo();
+    expect(focused()).toBe(document.body);
+  });
+
+  it('after Tab to another row the focus stays, and what is pressed there keeps its own way', async () => {
+    answers['DELETE /llm/endpoints/2'] = {};
+    const letGo = wait();
+    await press('Remove it: Anthropic (Claude) for judging matches, model-two');
+    await tabTo(() => named('Add a model'));
+    await letGo();
+    expect(focused()).toBe(named('Add a model'));
+    // This button goes by its own press now: the form it opened has the focus, and no heading.
+    await press('Add a model');
+    expect(focused()?.getAttribute('aria-label')).toBe('Add a model');
+  });
+
+  it.each([
+    ['Switch off', 'disable'],
+    ['Test again', 'probe'],
+  ])(
+    '“%s” makes the open editor a new one: a field that had the focus gives it to the button',
+    async (name, path) => {
+      const changed = { ...endpoint(1, 'model-one'), updatedAt: '2026-11-21T09:30:00.000Z' };
+      answers[`POST /llm/endpoints/1/${path}`] = {
+        ...{ endpoint: changed, probe: { ok: true, prices: { incomplete: false } } },
+      };
+      await press(`Edit capabilities and prices: ${ONE}`);
+      const field = () => document.querySelector('#llm-record-1-currency') as HTMLInputElement;
+      const letGo = wait();
+      await press(`${name}: ${ONE}`);
+      const was = field();
+      await tabTo(field);
+      await letGo();
+      expect(field()).not.toBe(was);
+      expect(focused()).toBe(named(`Edit capabilities and prices: ${ONE}`));
+    },
+  );
 
   it('the second removal is announced though it reads as the first did', async () => {
     answers['GET /channels'] = { channels: [channel(1, 'Phone'), channel(2, 'Phone')] };
@@ -563,6 +667,47 @@ describe('on a watch’s own page', () => {
     expect(focused()).toBe(named(`History: ${HERE}`));
   });
 
+  it.each(['Pause', 'Checking…'])(
+    '“%s” goes, or is off, with “Archive”: it hands on a focus that Tab took there',
+    async (other) => {
+      await open(watch());
+      answers['DELETE /watches/7'] = {};
+      const letGo = wait();
+      await press('Archive');
+      now(watch({ status: 'archived' }));
+      await tabTo(() => named(other));
+      await letGo();
+      expect(focused()?.tagName).toBe('H1');
+    },
+  );
+
+  it('so it does after Tab away from the button and back to it', async () => {
+    await open(watch());
+    answers['DELETE /watches/7'] = {};
+    const letGo = wait();
+    await press('Archive');
+    now(watch({ status: 'archived' }));
+    await tabTo(() => named('Pause'));
+    await tabTo(() => named('Archive'));
+    await letGo();
+    expect(focused()?.tagName).toBe('H1');
+  });
+
+  it('so does the list of variants, which goes with its button', async () => {
+    const choices = [{ key: 'b', label: 'Blue' }];
+    const red = { key: 'r', label: 'Red', chosenBy: 'link', choices };
+    await open(watch(), listing(3, { variant: red as never }));
+    await fill('#variant-3', 'b');
+    answers['POST /watches/7/listings/3/variant'] = {};
+    const letGo = wait();
+    await press('Track this variant: Widget, Red, shop.example.ca');
+    now(watch(), listing(3, { role: 'excluded', alerts: null, variant: red as never }));
+    await tabTo(() => document.querySelector('#variant-3') as HTMLSelectElement);
+    await letGo();
+    expect(document.querySelector('#variant-3')).toBeNull();
+    expect(focused()?.tagName).toBe('H3');
+  });
+
   it('a button that its answer switches off hands the focus on, as one that goes away', async () => {
     await open(watch());
     answers['POST /refresh'] = { watch: { state: 'not_due', nextCheckAt: AT } };
@@ -682,6 +827,27 @@ describe('in the lists', () => {
     expect(focused()?.textContent).toBe(t.chat.listTitle);
   });
 
+  it('also from its name, reached by Tab, and after a page was loaded before', async () => {
+    const item = (id: number) => ({ id, createdAt: AT, preview: `talk ${id}` });
+    answers['GET /chat/conversations'] = { items: [item(4), item(3)], next: 3 };
+    answers['GET /chat/conversations?before=3'] = { items: [item(2)], next: null };
+    answers['DELETE /chat/conversations/4'] = {};
+    await show(
+      <ConversationList controller={new ListController(BROWSER_DEPS)} onOpen={() => {}} />,
+    );
+    const page = wait();
+    await press('Load more');
+    await tabTo(() => named('Delete the conversation: talk 4'));
+    await page();
+    expect(document.body.textContent).toContain(t.allLoaded);
+    expect(focused()).toBe(named('Delete the conversation: talk 4'));
+    const letGo = wait();
+    await press('Delete the conversation: talk 4');
+    await tabTo(() => named('talk 4'));
+    await letGo();
+    expect(focused()?.textContent).toBe(t.chat.listTitle);
+  });
+
   it('but not where the person went on by a click on plain text', async () => {
     const item = (id: number) => ({ id, createdAt: AT, preview: `talk ${id}` });
     answers['GET /chat/conversations'] = { items: [item(1), item(2)], next: null };
@@ -792,6 +958,23 @@ describe('in a search and in the chat', () => {
       await letGo();
       expect(focused()?.tagName).toBe(goOn ? 'BODY' : 'ARTICLE');
     }
+  });
+
+  it('a suggestion that is done takes it from its other button too, reached by Tab', async () => {
+    answers['GET /chat/proposals/8'] = card();
+    answers['POST /chat/proposals/8/dismiss'] = {
+      ...{ id: 8, result: 'dismissed', message: 'done', applied: null, refusalCode: null },
+    };
+    await show(
+      <ProposalCard controller={new ProposalController(8, BROWSER_DEPS)} name="Suggestion A" />,
+    );
+    const letGo = wait();
+    await press('Dismiss: Suggestion A');
+    answers['GET /chat/proposals/8'] = card({ state: 'dismissed' });
+    await tabTo(() => named('Confirm: Suggestion A'));
+    await letGo();
+    expect(buttons().map(nameOf)).not.toContain('Confirm: Suggestion A');
+    expect(focused()?.tagName).toBe('ARTICLE');
   });
 
   it('the buttons of a suggestion’s card say which suggestion', async () => {
@@ -1210,5 +1393,219 @@ describe('every button that sends something sends it once, pressed again while i
       await letGo();
     }
     expect(found).toEqual(sends);
+  });
+
+  const view = (name: string) => VIEWS.find(([n]) => n === name)?.[1] ?? expect.fail(name);
+  const OK = { ok: true, prices: { incomplete: false } };
+  const off = { ok: false, reason: 'auth', detail: null };
+  const channels = view('a channel and its form, and the form that adds one');
+  const models = view('a model and its forms, and the form that adds one');
+  /**
+   * Every form but the review card's (review/dom.test.tsx): how it is drawn and filled in, the field
+   * that has the focus, what it sends, and an answer that takes it.
+   */
+  const FORMS: readonly [string, () => Promise<unknown>, string, string, unknown][] = [
+    ['a new password', view('the settings'), '#confirm-password', 'POST /auth/password', {}],
+    [
+      'a new channel',
+      channels,
+      '.card.channel-form input[name=url]',
+      'POST /channels',
+      { channel: channel(3, 'New') },
+    ],
+    [
+      'a channel',
+      channels,
+      'li input[name=name]',
+      'PATCH /channels/1',
+      { channel: channel(1, 'Phone') },
+    ],
+    ['the first password', view('the first password'), '#pw2', 'POST /auth/setup', {}],
+    ['the sign-in', view('the sign-in'), '#pw', 'POST /auth/login', {}],
+    ['the market', view('the market'), '#language', 'PUT /settings/market.country', {}],
+    ['the rules of a watch', view('a watch'), '#drop', 'PATCH /watches/7', { watch: watch() }],
+    [
+      'the variant of a listing',
+      view('a watch'),
+      '#variant-1',
+      'POST /watches/7/listings/1/variant',
+      {},
+    ],
+    ['a new watch', view('the watches'), 'form input', 'POST /watches', { created: true }],
+    ['a search', view('the searches'), 'form input', 'POST /search', { searchRunId: 1 }],
+    [
+      'a new model',
+      async () => {
+        await show(<EndpointForm wizard={false} onSaved={no} />);
+        await wire(1);
+        await fill('#llm-base-url', 'https://x.example/v1');
+        await fill('#llm-model-id', 'm');
+      },
+      '#llm-model-id',
+      'POST /llm/endpoints',
+      { endpoint: endpoint(3, 'm'), probe: OK },
+    ],
+    [
+      'a model to mend',
+      view('the wizard’s model step with a model to mend'),
+      '#llm-fix-1-model',
+      'POST /llm/endpoints/1/probe',
+      { endpoint: { ...endpoint(1, 'model-1', AT), wire: 'chat_completions' }, probe: off },
+    ],
+    [
+      'the key of a model',
+      async () => {
+        await models();
+        await fill('#llm-rekey-1', 'made-up');
+      },
+      '#llm-rekey-1',
+      'PATCH /llm/endpoints/1',
+      { endpoint: endpoint(1, 'model-one'), applied: true, probe: OK },
+    ],
+    [
+      'the record of a model',
+      models,
+      '#llm-record-1-maxOutputTokens',
+      'PUT /llm/endpoints/1/record',
+      { endpoint: endpoint(1, 'model-one') },
+    ],
+    [
+      'a file to label',
+      async () => {
+        await view('the files to label')();
+        const input = document.querySelector('#review-import-file') as HTMLInputElement;
+        Object.defineProperty(input, 'files', { value: [{ text: async () => '{}' }] });
+        await fill('#review-import-handle', 'l1');
+      },
+      '#review-import-handle',
+      'POST /review/files',
+      { entry: { id: 'b' } },
+    ],
+  ];
+
+  describe.each(FORMS)('Enter in a field of a form: %s', (_form, draw, field, line, accepted) => {
+    const count = () => asked.filter((a) => a === line).length;
+    const start = async (answer: unknown) => {
+      await draw();
+      answers[line] = answer;
+      asked = [];
+      passed += 500;
+      await act(async () => document.querySelector<HTMLElement>(field)?.focus());
+    };
+
+    it.each([
+      ['taken', accepted],
+      ['refused', undefined],
+    ])('held down sends it once: %s at once', async (_answer, answer) => {
+      await start(answer);
+      await enter();
+      await stayDown();
+      expect(count()).toBe(1);
+    });
+
+    it('held down sends it once: refused late', async () => {
+      await start(undefined);
+      const letGo = wait();
+      await enter();
+      await stayDown();
+      await letGo();
+      await stayDown();
+      expect(count()).toBe(1);
+    });
+
+    it('pressed twice sends it once; pressed later, or its button clicked, again', async () => {
+      await start(undefined);
+      const at = document.querySelector(field) as HTMLInputElement;
+      const { value } = at;
+      // A key is emptied by its save, and is typed again.
+      const again = async () => {
+        if (at.value !== value) await fill(field, value);
+      };
+      await enter();
+      passed += 300;
+      await again();
+      await enter();
+      expect(count()).toBe(1);
+      passed += 200;
+      await enter();
+      expect(count()).toBe(2);
+      passed += 500;
+      await again();
+      await enter({ repeat: true });
+      expect(count()).toBe(2);
+      // Also while the key is down.
+      await act(async () =>
+        at.form?.querySelector<HTMLButtonElement>('button[type=submit]')?.click(),
+      );
+      expect(count()).toBe(3);
+    });
+  });
+
+  describe('Enter in the message box of a conversation', () => {
+    const MESSAGE = 'POST /chat/conversations/1/messages';
+    const box = () => document.querySelector('textarea') as HTMLTextAreaElement;
+    beforeEach(async () => {
+      await view('a conversation')();
+      await act(async () => box().focus());
+    });
+
+    it('held down makes line after line, and sends nothing', async () => {
+      await enter();
+      await stayDown();
+      expect(box().value).toBe(`hello${'\n'.repeat(5)}`);
+      expect(asked).not.toContain(MESSAGE);
+    });
+
+    it('makes none while it is still held on “Send”, which gave the box the focus', async () => {
+      // A line was made here before.
+      await enter();
+      await act(async () => named(t.chat.send).focus());
+      passed += 500;
+      await enter();
+      expect(focused()).toBe(box());
+      const { value } = box();
+      await stayDown();
+      expect(box().value).toBe(value);
+      expect(asked.filter((a) => a === MESSAGE)).toHaveLength(1);
+      await enter();
+      expect(box().value).toBe(`${value}\n`);
+    });
+  });
+});
+
+describe('a form', () => {
+  it('leaves alone an input method, a phone’s keyboard, other keys and what is no key', async () => {
+    const submitted = vi.fn((e: { preventDefault(): void }) => e.preventDefault());
+    await show(
+      <Form onSubmit={submitted}>
+        <input />
+        <Button type="submit">Save</Button>
+      </Form>,
+    );
+    const left = (init: KeyboardEventInit) => {
+      const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      document.querySelector('input')?.dispatchEvent(e);
+      return !e.defaultPrevented;
+    };
+    expect(left({ key: 'Enter' })).toBe(true);
+    expect(left({ key: 'Enter', repeat: true })).toBe(false);
+    // Accepts a word, held or not.
+    expect(left({ key: 'Enter', isComposing: true })).toBe(true);
+    expect(left({ key: 'Enter', isComposing: true, repeat: true })).toBe(true);
+    for (const key of ['Process', 'Unidentified', 'a', 'Backspace']) {
+      expect(left({ key, repeat: true })).toBe(true);
+    }
+    await act(async () => document.querySelector('form')?.requestSubmit());
+    expect(submitted).toHaveBeenCalledTimes(1);
+  });
+
+  it('is the app’s own on every page', () => {
+    const sources: Record<string, string> = import.meta.glob('../**/*.tsx', {
+      ...{ query: '?raw', import: 'default' },
+      eager: true,
+    });
+    const files = Object.keys(sources).filter((f) => !f.endsWith('.test.tsx'));
+    expect(files.length).toBeGreaterThan(20);
+    expect(files.filter((f) => sources[f]?.includes('<form'))).toEqual(['../ui.tsx']);
   });
 });
