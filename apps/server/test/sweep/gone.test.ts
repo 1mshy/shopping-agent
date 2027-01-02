@@ -225,6 +225,7 @@ describe('the gone signal of one failed read', () => {
       'https://www.shop.example.ca/en-ca/products/x',
       // Tracking parameters only.
       `${own}?utm_source=mail&fbclid=abc`,
+      `${own}?athbdg=L1400&athena=true`,
     ]) {
       expect(
         goneSignal(notFound, seen(null, { url: own, marketPrefix: '/en-ca', ...at(same) })),
@@ -239,6 +240,8 @@ describe('the gone signal of one failed read', () => {
       'https://other.example/products/x',
       // Any other parameter that differs names another page (the third review).
       `${own}?variant=1`,
+      `${own}?conditionGroupCode=2`,
+      `${own}?athena=Red`,
     ]) {
       expect(
         goneSignal(notFound, seen(null, { url: own, marketPrefix: '/en-ca', ...at(other) })),

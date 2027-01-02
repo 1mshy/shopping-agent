@@ -5,6 +5,7 @@ import { schema } from '@agentic-dasher/db';
 import type { SearchIntent, WatchView } from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { verdictKeys } from '../../src/sweep/identity.ts';
 import { checkListing } from '../../src/sweep/index.ts';
 import { type Candidate, createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import { CA, Clock, depsOf, eventsOf, PROFILE, readOf, TempDb } from '../sweep/harness.ts';
@@ -226,6 +227,29 @@ describe('name-watch identity between discovery, the owner, and the sweep', () =
     expect(listingOf(white)).toMatchObject({ listingId: listing.listingId, role: 'candidate' });
     await sweep(listing.listingId);
     expect(eventsOf(tmp.db)).toMatchObject([{ watchId: black }]);
+  });
+
+  it("a shared row's own tracking options do not speak against the product found there", async () => {
+    // A pasted link, stored before its parameters were known to track a visit (P2-V5-f1).
+    const url = 'https://shop.example.ca/products/v8?athbdg=L1300&athieid=v0';
+    const options = { athbdg: 'L1300', athieid: 'v0' };
+    await create(url);
+    tmp.db.orm.update(schema.listing).set({ variant: options }).run();
+    candidate = { ...result, url, title: 'Dyson V8', brand: null, mpn: null, sku: null };
+    const named = await create('Dyson V8');
+    expect(listingOf(named).role).toBe('tracked');
+    // The row keeps its options, and its verdicts stay under them.
+    const row = tmp.db.orm
+      .select()
+      .from(schema.listing)
+      .innerJoin(schema.store, eq(schema.store.id, schema.listing.storeId))
+      .all();
+    expect(row.map((r) => r.listing.variant)).toEqual([options]);
+    const key = row[0] && verdictKeys(row[0].listing, row[0].store).primary;
+    const verdicts = tmp.db.orm.select().from(schema.matchVerdict).all();
+    expect(verdicts.map((v) => [v.listingFp, v.relation, v.decidedBy])).toEqual([
+      [key, 'exact', 'rules'],
+    ]);
   });
 
   it('contradictory identifiers on the first direct read hold the target alert', async () => {

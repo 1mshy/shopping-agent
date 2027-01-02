@@ -1,6 +1,7 @@
 // The sweep's SQL side: the rows it reads and the transaction it writes in. Every read here is of
 // tables other units own; the sweep writes price_observation, listing_title, listing, listing_check,
 // store health, watch reference and lookup columns, and (through the outbox) notification_event and delivery.
+import { isTrackingParameter } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import { type Condition, VariantPin, VariantsSeen } from '@agentic-dasher/shared';
 import type { ListingRead, VariantSelector } from '@agentic-dasher/sources';
@@ -48,16 +49,56 @@ export function immediate<T>(db: Database, fn: () => T): T {
 }
 
 /**
+ * The options of a listing's variant: what its reads send and every judgement of its product or
+ * condition takes. A row can hold its link's tracking parameters as options, stored by an intake that
+ * did not know them yet: they say nothing of the product and no page answers them, so they are left
+ * out. Only what the address itself carries is: a shop can name an option of its own "Tag" or "Ref".
+ *
+ * The row stays as it is, and its verdicts are keyed by all it holds (identity.ts
+ * `listingIdentityOf`, which does not use this). Of a name its link had twice a row holds the last
+ * value only: one stored from `?athena=Red&athena=true` has no option left, and is read as the plain
+ * product.
+ */
+export function optionsOf(
+  listing: Pick<ListingRow, 'variant' | 'urlCanonical'>,
+): Record<string, string> {
+  const carried = URL.parse(listing.urlCanonical)?.searchParams;
+  return Object.fromEntries(
+    Object.entries(listing.variant).filter(
+      ([name, value]) =>
+        !isTrackingParameter(name, value) || carried?.getAll(name).includes(value) !== true,
+    ),
+  );
+}
+
+/**
  * The variant selector a listing's reads send (S§5.2 "Variant coupling"): its pinned variant
- * (migration 0008), else the options stored with it, else none (the URL alone selects, and with
- * several variants the reader may take the cheapest by default, which the check then pins).
+ * (migration 0008), else the options stored with it (`optionsOf`), else none (the URL alone selects,
+ * and with several variants the reader may take the cheapest by default, which the check then pins).
  */
 export function selectorOf(
-  listing: Pick<ListingRow, 'variant' | 'variantPin'>,
+  listing: Pick<ListingRow, 'variant' | 'variantPin' | 'urlCanonical'>,
 ): VariantSelector | null {
-  const pin = VariantPin.safeParse(listing.variantPin);
-  if (pin.success) return pin.data.selector;
-  return Object.keys(listing.variant).length > 0 ? { options: listing.variant } : null;
+  const pin = pinOf(listing);
+  if (pin !== null) return pin.selector;
+  const options = optionsOf(listing);
+  return Object.keys(options).length > 0 ? { options } : null;
+}
+
+/**
+ * The failed checks a read may count towards giving up the person's currency (S§5.2 "Currency
+ * steering"). None for a listing read without some of its stored options (`optionsOf`): its checks
+ * failed for those options, which says nothing of the shop's currencies. It so never gives up while it
+ * has no pin and no currency: a shop that refuses the steering itself, or its product endpoint,
+ * leaves it unread, never in another currency. The back-off and the count shown go by
+ * `consecutive_errors` itself.
+ */
+export function steeringFailuresOf(
+  listing: Pick<ListingRow, 'variant' | 'variantPin' | 'urlCanonical' | 'consecutiveErrors'>,
+): number {
+  const left = Object.keys(optionsOf(listing)).length;
+  const dropped = pinOf(listing) === null && left < Object.keys(listing.variant).length;
+  return dropped ? 0 : listing.consecutiveErrors;
 }
 
 /** The pinned variant of a listing, or null when it has none (or an unreadable one). */

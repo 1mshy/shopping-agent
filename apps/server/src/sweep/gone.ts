@@ -153,7 +153,7 @@ export function sameEndpoint(asked: string, answered: string): boolean {
 /** A URL's query without its tracking parameters, in a stable order. */
 export function queryOf(url: URL): string {
   return [...url.searchParams]
-    .filter(([name]) => !isTrackingParameter(name))
+    .filter(([name, value]) => !isTrackingParameter(name, value))
     .map(([name, value]) => `${name}=${value}`)
     .sort()
     .join('&');

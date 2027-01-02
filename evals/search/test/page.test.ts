@@ -31,18 +31,23 @@ describe('the page a listing is counted under', () => {
     ).toBe(true);
   });
   it('is one whatever parameter the product knows to track a visit', () => {
-    // These names are what version 2 folds: change them and the version together.
-    expect(PAGE_KEY_VERSION).toBe(2);
+    // These names are what version 3 folds: change them and the version together.
+    expect(PAGE_KEY_VERSION).toBe(3);
     const engine = ['utm_source', 'utm_x', 'fbclid', 'gclid', 'ref', 'ref_', 'tag'];
     const folded = ['srsltid', '_pos', '_sid', '_psq', '_ss', '_v'];
     const click = 'gclsrc gbraid wbraid gad_source dclid msclkid ttclid twclid yclid igshid _gl';
     const others =
       'mc_cid mc_eid _fid pr_prod_strat pr_rec_id pr_rec_pid pr_ref_pid pr_seq spm scm';
-    const names = [...engine, ...folded, ...click.split(' '), ...others.split(' ')];
+    const walmart =
+      'adsRedirect athAsset athancid athbdg athcgid athcpid athguid athieid athpgid athstid athznid';
+    const added = `${walmart} _gsid shcgid shclid msockid`;
+    const names = [...engine, ...folded, ...`${click} ${others} ${added}`.split(' ')];
     for (const name of [...names, ...names.map((n) => n.toUpperCase())]) {
-      expect([name, isTrackingParameter(name)]).toEqual([name, true]);
+      expect([name, isTrackingParameter(name, 'abc')]).toEqual([name, true]);
       expect([name, pageKey(`${page}?${name}=abc&variant=7`)]).toEqual([name, `${page}?variant=7`]);
     }
+    // A word, tracking with this value only.
+    expect(same(page, `${page}?athena=true`)).toBe(true);
   });
   it('is another for another variant, parameter, path, market or shop', () => {
     const others = [
@@ -55,6 +60,9 @@ describe('the page a listing is counted under', () => {
       `${page}?currency=USD`,
       `${page}?color=red`,
       `${page}?pos=1`,
+      `${page}?athena=Red`,
+      `${page}?conditionGroupCode=2`,
+      `${page}?selectedSellerId=A`,
       'https://shop.example/products/y',
       'https://shop.example/en-ca/products/x',
       'http://shop.example/products/x',

@@ -40,6 +40,7 @@ import {
   seenOf,
   selectorOf,
   statedBy,
+  steeringFailuresOf,
 } from '../sweep/rows.ts';
 import { type EventLog, endAbandoned } from './events.ts';
 import type { SearchRunView, StoredResult } from './types.ts';
@@ -289,7 +290,7 @@ export function readHints(
     storeId: s.id,
     variant: selectorOf(l),
     listingCurrency: l.currency,
-    failedChecks: l.consecutiveErrors,
+    failedChecks: steeringFailuresOf(l),
     listingSince: Date.parse(l.firstSeenAt),
   };
 }
