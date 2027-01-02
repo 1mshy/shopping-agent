@@ -169,8 +169,14 @@ describe('a drop that is found and not told', () => {
     const other = listing({ alerts: { can: true }, dropNotTold: null });
     expect(page(CAN, [other, changed('refurbished')])).toEqual({
       kind: 'warn',
-      text: 'The newest price at shop.example.com, CA$200.00, is a drop from its usual recent price, CA$300.00, but no alert comes of it: the page last said refurbished, and no earlier price it is compared with was higher while the page said so. An alert can come if the price falls further. To be told at a price of your choice, set a target under Rules.',
+      text: 'The newest price at shop.example.com, CA$200.00, is a drop from its usual recent price, CA$300.00, but no alert comes of it: the page last said refurbished, and no earlier price it is compared with was higher while the page said so. An alert can come if a price falls further. To be told at a price of your choice, set a target under Rules.',
     });
+  });
+  it('of several listings, what would be told is said once, after them all', () => {
+    const text = page(CAN, [changed('refurbished'), changed('new')])?.text ?? '';
+    expect(text.match(/The newest price at/g)).toHaveLength(2);
+    expect(text.match(/An alert can come/g)).toHaveLength(1);
+    expect(text).toMatch(/while the page said so\. An alert can come .* under Rules\.$/);
   });
   it.each([
     ['new', 'new'],
