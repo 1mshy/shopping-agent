@@ -1,5 +1,14 @@
-// Small shared pieces: times, safe external links, money text, messages.
-import type { ReactNode } from 'react';
+// Small shared pieces: times, safe external links, money text, messages, buttons.
+import {
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { formatMoney } from './money.ts';
 import { type NamesSearch, t, type Worded } from './strings.ts';
 
@@ -98,4 +107,100 @@ export function Message({
       )}
     </div>
   );
+}
+
+/**
+ * The app's button. While a request of its own or of its group runs it is `closed`: it looks and is
+ * announced as off, and a press does nothing, nor does Enter in a field of its form, which the
+ * browser makes a press of the form's button. It is not `disabled` then, since that takes the focus
+ * from the button just pressed. `disabled` is for what was off before any press of it.
+ *
+ * `about` is what it acts on, where a page has the same button more than once: the accessible name is
+ * the visible words, then that (WCAG 2.5.3). An `aria-label` of its own begins with them too.
+ */
+export function Button({
+  closed = false,
+  about,
+  type = 'button',
+  onClick,
+  children,
+  ...rest
+}: Omit<ComponentProps<'button'>, 'children' | 'aria-disabled'> & {
+  closed?: boolean;
+  about?: string;
+  children: string;
+}) {
+  return (
+    <button
+      type={type}
+      aria-label={about === undefined ? undefined : t.about(children, about)}
+      {...rest}
+      aria-disabled={closed || undefined}
+      onClick={closed ? (e: MouseEvent) => e.preventDefault() : onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * For a button that can go away with what it does. Called at the press, or before its answer is shown:
+ * once what has the focus is gone or `disabled`, `to` gets it. Nothing is moved while it still stands,
+ * nor once the person has gone elsewhere, nor where the press gave the button no focus (a mouse in
+ * Safari).
+ */
+export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
+  const held = useRef<Element | null>(null);
+  // After every drawing: the button can go at a later one than the next.
+  useEffect(() => {
+    const was = held.current;
+    if (was === null) return;
+    const now = document.activeElement;
+    const gone = !was.isConnected || was.matches(':disabled');
+    if (!gone && now === was) return;
+    held.current = null;
+    if (gone && (now === was || now === null || now === document.body)) to.current?.focus();
+  });
+  return useCallback(() => {
+    const now = document.activeElement;
+    held.current = now === document.body ? null : now;
+  }, []);
+}
+
+/**
+ * "Load more" under a list. The button goes with the last page: a line that these are all then stands
+ * in its place and has the focus.
+ */
+export function LoadMore({
+  more,
+  closed = false,
+  onLoad,
+}: {
+  more: boolean;
+  closed?: boolean;
+  onLoad: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const end = useRef<HTMLParagraphElement>(null);
+  const hold = useFocusHeld(end);
+  async function load() {
+    hold();
+    setPressed(true);
+    setBusy(true);
+    await onLoad();
+    setBusy(false);
+  }
+  if (more) {
+    return (
+      <Button closed={busy || closed} onClick={load}>
+        {t.loadMore}
+      </Button>
+    );
+  }
+  return pressed ? (
+    <p ref={end} tabIndex={-1} className="muted">
+      {t.allLoaded}
+    </p>
+  ) : null;
 }

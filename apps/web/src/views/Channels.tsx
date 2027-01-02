@@ -1,7 +1,7 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
-import { formatTime, Message } from '../ui.tsx';
+import { Button, formatTime, Message, useFocusHeld } from '../ui.tsx';
 
 export interface Channel {
   id: number;
@@ -43,6 +43,13 @@ export function ChannelForm({ channel, changed }: Props) {
   const [clear, setClear] = useState(false);
   const [address, setAddress] = useState<string | null>(null);
   const [secretTyped, setSecretTyped] = useState(false);
+  // The button that opens the form goes with that, and the form goes with its Save or its Cancel.
+  const form = useRef<HTMLFormElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const holdAtForm = useFocusHeld(form);
+  const holdAtOpener = useFocusHeld(opener);
+  const title = channel ? t.editChannel : t.addChannel;
+  const about = channel?.name ?? t.newChannel;
   const config = channel?.config;
   const from = originOf(config?.serverUrl ?? config?.url);
   const to = address === null ? from : originOf(address);
@@ -65,6 +72,7 @@ export function ChannelForm({ channel, changed }: Props) {
           : { url: val('url'), ...(val('header') ? { secretHeader: val('header') } : {}) },
       ...(clear ? { secret: null } : val('secret') ? { secret: val('secret') } : {}),
     };
+    holdAtOpener();
     setBusy(true);
     setError(null);
     try {
@@ -86,22 +94,30 @@ export function ChannelForm({ channel, changed }: Props) {
   if (!open)
     return (
       <div className="actions">
-        <button
-          type="button"
+        <Button
+          ref={opener}
+          about={channel?.name}
           onClick={() => {
+            holdAtForm();
             setOpen(true);
             setError(null);
             setClear(false);
           }}
         >
-          {channel ? t.editChannel : t.addChannel}
-        </button>
+          {title}
+        </Button>
       </div>
     );
   return (
-    <form className={channel ? 'channel-form' : 'card channel-form'} onSubmit={save}>
-      <fieldset disabled={busy}>
-        <legend>{channel ? t.editChannel : t.addChannel}</legend>
+    <form
+      ref={form}
+      tabIndex={-1}
+      aria-label={channel ? t.about(title, channel.name) : title}
+      className={channel ? 'channel-form' : 'card channel-form'}
+      onSubmit={save}
+    >
+      <fieldset>
+        <legend>{title}</legend>
         {!channel && (
           <label>
             {t.channelType}
@@ -169,17 +185,21 @@ export function ChannelForm({ channel, changed }: Props) {
           </>
         )}
         <div className="actions">
-          <button type="submit">{t.save}</button>
-          <button
-            type="button"
+          <Button type="submit" closed={busy} about={about}>
+            {t.save}
+          </Button>
+          <Button
+            closed={busy}
+            about={about}
             onClick={() => {
+              holdAtOpener();
               setOpen(false);
               setAddress(null);
               setSecretTyped(false);
             }}
           >
             {t.cancelChannel}
-          </button>
+          </Button>
         </div>
         <Message kind="error" text={error} />
       </fieldset>
@@ -239,21 +259,21 @@ export function ChannelRow({ channel, changed }: { channel: Channel; changed: Pr
         text={refused ? t.channelRefused(refused.messages, formatTime(refused.since)) : null}
       />
       <div className="actions">
-        <button type="button" disabled={busy} onClick={() => act('test')}>
+        <Button closed={busy} about={channel.name} onClick={() => act('test')}>
           {t.test}
-        </button>
+        </Button>
         {channel.type !== 'in_app' && (
           <>
-            <button
-              type="button"
-              disabled={busy}
+            <Button
+              closed={busy}
+              about={channel.name}
               onClick={() => act(channel.enabled ? 'disable' : 'enable')}
             >
               {channel.enabled ? t.disableChannel : t.enableChannel}
-            </button>
-            <button type="button" disabled={busy} onClick={() => act('remove')}>
+            </Button>
+            <Button closed={busy} about={channel.name} onClick={() => act('remove')}>
               {t.removeChannel}
-            </button>
+            </Button>
           </>
         )}
       </div>

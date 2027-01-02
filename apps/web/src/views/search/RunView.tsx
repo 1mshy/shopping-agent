@@ -25,7 +25,7 @@ import {
 } from '../../search/follow.ts';
 import { applyMessage, EMPTY_LIVE, type LiveState } from '../../search/live.ts';
 import { t, type Worded } from '../../strings.ts';
-import { formatTime, SearchNamed, WordedText } from '../../ui.tsx';
+import { Button, formatTime, SearchNamed, useFocusHeld, WordedText } from '../../ui.tsx';
 import { Chip, CoverageStrip, HeadlineCard, RowCard, type WatchSaid } from './parts.tsx';
 
 const s = t.search;
@@ -199,6 +199,9 @@ export function RunView({
   /** What each row's "Watch this" was answered, by listing. */
   const [said, setSaid] = useState<ReadonlyMap<number, WatchSaid>>(new Map());
   const resultsRef = useRef<HTMLHeadingElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // For "Follow the search again" and "Read the search again", which go once they did that.
+  const hold = useFocusHeld(headingRef);
   const board = buildBoard({ live, run, nowMs, time: formatTime });
 
   useEffect(() => {
@@ -292,7 +295,9 @@ export function RunView({
   return (
     <section>
       {back}
-      <h1>{s.runTitle(id, run?.input ?? null)}</h1>
+      <h1 ref={headingRef} tabIndex={-1}>
+        {s.runTitle(id, run?.input ?? null)}
+      </h1>
       {board.status !== null && (
         <p className="muted">
           <WordedText value={board.status} />
@@ -331,19 +336,29 @@ export function RunView({
       {detailsMissing && <p className="msg warn">{s.detailsMissing}</p>}
       <div className="actions">
         {running && (
-          <button type="button" disabled={busy} onClick={cancel}>
+          <Button closed={busy} onClick={cancel}>
             {busyWith === 'cancel' ? s.cancelling : s.cancel}
-          </button>
+          </Button>
         )}
         {followAgain && (
-          <button type="button" onClick={refollow}>
+          <Button
+            onClick={() => {
+              hold();
+              refollow();
+            }}
+          >
             {s.followAgain}
-          </button>
+          </Button>
         )}
         {readFailed && (
-          <button type="button" onClick={() => void readRun()}>
+          <Button
+            onClick={() => {
+              hold();
+              void readRun();
+            }}
+          >
             {s.rereadRun}
-          </button>
+          </Button>
         )}
         <button type="button" disabled aria-describedby="dig-deeper-note">
           {s.digDeeper}

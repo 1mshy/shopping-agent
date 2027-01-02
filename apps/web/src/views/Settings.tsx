@@ -5,10 +5,10 @@ import {
   type SettingsResponse,
   type SettingView,
 } from '@agentic-dasher/shared';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
-import { formatTime, Message } from '../ui.tsx';
+import { Button, formatTime, Message, useFocusHeld } from '../ui.tsx';
 import { ChangePassword } from './ChangePassword.tsx';
 import { type Channel, ChannelForm, ChannelRow } from './Channels.tsx';
 import { FetchDiagnostics } from './FetchDiagnostics.tsx';
@@ -53,9 +53,9 @@ function RobotsSetting({ setting }: { setting: SettingView }) {
         ))}
       </select>
       <div className="actions">
-        <button type="button" disabled={busy || value === current.value} onClick={save}>
+        <Button closed={busy || value === current.value} about={t.robotsMode} onClick={save}>
           {t.save}
-        </button>
+        </Button>
       </div>
       <p className="muted" role="status">
         {t.settingSource(settingText(current), current.source ?? t.unknown)}
@@ -69,6 +69,10 @@ export function SettingsView({ onChangeMarket }: { onChangeMarket: () => void })
   const [settings, setSettings] = useState<readonly SettingView[] | null>(null);
   const [channels, setChannels] = useState<readonly Channel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The name of the channel just removed, said until another changes. */
+  const [removed, setRemoved] = useState<string | null>(null);
+  const channelsHeading = useRef<HTMLHeadingElement>(null);
+  const hold = useFocusHeld(channelsHeading);
 
   useEffect(() => {
     let live = true;
@@ -88,6 +92,8 @@ export function SettingsView({ onChangeMarket }: { onChangeMarket: () => void })
   }, []);
 
   function changed(channel: Channel) {
+    if (channel.removedAt !== null) hold();
+    setRemoved(channel.removedAt === null ? null : channel.name);
     setChannels((rows) => {
       const current = rows ?? [];
       if (channel.removedAt) return current.filter((row) => row.id !== channel.id);
@@ -122,7 +128,10 @@ export function SettingsView({ onChangeMarket }: { onChangeMarket: () => void })
       )}
       <ChangePassword />
       <EndpointList />
-      <h2>{t.channelsTitle}</h2>
+      <h2 ref={channelsHeading} tabIndex={-1}>
+        {t.channelsTitle}
+      </h2>
+      <Message kind="ok" text={removed === null ? null : t.channelRemoved(removed)} />
       {channels !== null && <ChannelForm changed={changed} />}
       {channels !== null && channels.length === 0 && <p className="muted">{t.noChannels}</p>}
       <ul className="plain">

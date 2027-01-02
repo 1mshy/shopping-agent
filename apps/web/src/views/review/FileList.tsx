@@ -3,7 +3,7 @@ import type { ReviewEntry } from '@agentic-dasher/shared';
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FilesController } from '../../review/files.ts';
 import { w } from '../../review/words.ts';
-import { formatTime, Message } from '../../ui.tsx';
+import { Button, formatTime, Message, useFocusHeld } from '../../ui.tsx';
 import { Progress } from './parts.tsx';
 
 function ImportForm({ controller }: { controller: FilesController }) {
@@ -48,9 +48,9 @@ function ImportForm({ controller }: { controller: FilesController }) {
         {w.reviewerHint}
       </p>
       <Message kind="error" text={importSaid?.text ?? null} />
-      <button type="submit" className="primary" disabled={importing}>
+      <Button type="submit" className="primary" closed={importing}>
         {importing ? w.importing : w.importGo}
-      </button>
+      </Button>
     </form>
   );
 }
@@ -60,11 +60,14 @@ function Entry({
   controller,
   busy,
   onOpen,
+  onPress,
 }: {
   entry: ReviewEntry;
   controller: FilesController;
   busy: boolean;
   onOpen: (id: string) => void;
+  /** "Delete" is pressed: it goes with its file. */
+  onPress: () => void;
 }) {
   const { id, run, reviewerId, reviewedAt } = entry;
   return (
@@ -78,23 +81,20 @@ function Entry({
       </p>
       <Progress progress={entry.progress} />
       <div className="actions">
-        <button
-          type="button"
-          className="primary"
-          aria-label={w.openFileLabel(run.id)}
-          onClick={() => onOpen(id)}
-        >
+        <Button className="primary" aria-label={w.openFileLabel(run.id)} onClick={() => onOpen(id)}>
           {w.openFile}
-        </button>
+        </Button>
         {reviewedAt === null && (
-          <button
-            type="button"
-            disabled={busy}
+          <Button
+            closed={busy}
             aria-label={w.removeLabel(run.id)}
-            onClick={() => void controller.remove(id, run.id)}
+            onClick={() => {
+              onPress();
+              void controller.remove(id, run.id);
+            }}
           >
             {w.remove}
-          </button>
+          </Button>
         )}
       </div>
     </li>
@@ -113,6 +113,9 @@ export function FileList({
   const state = useSyncExternalStore(controller.subscribe, controller.state, controller.state);
   useEffect(() => controller.open(), [controller]);
   const { list, loading, error, removing, said } = state;
+  // A file's button goes with it, and "Read the list again" once it did.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const hold = useFocusHeld(heading);
   return (
     <section className="review">
       <button type="button" onClick={onBack}>
@@ -121,7 +124,9 @@ export function FileList({
       <h1>{w.title}</h1>
       <p>{w.intro}</p>
       <p className="msg warn">{w.keepCopy}</p>
-      <h2>{w.listTitle}</h2>
+      <h2 ref={heading} tabIndex={-1}>
+        {w.listTitle}
+      </h2>
       <Message kind="error" text={said?.kind === 'error' ? said.text : null} />
       <Message kind="warn" text={said?.kind === 'warn' ? said.text : null} />
       <Message kind="ok" text={said?.kind === 'ok' ? said.text : null} />
@@ -136,6 +141,7 @@ export function FileList({
             controller={controller}
             busy={removing !== null}
             onOpen={onOpen}
+            onPress={hold}
           />
         ))}
         {list?.damaged.map((id) => (
@@ -143,14 +149,16 @@ export function FileList({
             <p>
               <span className="badge error">{w.damagedTitle}</span> {w.damaged(id)}
             </p>
-            <button
-              type="button"
-              disabled={removing !== null}
-              aria-label={w.setAsideLabel(id)}
-              onClick={() => void controller.setAside(id)}
+            <Button
+              closed={removing !== null}
+              about={id}
+              onClick={() => {
+                hold();
+                void controller.setAside(id);
+              }}
             >
               {w.setAside}
-            </button>
+            </Button>
           </li>
         ))}
         {list?.unreadable.map(({ id, message }) => (
@@ -162,9 +170,15 @@ export function FileList({
         ))}
       </ul>
       {(error !== null || (list !== null && list.unreadable.length > 0)) && (
-        <button type="button" disabled={loading} onClick={() => void controller.load()}>
+        <Button
+          closed={loading}
+          onClick={() => {
+            hold();
+            void controller.load();
+          }}
+        >
           {w.readListAgain}
-        </button>
+        </Button>
       )}
       <ImportForm controller={controller} />
     </section>

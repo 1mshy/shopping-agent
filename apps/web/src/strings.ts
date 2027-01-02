@@ -19,6 +19,8 @@ export const t = {
   save: 'Save',
   saving: 'Saving…',
   back: '← Back',
+  /** A button's accessible name where a page has it more than once: its visible words come first. */
+  about: (words: string, what: string) => `${words}: ${what}`,
 
   // Gate
   setupTitle: 'Choose the owner password',
@@ -485,6 +487,8 @@ export const t = {
   } as Record<string, string>,
   alertKindUnknown: 'another kind of notice',
   loadMore: 'Load more',
+  /** In the place of "Load more" once the last page is there. */
+  allLoaded: 'That is all of them.',
   inApp: {
     pending: 'pending',
     accepted: 'delivered',
@@ -507,6 +511,8 @@ export const t = {
   noChannels: 'No channels.',
   addChannel: 'Add channel',
   editChannel: 'Edit channel',
+  /** What the Save and the Cancel of "Add channel" act on. */
+  newChannel: 'the new channel',
   channelType: 'Channel type',
   channelName: 'Channel name',
   webhookUrl: 'Webhook URL',
@@ -532,6 +538,7 @@ export const t = {
   disableChannel: 'Disable',
   removeChannel: 'Remove',
   confirmChannelRemoval: (name: string) => `Remove “${name}”?`,
+  channelRemoved: (name: string) => `“${name}” was removed.`,
   cancelChannel: 'Cancel',
   test: 'Test',
   testWaiting: 'Test sent. Waiting for the answer: this can take up to 30 seconds.',

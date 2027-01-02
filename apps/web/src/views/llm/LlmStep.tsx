@@ -3,7 +3,7 @@
 // exits set `setup.llmStepDone`, so the step stays passed whatever later happens to the endpoints
 // (searches with no model switched on run on rules only and say so).
 import type { LlmEndpointRole } from '@agentic-dasher/shared';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { request } from '../../http.ts';
 import {
   afterFix,
@@ -17,6 +17,7 @@ import {
   wizardSummary,
 } from '../../llm/endpoints.ts';
 import { t } from '../../strings.ts';
+import { Button, useFocusHeld } from '../../ui.tsx';
 import { EndpointForm, FixEndpoint, SaidList } from './EndpointForm.tsx';
 
 const l = t.llm;
@@ -28,6 +29,9 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
   const [missing, setMissing] = useState<readonly LlmEndpointRole[]>([]);
   const [toFix, setToFix] = useState<readonly EndpointView[]>([]);
   const [busy, setBusy] = useState(false);
+  // A form goes with its save.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const hold = useFocusHeld(heading);
 
   /** A passing save is one of the step's exits: remember it on the server. */
   async function markPassed() {
@@ -40,6 +44,7 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
   }
 
   function saved(outcomes: RoleOutcome[]) {
+    hold();
     const s = wizardSummary(outcomes);
     // The line naming the roles without a model is kept in its own state (shown below).
     const named = new Set(missingSaid(s.missing).map((x) => x.text));
@@ -50,6 +55,7 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
   }
 
   function changed(id: number, next: EndpointView | null, lines: readonly Said[]) {
+    hold();
     setSaid(lines);
     setToFix((rows) => afterFix(rows, id, next));
     if (next !== null && next.disabledAt === null) {
@@ -71,7 +77,9 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
 
   return (
     <section>
-      <h1>{l.stepTitle}</h1>
+      <h1 ref={heading} tabIndex={-1}>
+        {l.stepTitle}
+      </h1>
       <p>{l.stepIntro}</p>
       <SaidList said={passed ? [...said, ...missingSaid(missing)] : said} />
       {passed ? (
@@ -93,9 +101,9 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
       ))}
       {!passed && (
         <div className="actions">
-          <button type="button" disabled={busy} onClick={skip}>
+          <Button closed={busy} onClick={skip}>
             {busy ? l.skipping : l.skip}
-          </button>
+          </Button>
         </div>
       )}
     </section>

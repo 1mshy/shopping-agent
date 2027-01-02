@@ -111,6 +111,10 @@ export interface EndpointRow {
   readonly warnings: readonly string[];
 }
 
+/** What an endpoint's buttons say they act on: two can have one name, made from the use and the wire. */
+export const endpointName = (e: Pick<EndpointView, 'name' | 'model'>): string =>
+  `${e.name}, ${e.model}`;
+
 /** A row of the Settings list. `now` decides only whether the breaker is still open. */
 export function endpointRow(
   e: EndpointView,

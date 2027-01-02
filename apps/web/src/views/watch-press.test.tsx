@@ -44,6 +44,9 @@ function slowly(method: string) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  // Nothing has the focus here: where it goes is tested in buttons.test.tsx, which has a document.
+  const body = {};
+  vi.stubGlobal('document', { body, activeElement: body });
   watch = {
     id: 7,
     kind: 'query',
@@ -926,10 +929,12 @@ describe('the rules form', () => {
         const save = () => page.all('button').find((b) => b.props.type === 'submit')?.props;
         await page.submit();
         expect(sent()).toHaveLength(1);
-        expect(save()?.disabled).toBe(true);
+        expect(save()?.['aria-disabled']).toBe(true);
+        await page.submit();
+        expect(sent()).toHaveLength(1);
         letGo();
         await page.after(0);
-        expect(save()?.disabled).toBe(false);
+        expect(save()?.['aria-disabled']).toBeUndefined();
       });
 
       it('says what the server said when the page cannot be read', async () => {
@@ -1218,7 +1223,7 @@ describe('"This is still my product" (P2-S18)', () => {
     answers['/watches/7/listings/3/product'] = { changed: true, listing: TAKEN };
   });
 
-  it('sends the two numbers the page shows, says what it did, and puts the focus on the listing', async () => {
+  it('sends the two numbers the page shows, and says what it did', async () => {
     listings = [REFUSED];
     const page = await open();
     expect(buttons(page)).toContain(TAKE);
@@ -1229,7 +1234,7 @@ describe('"This is still my product" (P2-S18)', () => {
       { method: 'POST', path: '/watches/7/listings/3/product', body: { from: '900', to: '700' } },
     ]);
     expect(said(page)).toEqual([t.product.took]);
-    expect(page.focused()).toBe('h3');
+
     expect(buttons(page)).not.toContain(TAKE);
 
     listings = [REFUSED];
@@ -1248,14 +1253,12 @@ describe('"This is still my product" (P2-S18)', () => {
     expect(buttons(page)).not.toContain(TAKE);
   });
 
-  it('keeps the button, and the focus on it, while it works and when it fails', async () => {
+  it('keeps the button while it works and when it fails', async () => {
     listings = [REFUSED];
     const page = await open();
     const button = () => page.all('button').find((b) => b.text === TAKE)?.props;
-    expect(button()).toMatchObject({
-      'aria-disabled': false,
-      'aria-describedby': 'product-3-offer',
-    });
+    expect(button()).toMatchObject({ 'aria-describedby': 'product-3-offer' });
+    expect(button()?.['aria-disabled']).toBeUndefined();
     const letGo = slowly('POST');
     await page.press(TAKE);
     expect(button()).toMatchObject({ 'aria-disabled': true });
@@ -1267,7 +1270,7 @@ describe('"This is still my product" (P2-S18)', () => {
     vi.stubGlobal('fetch', async () => Response.json({}, { status: 503 }));
     await page.press(TAKE);
     expect(page.text()).toContain('HTTP 503');
-    expect(button()).toMatchObject({ 'aria-disabled': false });
+    expect(button()?.['aria-disabled']).toBeUndefined();
   });
 });
 

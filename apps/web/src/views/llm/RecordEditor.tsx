@@ -14,6 +14,7 @@ import { type FormEvent, useState } from 'react';
 import { request } from '../../http.ts';
 import {
   type EndpointView,
+  endpointName,
   type PriceForm,
   priceForm,
   recordEditBody,
@@ -23,6 +24,7 @@ import {
   toRefusal,
 } from '../../llm/endpoints.ts';
 import { t, worded } from '../../strings.ts';
+import { Button } from '../../ui.tsx';
 import { SaidList } from './EndpointForm.tsx';
 
 const l = t.llm;
@@ -182,9 +184,9 @@ export function RecordEditor({
       <p className="muted">{l.keptAsStored}</p>
       <SaidList said={said} />
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
+        <Button type="submit" className="primary" closed={busy} about={endpointName(endpoint)}>
           {busy ? t.saving : t.save}
-        </button>
+        </Button>
       </div>
     </form>
   );

@@ -17,6 +17,7 @@ import {
   goneRunText,
   heldText,
   listingHeading,
+  listingName,
   otherCurrencyText,
   priceShown,
   productOffer,
@@ -34,7 +35,16 @@ import {
   percentToBasisPoints,
 } from '../money.ts';
 import { t, worded } from '../strings.ts';
-import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
+import {
+  Button,
+  ExternalLink,
+  formatTime,
+  isHttpUrl,
+  Message,
+  MoneyText,
+  useFocusHeld,
+  WordedText,
+} from '../ui.tsx';
 import { HistoryPanel } from './History.tsx';
 import { LookupLine, NoShopReadable } from './Watches.tsx';
 import { noAlertHere, watchAlertsText } from './watch-alerts.ts';
@@ -259,9 +269,14 @@ export function Rules({
       </label>
       <Message kind="error" text={failure} nth={saves} />
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy || watch.status === 'archived'}>
+        <Button
+          type="submit"
+          className="primary"
+          disabled={watch.status === 'archived'}
+          closed={busy}
+        >
           {busy ? t.saving : t.save}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -366,11 +381,17 @@ function TrustPointsList({ reasons }: { reasons: readonly string[] }) {
 function VariantLine({
   watchId,
   listing,
+  name,
+  onPress,
   onChanged,
   archived,
 }: {
   watchId: number;
   listing: WatchListingView;
+  /** What its button acts on, for the button's accessible name. */
+  name: string;
+  /** The button is pressed: it can go away with the answer. */
+  onPress: () => void;
   onChanged: () => void;
   archived: boolean;
 }) {
@@ -383,6 +404,7 @@ function VariantLine({
   async function switchTo(e: FormEvent) {
     e.preventDefault();
     if (key === '') return;
+    onPress();
     setError(null);
     setBusy(true);
     try {
@@ -419,9 +441,9 @@ function VariantLine({
             ))}
           </select>
           <div className="actions">
-            <button type="submit" disabled={busy || key === ''}>
+            <Button type="submit" disabled={key === ''} closed={busy} about={name}>
               {t.trackVariant}
-            </button>
+            </Button>
           </div>
         </form>
       )}
@@ -439,12 +461,17 @@ function VariantLine({
 function ProductNumber({
   watch,
   listing,
-  onDone,
+  name,
+  onPress,
+  onChanged,
 }: {
   watch: WatchView;
   listing: WatchListingView;
-  /** The answer is here: the button pressed goes away with it. */
-  onDone: () => void;
+  /** What its button acts on, for the button's accessible name. */
+  name: string;
+  /** The button is pressed: it can go away with the answer. */
+  onPress: () => void;
+  onChanged: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -455,8 +482,7 @@ function ProductNumber({
   const id = `product-${listing.listingId}`;
 
   async function give(to: string, done: string) {
-    // Not `disabled` meanwhile: that would take the focus off the button.
-    if (busy) return;
+    onPress();
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -467,23 +493,18 @@ function ProductNumber({
         { from: listing.product?.now, to },
       );
       setNotice(answer.changed ? done : t.product.unchanged);
-      onDone();
+      onChanged();
     } catch (err) {
       setError(describeFailure(err));
     } finally {
       setBusy(false);
     }
   }
-  const button = (hint: string, to: string, name: string, done: string) => (
+  const button = (hint: string, to: string, words: string, done: string) => (
     <div className="actions">
-      <button
-        type="button"
-        aria-disabled={busy}
-        aria-describedby={hint}
-        onClick={() => give(to, done)}
-      >
-        {name}
-      </button>
+      <Button closed={busy} about={name} aria-describedby={hint} onClick={() => give(to, done)}>
+        {words}
+      </Button>
     </div>
   );
   return (
@@ -513,11 +534,14 @@ function ProductNumber({
 export function ListingCard({
   watch,
   listing,
+  listings,
   onChanged,
   archived,
 }: {
   watch: WatchView;
   listing: WatchListingView;
+  /** Every listing of the page. */
+  listings: readonly WatchListingView[];
   onChanged: () => void;
   archived: boolean;
 }) {
@@ -525,11 +549,15 @@ export function ListingCard({
   const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // A button here can go away with what it ended: the focus stays on this listing.
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const hold = useFocusHeld(headingRef);
   const [busy, setBusy] = useState(false);
   const held = heldText(listing);
+  const name = listingName(listing, listings);
 
   async function act(action: 'exclude' | 'track' | 'wrong-match' | 'unblock') {
+    hold();
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -542,8 +570,6 @@ export function ListingCard({
       if (action === 'unblock') {
         setNotice(answer?.changed === false ? t.unblockedNothing : t.unblocked);
       }
-      // The button goes away with what it ended: keep focus on this listing.
-      if (action === 'unblock' || held !== null) headingRef.current?.focus();
       onChanged();
     } catch (err) {
       setError(describeFailure(err));
@@ -592,15 +618,21 @@ export function ListingCard({
       <ProductNumber
         watch={watch}
         listing={listing}
-        onDone={() => {
-          headingRef.current?.focus();
-          onChanged();
-        }}
+        name={name}
+        onPress={hold}
+        onChanged={onChanged}
       />
       {held !== null && <p className="msg warn">{held}</p>}
       {noAlert !== null && <p className="msg warn">{noAlert}</p>}
       <TrustPointsList reasons={listing.trustReasons ?? []} />
-      <VariantLine watchId={watchId} listing={listing} onChanged={onChanged} archived={archived} />
+      <VariantLine
+        watchId={watchId}
+        listing={listing}
+        name={name}
+        onPress={hold}
+        onChanged={onChanged}
+        archived={archived}
+      />
       <p>
         <PriceLine listing={listing} />
       </p>
@@ -648,26 +680,26 @@ export function ListingCard({
       <Message kind="ok" text={notice} />
       <div className="actions">
         {listing.role !== 'excluded' && (
-          <button type="button" disabled={busy || archived} onClick={() => act('exclude')}>
+          <Button disabled={archived} closed={busy} about={name} onClick={() => act('exclude')}>
             {t.exclude}
-          </button>
+          </Button>
         )}
         {(listing.role !== 'tracked' || held !== null) && (
-          <button type="button" disabled={busy || archived} onClick={() => act('track')}>
+          <Button disabled={archived} closed={busy} about={name} onClick={() => act('track')}>
             {held === null ? t.track : t.alertToo}
-          </button>
+          </Button>
         )}
-        <button type="button" disabled={busy || archived} onClick={() => act('wrong-match')}>
+        <Button disabled={archived} closed={busy} about={name} onClick={() => act('wrong-match')}>
           {t.wrongMatch}
-        </button>
+        </Button>
         {(listing.gone || listing.blocked) && (
-          <button type="button" disabled={busy || archived} onClick={() => act('unblock')}>
+          <Button disabled={archived} closed={busy} about={name} onClick={() => act('unblock')}>
             {t.unblock}
-          </button>
+          </Button>
         )}
-        <button type="button" onClick={() => setShowHistory((s) => !s)}>
+        <Button about={name} onClick={() => setShowHistory((s) => !s)}>
           {showHistory ? t.hideHistory : t.history}
-        </button>
+        </Button>
       </div>
       {showHistory && <HistoryPanel listingId={listing.listingId} currency={listing.currency} />}
     </article>
@@ -683,6 +715,9 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   const rulesSaid = useRef<string>(t.rulesSaved);
   /** Counts the reads of the page: an answer that a later read overtook is not shown. */
   const newest = useRef(0);
+  // Archiving takes its button away, and switches the others off.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const hold = useFocusHeld(heading);
 
   const load = useCallback(async () => {
     newest.current += 1;
@@ -714,6 +749,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   }, []);
 
   async function run(fn: () => Promise<unknown>) {
+    hold();
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -728,6 +764,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   }
 
   async function checkNow() {
+    hold();
     setError(null);
     setBusy(true);
     try {
@@ -771,7 +808,9 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
       <button type="button" onClick={onBack}>
         {t.back}
       </button>
-      <h1>{isHttpUrl(watch.input) ? <ExternalLink href={watch.input} /> : watch.input}</h1>
+      <h1 ref={heading} tabIndex={-1}>
+        {isHttpUrl(watch.input) ? <ExternalLink href={watch.input} /> : watch.input}
+      </h1>
       <div className="chips">
         <span className={`badge ${watch.status === 'active' ? '' : 'warn'}`}>
           <WordedText value={worded(t.status, watch.status, t.statusUnknown)} />
@@ -785,31 +824,23 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         {t.counts(watch.counts.tracked, watch.counts.candidate, watch.counts.excluded)}
       </p>
       <div className="actions">
-        <button type="button" className="primary" disabled={busy || archived} onClick={checkNow}>
+        <Button className="primary" disabled={archived} closed={busy} onClick={checkNow}>
           {busy ? t.checking : t.checkNow}
-        </button>
-        {watch.status === 'active' && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => run(() => request('PATCH', `/watches/${id}`, { paused: true }))}
+        </Button>
+        {(watch.status === 'active' || watch.status === 'paused') && (
+          // One button that turns, so that the focus stays on it.
+          <Button
+            closed={busy}
+            onClick={() =>
+              run(() => request('PATCH', `/watches/${id}`, { paused: watch.status === 'active' }))
+            }
           >
-            {t.pause}
-          </button>
-        )}
-        {watch.status === 'paused' && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => run(() => request('PATCH', `/watches/${id}`, { paused: false }))}
-          >
-            {t.resume}
-          </button>
+            {watch.status === 'active' ? t.pause : t.resume}
+          </Button>
         )}
         {!archived && (
-          <button
-            type="button"
-            disabled={busy}
+          <Button
+            closed={busy}
             onClick={() => {
               if (window.confirm(t.archiveConfirm)) {
                 void run(() => request('DELETE', `/watches/${id}`, {}));
@@ -817,7 +848,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
             }}
           >
             {t.archive}
-          </button>
+          </Button>
         )}
       </div>
       <Message kind="error" text={error} />
@@ -828,6 +859,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         listings={listings}
         marketCurrency={marketCurrency}
         onSave={() => {
+          hold();
           const last = rulesSaid.current;
           setNotice((now) => (now === last ? null : now));
         }}
@@ -846,6 +878,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
           key={l.listingId}
           watch={watch}
           listing={l}
+          listings={listings}
           onChanged={load}
           archived={archived}
         />

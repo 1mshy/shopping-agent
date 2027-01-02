@@ -3,7 +3,15 @@ import type { CreateWatchResponse, WatchLastAlert, WatchView } from '@agentic-da
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiFailure, describeFailure, request } from '../http.ts';
 import { t, worded } from '../strings.ts';
-import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
+import {
+  Button,
+  ExternalLink,
+  formatTime,
+  isHttpUrl,
+  Message,
+  MoneyText,
+  WordedText,
+} from '../ui.tsx';
 import { noAlertMark } from './watch-alerts.ts';
 
 export function LookupLine({ watch }: { watch: WatchView }) {
@@ -91,9 +99,9 @@ export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => v
         <AlertLine label={t.lastRestockAlert} alert={watch.lastAlerts.restock} />
       </ul>
       <div className="actions">
-        <button type="button" onClick={onOpen}>
+        <Button about={watch.input} onClick={onOpen}>
           {t.open}
-        </button>
+        </Button>
       </div>
     </article>
   );
@@ -164,9 +172,9 @@ export function WatchesView({
           onChange={(e) => setInput(e.target.value)}
           maxLength={4000}
         />
-        <button type="submit" className="primary" disabled={busy}>
+        <Button type="submit" className="primary" closed={busy}>
           {busy ? t.checking : t.pasteSubmit}
-        </button>
+        </Button>
       </form>
       <Message kind="error" text={error} />
       <Message kind="ok" text={notice} />

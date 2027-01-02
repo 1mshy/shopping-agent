@@ -11,7 +11,7 @@ import {
   storedOf,
 } from '../../chat/proposal.ts';
 import { t } from '../../strings.ts';
-import { formatTime, WordedText } from '../../ui.tsx';
+import { Button, formatTime, useFocusHeld, WordedText } from '../../ui.tsx';
 import { AS_TITLE, Name, Theirs } from './Reply.tsx';
 
 const c = t.chat;
@@ -97,6 +97,7 @@ export function ProposalCard({
 }) {
   const state = useSyncExternalStore(controller.subscribe, controller.state, controller.state);
   const box = useRef<HTMLElement>(null);
+  const hold = useFocusHeld(box);
   // Once the person has decided, what became of it is announced; a card just read is not.
   const [decided, setDecided] = useState(false);
 
@@ -105,7 +106,7 @@ export function ProposalCard({
   async function decide(what: Decision) {
     setDecided(true);
     await controller.decide(what);
-    // The button pressed is gone or was disabled: focus stays at the card, unless it moved on.
+    // The button pressed goes with the card's next state: the focus is the card's, unless it moved on.
     const at = document.activeElement;
     if (at === document.body || box.current?.contains(at)) box.current?.focus();
   }
@@ -184,28 +185,35 @@ export function ProposalCard({
       )}
       <div className="actions">
         {current?.canConfirm && (
-          <button
-            type="button"
+          <Button
             className="primary"
-            disabled={!canDecide(state, 'confirm')}
+            closed={!canDecide(state, 'confirm')}
+            about={name}
             onClick={() => decide('confirm')}
           >
             {current.confirm}
-          </button>
+          </Button>
         )}
         {current?.canDismiss && (
-          <button
-            type="button"
-            disabled={!canDecide(state, 'dismiss')}
+          <Button
+            closed={!canDecide(state, 'dismiss')}
+            about={name}
             onClick={() => decide('dismiss')}
           >
             {c.dismiss}
-          </button>
+          </Button>
         )}
         {!gone && acting === null && (loadError !== null || current?.canLookAgain) && (
-          <button type="button" disabled={loading} onClick={() => controller.look()}>
+          <Button
+            closed={loading}
+            about={name}
+            onClick={() => {
+              hold();
+              void controller.look();
+            }}
+          >
             {c.lookAgain}
-          </button>
+          </Button>
         )}
         {current !== null && current.watchId !== null && (
           <a href={`#/watch/${current.watchId}`}>{c.openWatch}</a>
