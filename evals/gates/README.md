@@ -148,9 +148,9 @@ What it does not show:
   two looks; a failure counted and cleared again between them, unless it left its time in the row; a
   count set back and raised to where it stood, unless that did; at the first slot after the recovery, a
   count that something else cleared before the probe did.
-- **The judge's breaker in `hang`.** In a sound product it never counts there, and the
-  report says "none" for it. The planner's call takes its whole 20 s; the judge's is cut by the search's 40 s deadline after 6 to 9 s,
-  and a timeout is evidence only after 20 s (S§5.7).
+- **The judge's breaker in `hang`.** In a sound product it never counts there, and the report says "none"
+  for it. The planner's call takes its whole 20 s; the judge's is cut by the search's 40 s deadline after
+  6 to 9 s, and a timeout is evidence only after 20 s (S§5.7).
 - **Broken products that pass**, each tried or plain from the plan:
   - a probe that clears a breaker which a person's calls opened while it was out: nobody searches during
     a probe here;
