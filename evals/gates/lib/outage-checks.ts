@@ -63,7 +63,7 @@ function wronglyMoved(arm: ArmRecord, look: ArmRecord['breakers'][number]): stri
       ? null
       : `its count is ${after.failures} after ${asked} with the server up`;
   }
-  const when = up ? 'with no search and no probe' : 'while the server was down';
+  const when = up ? 'with no search and no probe of it' : 'while the server was down';
   const rose = after.failures - before.failures;
   return firstOf(
     rose < 0 && `its count went from ${before.failures} to ${after.failures} ${when}`,

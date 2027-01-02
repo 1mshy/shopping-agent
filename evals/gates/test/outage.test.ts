@@ -296,7 +296,7 @@ describe('the outage checks', () => {
       'endpoint 1, recovered slot 2, over a search: its count is 1 after a search with the server up',
     ]);
     expect(said(looks('recovered 2 jobs', { before: counted(2) }))).toEqual([
-      'endpoint 1, recovered slot 2, nobody searching: its count went from 2 to 0 with no search and no probe',
+      'endpoint 1, recovered slot 2, nobody searching: its count went from 2 to 0 with no search and no probe of it',
     ]);
     const worked = { ...counted(0), workedAt: OPEN };
     expect(said(looks('outage 2 jobs', { after: worked }))).toEqual([
@@ -346,7 +346,7 @@ describe('the outage checks', () => {
     const worked = { ...counted(0), workedAt: OPEN };
     const told = { ...control, ...looks('outage 5 jobs', { after: worked }, control) };
     expect(shown(told)?.violations).toEqual([
-      'control, endpoint 1, outage slot 5, nobody searching: a call was recorded as worked with no search and no probe',
+      'control, endpoint 1, outage slot 5, nobody searching: a call was recorded as worked with no search and no probe of it',
     ]);
   });
 
@@ -765,10 +765,10 @@ describe('the drill itself, short', () => {
     });
     // The control searches as the alert waits for the outbox's next minute, and the other arms do
     // not: the clock must reach that minute in each, or the drill itself makes the alert late.
-    // The 503's three searches open the breakers before slot 1, and the probes run from slot 2. One
-    // more search before slot 4 opens them again: a trial call after the window, which fails.
+    // The 503's first three searches open the breakers before slot 1 and the fourth meets them open;
+    // the probes run from slot 2. One more search before slot 4 opens them again: a trial call after the window, which fails.
     const searches = [
-      { beforeSlot: 1, count: 3 },
+      { beforeSlot: 1, count: 4 },
       { beforeSlot: 4, count: 1 },
     ];
     const broken = { ...short(PLANS.error_503, 1), searches };
@@ -811,6 +811,7 @@ describe('the drill itself, short', () => {
       'outage 1 search 0 1',
       'outage 1 search 1 2',
       'outage 1 search 2 3',
+      'outage 1 search 3 3',
       'outage 1 jobs 3 3',
       'outage 2 jobs 3 3',
       'outage 3 jobs 3 3',
@@ -821,6 +822,32 @@ describe('the drill itself, short', () => {
       'recovered 1 jobs 4 0',
       'recovered 1 search 0 0',
     ]);
+    // The calls of each search to the planner and the judge, one however often it was tried: none while
+    // the breakers are open, and none to the judge where its verdict is cached. And whose last call is
+    // held to have worked after it, or after the looks at a slot over the jobs.
+    const told = (r: ArmRecord | undefined, over: 'jobs' | 'search') => {
+      const mine = r?.breakers.filter((b) => b.over === over) ?? [];
+      return mine.flatMap((b, i) => {
+        const next = mine[i + 1];
+        if (next === undefined || b.endpoint !== r?.endpoints[0]) return [];
+        const worked = [b, next].map((l) => (l.after.workedAt > 0 ? 'worked' : '-'));
+        return [`${b.phase} ${b.slot}: ${b.calls} ${next.calls} ${worked.join(' ')}`];
+      });
+    };
+    expect(records.map((r) => told(r, 'search'))).toEqual([
+      ['outage 5: 1 1 worked worked', 'recovered 1: 1 0 worked worked'],
+      ['outage 2: 1 1 - -', 'recovered 1: 1 1 worked worked'],
+      [
+        'outage 1: 1 1 - -',
+        'outage 1: 1 1 - -',
+        'outage 1: 1 1 - -',
+        'outage 1: 0 0 - -',
+        'outage 4: 1 1 - -',
+        'recovered 1: 1 1 worked worked',
+      ],
+    ]);
+    // The probe that worked, before anyone searches.
+    expect(told(records[2], 'jobs').at(-1)).toBe('recovered 1: 0 0 worked worked');
     const [heard] = records[2]?.jobCalls.find((c) => c.slot === 2)?.heard ?? [];
     expect(heard).toMatchObject({ keyed: true, body: { model: MODEL, max_tokens: 16 } });
   }, 240_000);

@@ -148,8 +148,8 @@ What it does not show:
   two looks; a failure counted and cleared again between them, unless it left its time in the row; a
   count set back and raised to where it stood, unless that did; at the first slot after the recovery, a
   count that something else cleared before the probe did.
-- **The judge's breaker in `hang`.** It never counts there, and the report says "none" for it. The
-  planner's call takes its whole 20 s; the judge's is cut by the search's 40 s deadline after 6 to 9 s,
+- **The judge's breaker in `hang`.** In a sound product it never counts there, and the
+  report says "none" for it. The planner's call takes its whole 20 s; the judge's is cut by the search's 40 s deadline after 6 to 9 s,
   and a timeout is evidence only after 20 s (S§5.7).
 - **Broken products that pass**, each tried or plain from the plan:
   - a probe that clears a breaker which a person's calls opened while it was out: nobody searches during
@@ -159,12 +159,17 @@ What it does not show:
     endpoint: both endpoints come back, and are probed, at one slot;
   - a person's failed call counted on both endpoints, in `hang`: the search did call both. In
     `refused` it is seen;
+  - a person's failed call counted on the other endpoint instead of its own, in `hang`; in `refused` it
+    is seen;
   - a count lost at a restart: no arm restarts the server.
 - **A person's failure that is not counted.** Over a search while the server is down the drill does not
   ask that a count rises. One that does not is seen only where the "down" comes at its slot because
   searches opened the breakers: in `refused_after_searches` and `error_503`, before slot 1.
 - **A machine whose clock is set back during the run.** The product then cuts an open window, as above,
   and the drill reports it as a finding.
+- **A search whose run is not linked.** How many calls a search made is read through
+  `search_run.run_id`, which the product writes as best it can. Without it they read as none, and a
+  failure that was rightly counted is reported as a finding.
 - **An outage of a part.** Both endpoints go down and come back at the same slot. One that fails later
   than the other, or stays down longer, is told after an hour (S§5.7); the drill has no such arm
   (`apps/server/test/llm/health-outage.test.ts` has the cases).
