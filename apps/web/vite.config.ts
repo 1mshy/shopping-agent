@@ -32,5 +32,14 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    rolldownOptions: {
+      output: {
+        // A file of its own, with the part of the schema library that it sets, that runs before every file that makes a schema.
+        // Left to the bundler it can stand in the entry's file, which runs after those it imports.
+        codeSplitting: {
+          groups: [{ name: 'no-eval', test: /[\\/]shared[\\/]src[\\/]no-eval\.ts$/ }],
+        },
+      },
+    },
   },
 });

@@ -33,7 +33,8 @@ const percentDecode = (s: string) =>
     String.fromCharCode(Number.parseInt(hex, 16)),
   );
 
-function views(text: string): string[] {
+/** The text as it is, JSON-unescaped and percent-decoded up to twice, in small letters. */
+export function views(text: string): string[] {
   const out = new Set<string>();
   for (const base of [text, unescapeJson(text)]) {
     const once = percentDecode(base);
