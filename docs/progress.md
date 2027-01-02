@@ -18,6 +18,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · The outage drill sees a breaker that a job moves, late in an outage too (P2-G1-f3)
+
+- **The gap:** from the sixth health slot of the outage on, the drill looked at the circuit breakers only after the health run. A product that counted its own failed probe there passed: shown on main's drill with such a product, 0 findings in the 503 arm. It now has 3, one a slot.
+- The breakers are now read before every slot's health run and again after it, and the end of the open window is compared as well as the count. A product that opened the window without counting was already failed by main's drill, but with a wrong reason ("probed while its breaker was open"), and only from slot 6 on; it is now named for what it does, at each of the six slots with a probe.
+- **The searches begin earlier, in every arm:** three minutes before their slot, where it was 70 s (slot 5) and 110 s (slot 1). The two searches against a silent server take 80 s, so the health run of slot 5 had fallen among them. A drill whose searches still reach a slot stops with an error and gives no verdict.
+- Of the five mutants that no test caught in December only two kinds were written down, a wrong key and a counted failure in a real run; the list itself was on the other machine. So 59 single breaks of the drill's own code were made anew: 55 were caught, 3 more are since three tests were added, and one changes nothing that can be seen. A new test runs the real server with a probe that goes wrong at slots 5, 6 and 7: another key, a counted failure, an opened window.
+- Two points of the unit were already done and are left as they are: the README's line that a 503 is the only failed answer played (PR 115), and the wording of a run in real time as one arm of four (PR 168).
+- The whole drill on the clean commit `1523b28b` (this entry came after it): exit 0, 54 of 54 checks, in 7 min 54 s; main's took 7 min 50 s on the same laptop. No product code was changed, and no fault of the product was found.
+- Not covered: a breaker that is moved and put back between the two looks, or moved while a search runs; any failed answer but the 503. Not verified: `--real-time` was not run with the new times, and nothing of this was run on macOS or Linux.
+
 ### 2027-01-01 · Small things owed: the home folder's path, a reset connection, three tests (P2-W4b)
 
 - **The two scripts that write hand-review files looked for the home folder's path with `/` only**, so on Windows the person's user name would have stood in a file of this public repository. They now write `~` for the path in its usual spellings: `\` or `/`, escaped in JSON, percent-encoded, in another letter case, as a `file:` URL, with a drive as `C:`, `/c` or `/mnt/c`, or by Windows' short name. Then they look through the whole file as it would be written, and write nothing when the path still stands in it, or the folder's name as a word of its own, also after JSON-unescaping and percent-decoding up to twice. A person whose folder is named as an ordinary word has to reword a text that holds it.
