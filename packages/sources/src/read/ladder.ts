@@ -36,6 +36,10 @@
 //    every method's figures are kept), and decide.ts picks the read or the refusal. They are given
 //    the read's time (`readAt`, from the context's clock unless the caller set it), which the
 //    default variant needs to tell a date of return from a past date (S§5.2).
+//    When none of them takes part in that decision and none refused the page as too much work, the
+//    data walmart.com and walmart.ca embed for their own scripts is read (`readWalmart`, method
+//    `adapter`, S§5.2 "Walmart's embedded data"). So it never changes what the others say, and it
+//    leaves no record on a page that has no such data.
 // 4. A read in a known currency other than its target (the listing's own currency, else the desired
 //    one) gets `read.steering` (steer.ts, S§5.2 "Currency steering"): the page's own switch, if it
 //    offers one, is recorded and not asked. Under the owner's ruling of 2026-11-29 ("proven billing
@@ -56,6 +60,7 @@ import { readJsonLd } from '../structured/jsonld.ts';
 import { readMicrodata } from '../structured/microdata.ts';
 import { readOpenGraph } from '../structured/opengraph.ts';
 import { VARIANT_PARAMS } from '../structured/urls.ts';
+import { readWalmart } from '../structured/walmart.ts';
 import type {
   CurrencySteering,
   EndpointReader,
@@ -71,6 +76,7 @@ import {
   MAX_READ_CANDIDATES,
   type MethodRecord,
   mergeCandidates,
+  participates,
 } from './decide.ts';
 import { clip, gaveUpDetail, steeringGivenUp, steerPage, targetCurrency } from './steer.ts';
 
@@ -131,6 +137,21 @@ export function withoutUrlEcho(request: ReadRequest): ReadRequest {
     (next.code === undefined || next.code.trim() === '') &&
     next.options === undefined;
   return { ...request, variant: empty ? null : next };
+}
+
+/** The record of Walmart's embedded data, when no other method answered for the page; else none. */
+function embeddedRecord(
+  others: readonly MethodRecord[],
+  request: ReadRequest,
+  page: PageResponse,
+): MethodRecord[] {
+  const answered = (m: MethodRecord) =>
+    participates(m) || (m.outcome.kind === 'no_read' && m.outcome.reason === 'too_much_work');
+  if (others.some(answered)) return [];
+  const { outcome, unconfirmed } = readWalmart(request, page);
+  return outcome.kind === 'not_applicable'
+    ? []
+    : [{ method: 'adapter', rung: 'http', outcome, unconfirmed }];
 }
 
 /**
@@ -206,6 +227,7 @@ export async function readListing(
   });
   const endpointRecords = [...methods];
   methods.push(...pageRecords);
+  methods.push(...embeddedRecord(methods, timed, page));
   const decision = decide(methods);
   if (decision.kind === 'read') {
     const read = {

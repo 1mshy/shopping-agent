@@ -755,7 +755,7 @@ export const t = {
       json_ld: "the page's structured data (JSON-LD)",
       microdata: "the page's microdata",
       opengraph: "the page's preview tags (Open Graph)",
-      adapter: 'a marketplace adapter',
+      adapter: 'the data the page carries for its own scripts',
     } as Record<string, string>,
     readPathUnknown: 'a source this screen cannot name',
     coverageTitle: 'What was checked',

@@ -95,7 +95,8 @@ export function mergeCandidates(
   return out;
 }
 
-const participates = (r: MethodRecord): boolean =>
+/** True when the method read, or refused for the store's data (rule 2). */
+export const participates = (r: MethodRecord): boolean =>
   r.outcome.kind === 'read' ||
   (r.outcome.kind === 'no_read' && FINAL_REASONS.has(r.outcome.reason) && !r.unconfirmed);
 

@@ -1,7 +1,7 @@
 // What the structured-data readers need from a fetched page, read once per page: the JSON-LD
-// blocks, the meta tags, the link tags, `<html lang>` and the microdata items; and, for currency
-// steering (read/steer.ts), the document base and the links and GET forms shaped like a currency
-// switch.
+// blocks, the data a Next.js page embeds for its own scripts (as text, for walmart.ts), the meta
+// tags, the link tags, `<html lang>` and the microdata items; and, for currency steering
+// (read/steer.ts), the document base and the links and GET forms shaped like a currency switch.
 //
 // The page is parsed by parse5 through bounded-parse.ts, the one module that imports it (S§3.3,
 // CONTRIBUTING rule 6). It builds the tree the HTML standard prescribes, so a page that never
@@ -34,6 +34,8 @@ export const HTML_LIMITS = {
   jsonLdBlocks: 1000,
   /** Characters of all JSON-LD blocks together. */
   jsonLdChars: 6 * 1024 * 1024,
+  /** Characters read of one `__NEXT_DATA__` script; one more is kept, so a longer one shows. */
+  nextDataChars: 6 * 1024 * 1024,
   /** Microdata items (elements with itemscope) kept, in document order. */
   microdataItems: 5000,
   /** Microdata property values kept, over all items. */
@@ -129,6 +131,8 @@ export interface PageFacts {
   readonly jsonLd: readonly string[];
   /** Blocks found beyond the caps (count only). */
   readonly jsonLdDropped: number;
+  /** The text of the page's `<script id="__NEXT_DATA__" type="application/json">`, the first two. */
+  readonly nextData: readonly string[];
   readonly metas: readonly MetaTag[];
   readonly links: readonly LinkTag[];
   readonly items: readonly MicroItem[];
@@ -173,6 +177,7 @@ const EMPTY: PageFacts = {
   title: null,
   jsonLd: [],
   jsonLdDropped: 0,
+  nextData: [],
   metas: [],
   links: [],
   items: [],
@@ -420,6 +425,7 @@ function readFacts(text: string, storefront?: URL): PageFacts {
   const jsonLd: string[] = [];
   let jsonLdChars = 0;
   let jsonLdDropped = 0;
+  const nextData: string[] = [];
   const metas: MetaTag[] = [];
   const links: LinkTag[] = [];
   const items: MicroItem[] = [];
@@ -499,6 +505,16 @@ function readFacts(text: string, storefront?: URL): PageFacts {
         } catch {
           // Malformed or oversized feature records provide no flag.
         }
+      }
+      if (
+        type === 'application/json' &&
+        !inert &&
+        nextData.length < 2 &&
+        attr(node, 'id') === '__NEXT_DATA__'
+      ) {
+        // A budget of its own, so that it never makes a page unreadable to the other readers.
+        const own: TextBudget = { left: HTML_LIMITS.textNodes };
+        nextData.push(textOf(node, HTML_LIMITS.nextDataChars + 1, own));
       }
       if (isLdJson(node)) {
         const body = textOf(node, HTML_LIMITS.jsonLdChars, spent);
@@ -590,6 +606,7 @@ function readFacts(text: string, storefront?: URL): PageFacts {
     title: title === null ? null : title.trim() || null,
     jsonLd,
     jsonLdDropped,
+    nextData,
     metas,
     links,
     items,
