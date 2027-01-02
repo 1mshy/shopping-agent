@@ -14,6 +14,7 @@ import {
   CARRIED_MORE_BYTES,
   CARRIED_RESULT_MAX_BYTES,
   type Carried,
+  carriedBytes,
 } from './carried-fit.ts';
 import { noteBytes, UNTOLD_MAX_BYTES } from './untold.ts';
 import type { Fields } from './unusual.ts';
@@ -22,7 +23,6 @@ export type Starter = 'the person' | 'the chat';
 /** By its id, who started each of these searches; one of which that is not known is absent. */
 export type Starters = ReadonlyMap<unknown, Starter>;
 
-const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
 const isFields = (value: unknown): value is Fields =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -102,8 +102,7 @@ export function withStarters(
     e.search_id === undefined ? ofListing(e, starters) : startedBy(e, e.search_id, starters),
   );
   const note = entries.length === 0 ? list : `${words}${JSON.stringify(its)}`;
-  // Each answer's calls by themselves, as `transcriptOf` counts them.
-  const all = [...next.values()].reduce((n, those) => n + bytes(those), noteBytes(note));
+  const all = carriedBytes(next) + noteBytes(note);
   fits &&= noteBytes(note) <= UNTOLD_MAX_BYTES && all <= CARRIED_MAX_BYTES + CARRIED_MORE_BYTES;
   return fits && !(isSame && note === list) ? { calls: next, list: note } : along;
 }

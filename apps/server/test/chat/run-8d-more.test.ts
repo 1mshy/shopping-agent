@@ -299,6 +299,38 @@ describe('what goes first where the room does not hold all of it', () => {
   });
 });
 
+// P2-W4a: what is given was counted over all calls at once, and the transcript counts each answer's by
+// themselves, a byte more for each after the first: with the list they passed the bound by some bytes.
+describe('the 20 KiB, where what is given fills them to the last bytes', () => {
+  const most = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES;
+  // Nine answers of three searches, whose records and stubs take the 16 KiB with the list to the byte.
+  const filled = (name: number) => {
+    const history = Array.from({ length: 9 }, (_, a) =>
+      Array.from({ length: 3 }, (_, c) => {
+        const from = 100 * a + 10 * c;
+        const store = quoted('store', `${'s'.repeat(name)}.example`);
+        const rows = [1, 2, 3, 4].map((n) => row(from + n, { store }));
+        return made(`${a}_${c}`, found(10 * a + c + 1, rows), [from + 4]);
+      }),
+    );
+    const note = (n: number) => `Note [{"listing_id":1,"store":"${'x'.repeat(n)}"}]`;
+    const { base } = given(history, () => null, CARRIED_MAX_BYTES - 1_000);
+    const list = note(CARRIED_MAX_BYTES - bytes([...base.values()].flat()) - noteBytes(note(0)));
+    return { ...given(history, () => list, CARRIED_MAX_BYTES - 1_000), list };
+  };
+
+  it('hold with the list as the transcript counts them', () => {
+    const past: number[] = [];
+    for (let name = 1; name <= 60; name++) {
+      const { total, list } = filled(name);
+      past.push(total + noteBytes(list) - most);
+    }
+    expect(past.filter((n) => n > 0)).toEqual([]);
+    // It was filled, or this would show nothing.
+    expect(Math.max(...past)).toBeGreaterThan(-10);
+  });
+});
+
 describe('what of a look goes along', () => {
   const four = [
     judged(9, { match: 'other_model' }),

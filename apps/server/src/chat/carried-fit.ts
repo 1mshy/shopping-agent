@@ -95,6 +95,13 @@ export const asSent = ({ made: { call }, content }: Pick<Sent, 'made' | 'content
 ];
 const sizeOf = (sent: readonly Sent[]) => sent.reduce((n, one) => n + bytes(asSent(one)), 0);
 
+/**
+ * What these calls take of the 20 KiB, as the transcript counts them: each answer's by themselves, a byte
+ * more for each answer after the first than all in one, by which they passed the bound (P2-W4a).
+ */
+export const carriedBytes = (calls: Carried): number =>
+  [...calls.values()].reduce((n, those) => n + bytes(those), 0);
+
 const stubOf = (made: Made): Sent => ({
   made,
   content: JSON.stringify(made.short.stub),

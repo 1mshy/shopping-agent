@@ -43,11 +43,15 @@ describe('what every search made of a listing that a reply named', () => {
     judged: { searchId: 7, observationId: null, relation, apart: null, titleCondition: null },
   });
   const store = (n: number) => quoted('store', `shop-${n}.example`);
-  /** The list for these replies, each with its pins, over these results and these searches' verdicts. */
+  /**
+   * The list for these replies, each with its pins, over these results and these searches' verdicts.
+   * `isApart`: each result before an answer of its own, else all before the first.
+   */
   function listOf(
     replies: readonly (readonly [string, ...ReturnType<typeof pin>[]])[],
     verdicts: Readonly<Record<number, readonly Judgement[]>>,
     results: readonly object[] = [],
+    isApart = false,
   ) {
     const listing = (id: number) => ({ id, host: `shop-${id}.example`, condition: 'new' });
     const stored = {
@@ -68,7 +72,8 @@ describe('what every search made of a listing that a reply named', () => {
       ...{ content: JSON.stringify(r), isError: false },
     }));
     const untold = untoldBy(services as never, 1);
-    const args = [messages, new Map([[0, given]])] as unknown as Parameters<typeof untold>;
+    const calls = new Map(isApart ? given.map((g, i) => [i, [g]]) : [[0, given]]);
+    const args = [messages, calls] as unknown as Parameters<typeof untold>;
     return { plain: untold(...args), note: untold.withSearches(...args), given };
   }
 
@@ -180,10 +185,10 @@ describe('what every search made of a listing that a reply named', () => {
     ...[its(20 + n, words(3), other), its(10 + n, words(4))],
   ];
   /** Of `n` listings, all named by one reply, four searches each with a text as long as one can be. */
-  const named = (n: number, results: readonly object[] = []) => {
+  const named = (n: number, results: readonly object[] = [], isApart = false) => {
     const ids = Array.from({ length: n }, (_, i) => i + 1);
     const verdicts = Object.fromEntries(ids.map((id) => [id, four(id)]));
-    return listOf([[ids.map((id) => `{listing:${id}}`).join(' ')]], verdicts, results);
+    return listOf([[ids.map((id) => `{listing:${id}}`).join(' ')]], verdicts, results, isApart);
   };
 
   it('gives way at 4 KiB to all that the list says without it, those named longest ago first, the exact one last', () => {
@@ -227,6 +232,20 @@ describe('what every search made of a listing that a reply named', () => {
       seen.add(count);
     }
     expect(seen.has(8) && seen.has(0) && seen.size > 3).toBe(true);
+  });
+
+  it('is counted beside the calls of nine answers as the transcript counts them, each by themselves', () => {
+    const most = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES;
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+    const nine = (size: number) =>
+      Array.from({ length: 9 }, (_, i) => ({ x: 'x'.repeat(i === 0 ? size : 1) }));
+    const { note: whole, given: small } = named(2, nine(1), true);
+    // Counted all in one, the calls and the whole list are the 20 KiB to the byte (P2-W4a).
+    const { note, given } = named(2, nine(1 + most - noteBytes(whole) - bytes(small)), true);
+    expect(bytes(given) + noteBytes(whole)).toBe(most);
+    const calls = given.reduce((n, one) => n + bytes([one]), 0);
+    expect(calls + noteBytes(note)).toBeLessThanOrEqual(most);
+    expect(listIn(note)[0]?.searches).toHaveLength(4);
   });
 
   it('says that it is left out of some, only where it is, and where that has room', () => {
