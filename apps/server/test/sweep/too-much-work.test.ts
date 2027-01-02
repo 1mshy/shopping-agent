@@ -1,5 +1,6 @@
-// A page refused for the work that reading it would ask (S§2.7) has a cause of its own (P2-W3b). Only
-// the name differs: how often it is read again, what is counted, queued and alerted are to the last
+// A page refused for the work that reading it would ask (S§2.7) has a cause of its own (P2-W3b), and
+// so has one without a version that is surely the one followed (`variant_not_found`, P2-W7). Only the
+// name differs: how often it is read again, what is counted, queued and alerted are to the last
 // column those of a page that showed no price, which is what such a read was called before.
 import type { Fetcher } from '@agentic-dasher/fetch';
 import type { ListingReadResult } from '@agentic-dasher/sources';
@@ -20,6 +21,7 @@ import {
   listingRow,
   MIN,
   observationsOf,
+  readOf,
   resultOf,
   type Scripted,
   storeRow,
@@ -29,8 +31,10 @@ import {
 
 const URL_ = 'https://shop.example.ca/p/widget';
 const HOUR = 60 * MIN;
-type Reason = 'no_price' | 'too_much_work';
-type Step = Reason | number | 'out';
+const NAMED = ['too_much_work', 'variant_not_found'] as const;
+type Reason = 'no_price' | (typeof NAMED)[number];
+/** `by default`: a variant that the reader took by default, with its price (S§5.2). */
+type Step = Reason | number | 'out' | 'by default';
 
 const made: TempDb[] = [];
 afterEach(() => {
@@ -51,6 +55,13 @@ function shop() {
 function resultFor(step: Step): ListingReadResult {
   if (typeof step === 'number') return resultOf({ price: step });
   if (step === 'out') return resultOf({ price: null, availability: 'out' });
+  if (step === 'by default') {
+    const A = { key: 'sku:A', label: 'A', named: true, selector: { sku: 'A' } };
+    const B = { key: 'sku:B', label: 'B', named: true, selector: { sku: 'B' } };
+    const variants = { byDefault: true, chosen: A, seen: [A, B] };
+    const read = readOf({ sticker: 9_000, variants });
+    return { kind: 'read', read, methods: [], candidates: read.candidates };
+  }
   const failed = resultOf({ fail: 'no_price' } satisfies Scripted);
   return failed.kind === 'failed' ? { ...failed, reason: step } : failed;
 }
@@ -90,7 +101,7 @@ async function life(steps: readonly Step[]) {
   return seen;
 }
 
-describe('a read refused for its work and one that showed no price', () => {
+describe.each(NAMED)('a read that ended %s and one that showed no price', (name) => {
   const many = (step: Step, n: number): Step[] => Array.from({ length: n }, () => step);
   type Seen = Awaited<ReturnType<typeof life>>;
   const alerts = (seen: Seen) => seen.at(-1)?.events.map((e) => e.kind);
@@ -126,20 +137,44 @@ describe('a read refused for its work and one that showed no price', () => {
   it.each(LIVES)(
     'are the same but for the name: %s',
     async (_, steps, worthIt) => {
-      const [work, none] = [await life(steps('too_much_work')), await life(steps('no_price'))];
-      const renamed = JSON.parse(JSON.stringify(work).replaceAll('too_much_work', 'no_price'));
+      const [named, none] = [await life(steps(name)), await life(steps('no_price'))];
+      const renamed = JSON.parse(JSON.stringify(named).replaceAll(name, 'no_price'));
       expect(renamed).toEqual(JSON.parse(JSON.stringify(none)));
       // And it is the name that differs, where the read is kept.
-      const at = steps('too_much_work').indexOf('too_much_work');
-      expect(work[at]).toMatchObject({
-        outcome: { kind: 'failed', cause: 'too_much_work' },
-        check: { lastError: 'too_much_work' },
-        store: { lastError: 'too_much_work' },
+      const at = steps(name).indexOf(name);
+      expect(named[at]).toMatchObject({
+        outcome: { kind: 'failed', cause: name },
+        check: { lastError: name },
+        store: { lastError: name },
       });
-      worthIt(work);
+      worthIt(named);
     },
     30_000,
   );
+});
+
+// The sweep itself refuses such a read, and stores the variants it saw with it (check.ts 4a').
+it('a default refused on a listing with a history counts, backs off and queues as no price does', async () => {
+  const after = async (step: Step) => {
+    const seen = await life([10_000, ...Array.from({ length: 10 }, () => step)]);
+    return seen.map(({ due, outcome, listing, check, store, watch, events, prices }) => ({
+      cause: check?.lastError,
+      offered: listing?.variantsSeen?.seen.length ?? 0,
+      same: {
+        ...{ due, kind: outcome.kind, watch, events, prices },
+        ...{ errors: listing?.consecutiveErrors, goneAt: listing?.goneAt },
+        check: { ...check, lastError: null },
+        store: { ...store, lastError: null },
+      },
+    }));
+  };
+  const [refused, none] = [await after('by default'), await after('no_price')];
+  expect(refused.map((s) => s.same)).toEqual(none.map((s) => s.same));
+  expect(refused.map((s) => s.same.errors)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  expect(refused.at(-1)).toMatchObject({
+    ...{ cause: 'variant_not_found', offered: 2 },
+    same: { prices: [10_000], watch: { lookupState: 'queued' } },
+  });
 });
 
 it('a page too deep for the readers, through the ladder the sweep runs: its cause, and the last price stays', async () => {

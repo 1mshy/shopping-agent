@@ -243,7 +243,7 @@ describe('the address answers with another product', () => {
       ['an outage', [[DOWN, DOWN]], 'server_error', null],
       ['a time-out', [[TIMED_OUT, TIMED_OUT]], 'network_error', null],
       ['one 404', [[NOT_FOUND]], 'not_found', null],
-      ['a page without this version', [[ONLY_NEW]], 'no_price', null],
+      ['a page without this version', [[ONLY_NEW]], 'variant_not_found', null],
       ['another product, and then its own again', [[HERE], [BOTH]], null, null],
       ['another product, and then a wall', [[HERE], [WALL, WALL]], 'wall', null],
       ['a wall, and then another product', [[WALL, WALL], [HERE]], 'other_id_here', 1],

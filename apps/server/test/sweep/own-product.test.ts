@@ -1216,6 +1216,18 @@ describe('the reason a refused read is stored with (P2-S14)', () => {
     })),
   });
 
+  /** Several variants under one range of prices: nothing says which costs what, so none is taken. */
+  const RANGE = ld({
+    '@type': 'Product',
+    name: 'Widget',
+    offers: {
+      '@type': 'AggregateOffer',
+      lowPrice: '90.00',
+      highPrice: '99.00',
+      priceCurrency: 'CAD',
+    },
+  });
+
   /** What each read of a followed listing is stored with, on the listing and on its store. */
   const causeOf = async (next: Partial<typeof answers>, url = URL_OWN) => {
     const id = listingAt(url);
@@ -1261,6 +1273,25 @@ describe('the reason a refused read is stored with (P2-S14)', () => {
     });
   });
 
+  // P2-W7: such a page may show prices, and none of a variant that is surely the one followed.
+  it('is a variant not found, on a page that is not another product’s', async () => {
+    await eachIs('variant_not_found', {
+      'a variant taken by default': { js: NOT_FOUND, page: TWO },
+      'one on its own page, the endpoint led elsewhere': { js: stranger, page: TWO },
+      'one at a third address': { js: stranger, page: { ...TWO, at: `${HOST}/products/third` } },
+      'variants of which none can be taken': { js: NOT_FOUND, page: RANGE },
+    });
+    const without = js({ variants: [{ id: 902, price: 12_000, sku: 'W-2' }] });
+    expect(await causeOf({ js: without }, `${URL_OWN}?variant=901`)).toBe('variant_not_found');
+  });
+
+  it('is what answered before what that page lacked, where it gave only a range (P2-W7)', async () => {
+    const at = (url: string) => ({ ...RANGE, at: url });
+    expect(await causeOf({ js: stranger, page: at(GADGET_AT) })).toBe('other_id_elsewhere');
+    const list = at(`${HOST}/collections/all`);
+    expect(await causeOf({ js: NOT_FOUND, page: list })).toBe('not_a_product_page');
+  });
+
   it('is as it was for every other failure', async () => {
     await eachIs('no_price', {
       'a page without a price': { js: NOT_FOUND, page: HTML },
@@ -1271,9 +1302,6 @@ describe('the reason a refused read is stored with (P2-S14)', () => {
         page: { ...HTML, at: `${URL_OWN}?utm_source=x` },
       },
       'one below a collection': { js: NOT_FOUND, page: { ...HTML, at: `${HOST}/collections/a/b` } },
-      'a variant taken by default': { js: NOT_FOUND, page: TWO },
-      'one on its own page, the endpoint led elsewhere': { js: stranger, page: TWO },
-      'one at a third address': { js: stranger, page: { ...TWO, at: `${HOST}/products/third` } },
       'an endpoint that states its own product without one': {
         js: js({ variants: [{ id: 901, price: 0, sku: 'W-1' }] }),
         page: HTML,

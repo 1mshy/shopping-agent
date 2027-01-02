@@ -572,12 +572,12 @@ describe('taking it back', () => {
     await pressed(at, '900', '700');
     // The variant this watch follows is the first product's: none of the other's is taken for it, so
     // no price is read, and the switch does not offer those. The page's words say what helps then
-    // (apps/web listing-view.ts `takenText`): a link that names one of them.
+    // (apps/web listing-view.ts `versionAdvice`): a link that names one of them.
     expect((await read(at.id)).kind).toBe('failed');
     expect(prices(at.id)).toEqual(FIRST);
     const { variant, lastError } = await viewOf(at.watchId, at.id);
     expect(variant?.choices.map((c) => c.key)).toEqual(['id:902']);
-    expect(lastError).toBe('no_price');
+    expect(lastError).toBe('variant_not_found');
     // As a read that saw them would store them: they go with the word.
     const selector = { variantId: '701' };
     const seen = [{ key: 'id:701', label: 'S', selector }];

@@ -109,12 +109,13 @@ export function errorBackoff(errors: number, intervalMs: number): number {
  *   store's currency steering is backed off, S§5.2): nothing of the store refused this read, this
  *   app held a request back, so it is `refused_by_policy` (P2-S1). Told apart by identity, as the
  *   search does (`isOwn`): the outcome of an earlier read is equal to one of this read's, not it.
- * - `multiple_prices`: `multiple_prices`. `too_much_work`: `too_much_work`, a page refused unread;
- *   the sweep treats it as it does `no_price`, which is what it was called until P2-W3b.
- * - `no_price`, `unreadable_price`, `variant_not_found`, `converted_currency`,
- *   `no_structured_data`: `no_price` — the page was there and gave no usable price for the listing
- *   asked. The exact reason and detail stay in the failed read's log record. Where what answered was
- *   not the listing's product, check.ts names that instead (`refusalCause`).
+ * - `multiple_prices`, `too_much_work` (a page refused unread) and `variant_not_found` (the variant
+ *   asked is not there, or none could be taken) keep their name. The sweep treats the last two as it
+ *   does `no_price`, which is what they were called until P2-W3b and P2-W7.
+ * - `no_price`, `unreadable_price`, `converted_currency`, `no_structured_data`: `no_price` — the
+ *   page was there and gave no usable price for the listing asked. The exact reason and detail stay in
+ *   the failed read's log record. Where what answered was not the listing's product, check.ts names
+ *   that instead (`refusalCause`).
  */
 export function failureCause(
   result: Extract<ListingReadResult, { kind: 'failed' }>,
@@ -130,10 +131,10 @@ export function failureCause(
     }
     case 'multiple_prices':
     case 'too_much_work':
+    case 'variant_not_found':
       return result.reason;
     case 'no_price':
     case 'unreadable_price':
-    case 'variant_not_found':
     case 'converted_currency':
     case 'no_structured_data':
       return 'no_price';
