@@ -1599,6 +1599,25 @@ describe('a form', () => {
     expect(submitted).toHaveBeenCalledTimes(1);
   });
 
+  it('takes no line of an Enter held on a button outside it, also where lines were made before', async () => {
+    const box = () => document.querySelector('textarea') as HTMLTextAreaElement;
+    await show(
+      <>
+        <Button onClick={() => box().focus()}>Write</Button>
+        <Form>
+          <textarea />
+        </Form>
+      </>,
+    );
+    await act(async () => box().focus());
+    await enter();
+    await act(async () => named('Write').focus());
+    await enter();
+    expect(focused()).toBe(box());
+    await stayDown();
+    expect(box().value).toBe('\n');
+  });
+
   it('is the app’s own on every page', () => {
     const sources: Record<string, string> = import.meta.glob('../**/*.tsx', {
       ...{ query: '?raw', import: 'default' },

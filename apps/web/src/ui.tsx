@@ -263,7 +263,7 @@ export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
     const was = goneOn ? standsOn : pressed;
     const now = document.activeElement;
     const gone = was !== null && isGone(was);
-    const waits = goneOn ? was !== null && !late.current && !isGone(pressed) : now === was;
+    const waits = goneOn ? was !== null && !late.current : now === was;
     if (!gone && waits) return;
     held.current = null;
     if (gone && (now === was || now === null || now === document.body)) to.current?.focus();
