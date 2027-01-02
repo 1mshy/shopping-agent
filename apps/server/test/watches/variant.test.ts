@@ -1,7 +1,7 @@
 // A watch's variant (S§5.2 "Variant coupling", S§5.12): what intake stores of a pasted link, which
 // variant the listing view says it tracks and how it was chosen, and the person's switch to
 // another variant the last read saw. A real temporary SQLite file; no network anywhere.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -168,6 +168,67 @@ describe('intake stores only what selects a variant', () => {
     const query = '?_gl=a&_v=1&color=Red&gad_source=1&gclsrc=aw&scm=s&spm=p&ttclid=t&twclid=w';
     await watchOf(`${PAGE}${query}`);
     expect(listingOf(`${PAGE}${query}`)?.variant).toEqual({ color: 'Red' });
+  });
+
+  it('a link copied from Walmart reads its product: what Walmart adds to it is no option', async () => {
+    // The names are those of a real link (evals/review/predecessor) and of links on saved pages,
+    // put on the fixture's product.
+    const page = readFileSync(
+      new URL(
+        '../../../../packages/sources/test/structured/fixtures/walmartca-wh1000xm5.html',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const product =
+      'https://www.walmart.ca/en/ip/Sony-WH-1000XM5-Wireless-headphones-with-top-noise-canceling-clear-calls-Auto-NC-Optimizer-and-Alexa-voice-control/2P9FP9H47OOW';
+    const older =
+      'athancid=null&athbdg=L1400&athcgid=null&athcpid=2P9FP9H47OOW&athena=true&athguid=JrdsN0CmVVuTNV3j8im4415qetoi9Jarzl1H&athieid=v0&athpgid=ContentPage&athstid=CS020&athznid=ItemCarousel_e4c82ac3-fb47-40c2-bdc7-b89b37f2f591_items';
+    const newer =
+      'athAsset=eyJhdGhjcGlkIjoiMlA5RlA5SDQ3T09XIiwiYXRoc3RpZCI6IkNTMDIwIn0%3D&athbdg=L1300&athena=true';
+    for (const query of [older, newer, 'adsRedirect=true']) {
+      const url = `${product}?${query}`;
+      await watchOf(url);
+      const result = await readStored(url, answering(page, url));
+      expect(result.kind === 'read' ? result.read.sticker : result.reason, query).toBe(34895);
+      expect(listingOf(url)?.variant).toEqual({});
+    }
+    // What picks the condition, the seller or the offer is kept, as it was.
+    const used = `${product}?athena=true&conditionGroupCode=2&selectedOfferId=A&selectedSellerId=B`;
+    await watchOf(used);
+    expect(listingOf(used)?.variant).toEqual({
+      conditionGroupCode: '2',
+      selectedOfferId: 'A',
+      selectedSellerId: 'B',
+    });
+  });
+
+  it("a listing stored with such options keeps its row and its person's verdict", async () => {
+    const url = `${PAGE}?athbdg=L1400&athena=true`;
+    const first = await watchOf(url);
+    // What intake stored before these names were in the list, and a title a read gave it.
+    const stored = { athbdg: 'L1400', athena: 'true' };
+    db.orm.update(schema.listing).set({ variant: stored, title: 'Widget' }).run();
+    const id = listingOf(url)?.id;
+    await call('POST', `/watches/${first.id}/listings/${id}/wrong-match`, {});
+    await call('DELETE', `/watches/${first.id}`);
+    // The same link pasted again is the same listing, with the verdict the person gave it.
+    const again = await watchOf(url);
+    expect(again.id).not.toBe(first.id);
+    const listings = db.orm.select().from(schema.listing).all();
+    expect(listings.map((l) => [l.id, l.variant])).toEqual([[id, stored]]);
+    const watch = db.orm.select().from(schema.watch).where(eq(schema.watch.id, again.id)).get();
+    const link = db.orm
+      .select()
+      .from(schema.watchListing)
+      .where(eq(schema.watchListing.watchId, again.id))
+      .get();
+    const store = db.orm.select().from(schema.store).get();
+    const listing = listings[0];
+    if (!watch || !link || !listing || !store) throw new Error('rows missing');
+    expect(
+      identityOf(db, { watch, link, listing, store, versions: CODE_ONLY_VERSIONS }),
+    ).toMatchObject({ confirmed: false, markedWrong: true });
   });
 
   it('a link with ?variant= selects at least what its URL selects: offers named only by SKU', async () => {

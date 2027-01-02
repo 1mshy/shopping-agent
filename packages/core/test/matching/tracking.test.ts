@@ -48,8 +48,28 @@ describe('isTrackingParameter', () => {
     }
   });
 
+  it("covers what Walmart's links, Shopify's Catalog and Bing add", () => {
+    const walmart =
+      'adsRedirect athAsset athancid athbdg athcgid athcpid athena athguid athieid athpgid athstid athznid';
+    for (const name of [...walmart.split(' '), '_gsid', 'shcgid', 'shclid', 'msockid']) {
+      expect(isTrackingParameter(name), name).toBe(true);
+      // The listing fingerprint's own list is frozen: a stored verdict's key keeps the name.
+      expect(cleanUrl(`https://shop.example.ca/p?${name}=1`)).toBe(
+        `https://shop.example.ca/p?${name}=1`,
+      );
+    }
+  });
+
   it('never calls a variant or option parameter tracking', () => {
     for (const name of ['variant', 'sku', 'id', 'color', 'size', 'v', 'pos', 'gl']) {
+      expect(isTrackingParameter(name), name).toBe(false);
+    }
+    // Walmart's own that pick a condition, a seller or an offer.
+    for (const name of ['conditionGroupCode', 'selectedSellerId', 'selectedOfferId']) {
+      expect(isTrackingParameter(name), name).toBe(false);
+    }
+    // Names that only look like a tracking one, or that another shop could use for an option.
+    for (const name of ['athletic_size', 'ath', 'ssp', 'sp', 'from', 'classType', 'th', 'psc']) {
       expect(isTrackingParameter(name), name).toBe(false);
     }
   });
