@@ -140,7 +140,7 @@ Applied to `meta`, the request path, headers and body, and the response headers 
   - user names in `/home/<name>/`, `/Users/<name>/` and `\Users\<name>\` paths, in any letter case, the separators also JSON-escaped or percent-encoded.
 - **Response bytes** are masked in place with `*` of the same length, across chunk boundaries. Masks are widened so they never split a JSON escape or a UTF-8 character, so the chunks keep their sizes, JSON stays valid and SSE framing is unchanged.
 
-**The accepted cost.** Model output that merely looks like a secret is masked too: `sk-learn-pipeline`, `Bearer tokens1234`, `Basic information`, `/home/runner/`. Such a recording is still a faithful record of the wire, apart from those bytes.
+**The accepted cost.** Model output that merely looks like a secret is masked too: `sk-learn-pipeline`, `Bearer tokens1234`, `Basic information`, `/home/runner/`, and the `me` of an address such as `/v1/users/me`. After such a path up to three more words are masked when a slash or backslash follows them, since a user name can hold spaces: in `/home/bob reads and/or` also `reads and`. Such a recording is still a faithful record of the wire, apart from those bytes.
 
 **The leak check fails closed.** After redaction, `leak-check.ts` runs its own stricter search over the serialized file, the decoded body and the output path. It shares no code or form list with redaction.
 - It searches case-insensitively, after JSON unescaping and after URL-decoding once and twice.

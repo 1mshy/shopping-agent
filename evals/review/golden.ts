@@ -1,7 +1,7 @@
 // Writes the golden expected figures for the parity test from the predecessor's own offline
 // rescoring output. It copies the script's figures verbatim (no arithmetic here) and records how
-// they were obtained. The home folder's path is written as `~`; where it stands in the script's own
-// output nothing is written.
+// they were obtained. The home folder's path is written as `~` in the repository and the command; where
+// its path or name would stand anywhere else nothing is written (lib/home.ts says what that covers).
 //
 // Usage (see README "Parity"):
 //   node evals/review/golden.ts --script-output <rescored.json> --predecessor <dir> \
@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { tildePath, withoutHome } from './lib/home.ts';
+import { homeProblem, tildePath, withoutHome } from './lib/home.ts';
 
 const { values } = parseArgs({
   options: {
@@ -97,8 +97,9 @@ const golden = {
   ),
 };
 const text = `${JSON.stringify(golden, null, 2)}\n`;
-if (withoutHome(text, home) !== text) {
-  console.error('refused: the path of your home folder stands in a text that would be written');
+const problem = homeProblem(text, home);
+if (problem !== null) {
+  console.error(`refused: ${problem}`);
   process.exit(1);
 }
 process.stdout.write(text);

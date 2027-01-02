@@ -1,13 +1,13 @@
 // No form of the home folder's path gets into a written file: its last part is a person's user name,
 // and this repository is public. Every name here is made up. The forms are texts, so they read the
 // same on every system; the two scripts are run with a made-up home folder.
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { tildePath, withoutHome } from '../lib/home.ts';
+import { homeProblem, tildePath, withoutHome } from '../lib/home.ts';
 
 const WINDOWS = 'C:\\Users\\janeroe';
 const MAC = '/Users/janeroe';
@@ -66,6 +66,64 @@ describe('withoutHome', () => {
     // A container's home folder can be the root: everything would be "in" it.
     for (const root of ['/', 'C:\\', '']) expect(withoutHome('/srv/x', root)).toBe('/srv/x');
   });
+
+  it('reads a long run of separators in a moment', () => {
+    const t0 = performance.now();
+    for (const run of ['/'.repeat(20_000), '\\'.repeat(20_000)]) {
+      expect(withoutHome(run, WINDOWS)).toBe(run);
+    }
+    // 34 ms a run here; without a bound on it, 31 s for the two.
+    expect(performance.now() - t0).toBeLessThan(4_000);
+  });
+});
+
+describe('homeProblem', () => {
+  const held = (text: string) => JSON.stringify({ about: text });
+  it.each([
+    ['the path', 'see C:\\Users\\janeroe\\pred'],
+    ['a path as the name of a folder', 'projects/C--Users-janeroe-Documents/x'],
+    ['the home folder of a user', '~janeroe/x'],
+    ['a home folder of another system', '/home/janeroe/x'],
+    ['a slash as an escape', '\\u002fUsers\\u002fjaneroe\\u002fx'],
+    ['percent-encoded twice', 'C%253A%255CUsers%255Cjaneroe%255Cx'],
+    ['more separators than a path has', `/Users${'/'.repeat(40)}janeroe`],
+    ['behind a line break', 'by\njaneroe'],
+    ['the name alone, in another letter case', 'Reviewed by JaneRoe.'],
+  ])('refuses %s', (_form, text) => {
+    expect(homeProblem(held(text), WINDOWS)).toMatch(/home folder/);
+  });
+
+  it('refuses a name with a space or an accent, however it is joined', () => {
+    const home = '/Users/Zoë Quill';
+    for (const text of [
+      'cd /home/Zoë\\ Quill/x',
+      '-Users-Zoë-Quill-x',
+      'zoë quill'.normalize('NFD'),
+      encodeURIComponent('/x/Zoë Quill'),
+    ]) {
+      expect(homeProblem(held(text), home), text).not.toBeNull();
+    }
+  });
+
+  it('does not repeat the name', () => {
+    expect(homeProblem(held('~janeroe'), WINDOWS)).not.toMatch(/janeroe/i);
+  });
+
+  it('lets a longer word pass, and a name too short to be told from other words', () => {
+    expect(homeProblem(held('janeroes and mjaneroe'), WINDOWS)).toBeNull();
+    expect(homeProblem(held('a joe of all trades'), '/home/joe')).toBeNull();
+    expect(homeProblem(held('see /home/joe/x'), '/home/joe')).not.toBeNull();
+    for (const root of ['/', 'C:\\', '']) expect(homeProblem(held('/srv/x'), root)).toBeNull();
+  });
+
+  it('lets every committed file pass', () => {
+    const dir = join(import.meta.dirname, '../predecessor');
+    const files = globSync('{*,golden/*.figures}.json', { cwd: dir });
+    expect(files).toHaveLength(4);
+    for (const file of files) {
+      expect(homeProblem(readFileSync(join(dir, file), 'utf8'), MAC), file).toBeNull();
+    }
+  });
 });
 
 describe('tildePath', () => {
@@ -111,6 +169,21 @@ describe('the scripts', () => {
       { env: env(), encoding: 'utf8' },
     );
 
+  const golden = (command: string, over: { python?: string; branch?: string } = {}) => {
+    const out = join(pred, 'rescored.json');
+    writeFileSync(out, JSON.stringify({ summary: {}, products: [] }));
+    return spawnSync(
+      process.execPath,
+      [
+        script('golden.ts'),
+        ...['--script-output', out, '--predecessor', pred, '--run', 'reports/x.json'],
+        ...['--review', 'scripts/eval/x-review.json', '--command', command],
+        ...['--python', over.python ?? '3', '--commit', 'abc1234', '--branch', over.branch ?? 'b'],
+      ],
+      { env: env(), encoding: 'utf8' },
+    );
+  };
+
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'review-home-'));
     home = join(dir, 'Users', NAME);
@@ -132,9 +205,12 @@ describe('the scripts', () => {
     expect(text.includes(NAME)).toBe(false);
   });
 
-  it('convert.ts writes nothing when a text of the review holds the path, and does not repeat it', () => {
+  it.each([
+    ['path', () => join(pred, 'notes.md')],
+    ['name', () => `-Users-${NAME}-notes`],
+  ])('convert.ts writes nothing when a text of the review holds the %s', (_what, held) => {
     const out = join(dir, 'refused.json');
-    write('scripts/eval/x-review.json', { about: `See ${join(pred, 'notes.md')}` });
+    write('scripts/eval/x-review.json', { about: `See ${held()}` });
     const r = convert(out);
     write('scripts/eval/x-review.json', { about: 'A rule.' });
     expect(r.status).toBe(1);
@@ -145,21 +221,22 @@ describe('the scripts', () => {
 
   it('golden.ts writes the repository and the command with ~', () => {
     const out = join(pred, 'rescored.json');
-    writeFileSync(out, JSON.stringify({ summary: {}, products: [] }));
-    const command = `python x.py --json ${out} --list ${pathToFileURL(out).href}`;
-    const text = execFileSync(
-      process.execPath,
-      [
-        script('golden.ts'),
-        ...['--script-output', out, '--predecessor', pred, '--run', 'reports/x.json'],
-        ...['--review', 'scripts/eval/x-review.json', '--python', '3', '--command', command],
-        ...['--commit', 'abc1234', '--branch', 'b'],
-      ],
-      { env: env(), encoding: 'utf8' },
-    );
-    const { obtainedBy } = JSON.parse(text);
+    const r = golden(`python x.py --json ${out} --list ${pathToFileURL(out).href}`);
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    const { obtainedBy } = JSON.parse(r.stdout);
     expect(obtainedBy.repository).toBe('~/Documents/pred');
     expect(obtainedBy.command).toMatch(/--json ~[\\/]Documents\S+ --list ~\/Documents\S+$/);
-    expect(text.includes(NAME)).toBe(false);
+    expect(r.stdout.includes(NAME)).toBe(false);
+  });
+
+  it.each([
+    ['--python the path', () => golden('x', { python: join(home, 'venv', 'python') })],
+    ['--branch the name', () => golden('x', { branch: `${NAME}/rescoring` })],
+    ['--command the name', () => golden(`sh x.sh -Users-${NAME}-pred`)],
+  ])('golden.ts writes nothing with in %s', (_what, run) => {
+    const r = run();
+    expect([r.status, r.stdout]).toEqual([1, '']);
+    expect(r.stderr).toMatch(/^refused: .*home folder/);
+    expect(r.stderr.includes(NAME)).toBe(false);
   });
 });

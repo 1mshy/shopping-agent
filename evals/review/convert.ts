@@ -8,14 +8,14 @@
 // --check compares a fresh conversion with an existing file (as parsed JSON, so formatting does
 // not matter) and exits 1 when they differ. Exit 1 on a refusal, 2 on a usage error.
 //
-// The repository is written with `~`. A file that would name the home folder anywhere else, in a text
-// it carries over, is refused.
+// The repository is written with `~`. A file in which the home folder's path or name would stand
+// anywhere else is refused (lib/home.ts says what that covers).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { ConversionRefused, convertPredecessor } from './lib/convert.ts';
-import { tildePath, withoutHome } from './lib/home.ts';
+import { homeProblem, tildePath } from './lib/home.ts';
 
 const { values } = parseArgs({
   options: {
@@ -55,12 +55,8 @@ try {
     },
   });
   const text = `${JSON.stringify(file, null, 2)}\n`;
-  if (withoutHome(text, home) !== text) {
-    throw new ConversionRefused(
-      'the path of your home folder stands in a text of the review or of the run, and the file is ' +
-        'public. Take it out there first',
-    );
-  }
+  const problem = homeProblem(text, home);
+  if (problem !== null) throw new ConversionRefused(problem);
   const listings = file.products.reduce((t, p) => t + p.listings.length, 0);
   const verdicts = file.products.reduce((t, p) => t + p.verdicts.length, 0);
   const summary =
