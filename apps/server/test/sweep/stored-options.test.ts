@@ -4,7 +4,7 @@
 // for them do not count towards giving up the person's currency. An option that can pick a variant is
 // always sent.
 import { readFileSync } from 'node:fs';
-import { MATCHER_VERSION, specFingerprint } from '@agentic-dasher/core';
+import { listingFingerprint, MATCHER_VERSION, specFingerprint } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
 import {
   CookieJars,
@@ -18,7 +18,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readHints, storefrontOf } from '../../src/search/store.ts';
 import { notNewOf } from '../../src/sweep/condition.ts';
-import { askedOf, CODE_ONLY_VERSIONS, identityOf, verdictKeys } from '../../src/sweep/identity.ts';
+import { askedOf, CODE_ONLY_VERSIONS, identityOf } from '../../src/sweep/identity.ts';
 import { checkListing } from '../../src/sweep/index.ts';
 import { selectorOf } from '../../src/sweep/rows.ts';
 import {
@@ -247,6 +247,11 @@ describe('the failures such options caused do not give up the currency (S§5.2 "
     }
   });
 
+  it('nor where the row holds an option of its product beside them', async () => {
+    const url = 'https://e.example.com/products/sock?_gsid=x&color=Red';
+    expect(await told(failing(3, { _gsid: 'x', color: 'Red' }, url), url)).toEqual([0, 0]);
+  });
+
   it('only the steering is told so: the count shown and the wait after a failure stay', async () => {
     const other = 'https://a.example.com/products/sock?_gsid=x';
     const healed = failing(3);
@@ -293,11 +298,20 @@ describe('the matcher reads such a row as it is read: without those options', ()
     const at = rows();
     if (said !== undefined) {
       const model = said.decidedBy === 'model';
+      // The key it was written under: all the options the row holds.
+      const { urlCanonical, title } = at.listing;
+      const key = {
+        store: String(at.store.id),
+        sku: null,
+        url: urlCanonical,
+        title,
+        variant: older,
+      };
       tmp.db.orm
         .insert(schema.matchVerdict)
         .values({
           ...{ specFp: specFingerprint(askedOf(at.watch)), differingAttrs: [], ...said },
-          ...{ listingFp: verdictKeys(at.listing, at.store).primary },
+          ...{ listingFp: listingFingerprint(key) },
           ...{ matcherVersion: MATCHER_VERSION, decidedAt: clock.iso() },
           ...{ promptVersion: model ? 'search-judge-1' : null, modelId: model ? 'm' : null },
         })
@@ -338,7 +352,12 @@ describe('the matcher reads such a row as it is read: without those options', ()
     const carousel = { athznid: 'Refurbished' };
     const notNew = (link: string, variant: Record<string, string>) => {
       const listing = listingRow(tmp.db, stored(link, variant));
-      return listing && notNewOf(tmp.db, listing, null);
+      if (listing === undefined) throw new Error('no listing');
+      // Pinned to a variant whose options did not fit, it is judged by the pin's name beside them.
+      const pin = { by: 'default', key: 'sku:A1', selector: { sku: 'A1' }, label: 'A1' } as const;
+      const plain = notNewOf(tmp.db, listing, null);
+      expect(notNewOf(tmp.db, { ...listing, variantPin: pin }, null)).toBe(plain);
+      return plain;
     };
     expect(notNew(`${PAGE}?athznid=Refurbished`, carousel)).toBeNull();
     // The shop's own option is read, under any name.
