@@ -183,6 +183,8 @@ export interface ArmRecord {
     readonly phase: Phase;
     readonly slot: number;
     readonly over: 'jobs' | 'search';
+    /** The model calls that the search made to this endpoint; 0 over the jobs. */
+    readonly calls: number;
     readonly endpoint: number;
     readonly before: BreakerShot;
     readonly after: BreakerShot;
@@ -217,6 +219,23 @@ export function drillStart(realNow: number = Date.now()): number {
   return noon - realNow >= 60 * MINUTE ? noon : noon + day;
 }
 
+/**
+ * The endpoints whose breaker counted a failure, and those whose open window was set later, in any look
+ * over the jobs of a slot. A count that was cleared meanwhile still has the time of its last failure.
+ */
+export function movedUp(looks: ArmRecord['breakers'], phase: Phase, slot: number) {
+  const over = looks.filter((b) => b.over === 'jobs' && b.phase === phase && b.slot === slot);
+  const up = (...what: (keyof BreakerShot)[]) => [
+    ...new Set(
+      over.filter((b) => what.some((w) => b.after[w] > b.before[w])).map((b) => b.endpoint),
+    ),
+  ];
+  return { failed: up('failures', 'failedAt'), opened: up('openUntil') };
+}
+
+/** Whose model an arm's searches ask, each on an endpoint of its own. */
+const ROLES = ['planner', 'judge'] as const;
+
 export interface ArmOptions {
   readonly startAt: number;
   /** Waits the outage out on the machine's clock instead of jumping (`--real-time`). */
@@ -248,7 +267,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
     });
     open.push(world);
 
-    const endpoints = await world.saveEndpoints(['planner', 'judge']);
+    const endpoints = await world.saveEndpoints(ROLES);
     model.phase = 'jobs';
     const reach = async (at: number) => {
       await clock.reach(at, world.wake);
@@ -269,9 +288,14 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
     let shots = world.breakers();
     const lookAtBreakers = (phase: Phase, slot: number, over: 'jobs' | 'search') => {
       const now = world.breakers();
+      const made = over === 'search' ? (searches.at(-1)?.calls ?? []) : [];
       for (const { endpoint, breaker: before } of shots) {
         const after = now.find((s) => s.endpoint === endpoint)?.breaker;
-        if (after !== undefined) breakers.push({ phase, slot, over, endpoint, before, after });
+        const role = ROLES[endpoints.indexOf(endpoint)];
+        const calls = made.filter((c) => c.role === role && c.attempts > 0).length;
+        if (after !== undefined) {
+          breakers.push({ phase, slot, over, calls, endpoint, before, after });
+        }
       }
       shots = now;
     };
@@ -280,23 +304,13 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       const probes = world.probes();
       const open = shots.filter((s) => s.breaker.openUntil > startsAt).map((s) => s.endpoint);
       lookAtBreakers(phase, slot, 'jobs');
-      const over = breakers.filter(
-        (b) => b.over === 'jobs' && b.phase === phase && b.slot === slot,
-      );
-      /** Where one of these went up. A count that was cleared meanwhile still has its last failure. */
-      const moved = (...what: (keyof BreakerShot)[]) => [
-        ...new Set(
-          over.filter((b) => what.some((w) => b.after[w] > b.before[w])).map((b) => b.endpoint),
-        ),
-      ];
       jobCalls.push({
         phase,
         slot,
         heard: calls.slice(heard).map(({ keyed, body }) => ({ keyed, body })),
         probed: probes.slice(probed),
         open,
-        failed: moved('failures', 'failedAt'),
-        opened: moved('openUntil'),
+        ...movedUp(breakers, phase, slot),
       });
       [heard, probed] = [calls.length, probes.length];
     };

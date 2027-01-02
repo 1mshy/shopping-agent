@@ -5,6 +5,7 @@ import type * as HealthProbe from '../../../apps/server/src/llm/health-probe.ts'
 import { EndpointKey } from '../../../packages/llm/src/index.ts';
 import { type ArmRecord, drillStart, PLANS, runArm } from '../lib/outage.ts';
 import { armChecks, requestCheck } from '../lib/outage-checks.ts';
+import { control } from './synthetic.ts';
 
 /** The outage slots at which the product below goes wrong: each in one thing. */
 const CLEARS = 3;
@@ -85,12 +86,14 @@ it('sees a wrong key, a count wrongly cleared or raised, and a window opened unc
     `error_503, outage slot ${COUNTS}: the breaker of endpoint ${planner} counted a call that no person made`,
     `error_503, outage slot ${OPENS}: the breaker of endpoint ${judge} was opened by a call that no person made`,
   ]);
-  const cleared = armChecks(arm, arm).find((c) => c.name.startsWith('breakers_are_cleared_only'));
+  const cleared = armChecks(control, arm).find((c) =>
+    c.name.startsWith('breakers_are_cleared_only'),
+  );
   const on = (id: number | undefined, slot: string) =>
     `endpoint ${id}, ${slot}, nobody searching: its count`;
   expect(cleared?.violations).toEqual([
-    `${on(planner, `outage slot ${CLEARS}`)} went from 3 to 0, and no call had worked`,
-    `${on(judge, `outage slot ${CLEARS_AND_COUNTS}`)} went from 3 to 1, and no call had worked`,
-    `${on(judge, 'recovered slot 1')} is 1 after a call that worked`,
+    `${on(planner, `outage slot ${CLEARS}`)} went from 3 to 0 while the server was down`,
+    `${on(judge, `outage slot ${CLEARS_AND_COUNTS}`)} went from 3 to 1 while the server was down`,
+    `${on(judge, 'recovered slot 1')} is 1 after a probe with the server up`,
   ]);
 }, 240_000);

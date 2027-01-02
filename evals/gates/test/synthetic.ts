@@ -130,8 +130,9 @@ export const counted = (failures: number): Look['before'] => ({
   failures,
   failedAt: failures === 0 ? 0 : Date.parse('2026-12-23T15:41:00.000Z'),
   openUntil: 0,
+  workedAt: 0,
 });
-/** One look at both breakers, which the same was done to. */
+/** One look at both breakers, which the same was done to; a search makes one call to each. */
 const look = (
   phase: Look['phase'],
   slot: number,
@@ -143,6 +144,7 @@ const look = (
     phase,
     slot,
     over,
+    calls: over === 'search' ? 1 : 0,
     endpoint,
     before: counted(before),
     after: counted(after),
@@ -194,7 +196,12 @@ export const control: ArmRecord = {
     { phase: 'search', mode: 'up', request: 'POST /v1/messages', count: 4 },
   ],
   jobCalls: jobCalls(),
-  breakers: [],
+  breakers: [
+    ...look('outage', 5, 'jobs', 0, 0),
+    ...look('outage', 5, 'search', 0, 0),
+    ...look('recovered', 2, 'jobs', 0, 0),
+    ...look('recovered', 2, 'search', 0, 0),
+  ],
 };
 
 const notice = (endpoint: number, word: 'down' | 'up', phase: 'outage' | 'recovered') => ({

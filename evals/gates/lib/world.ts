@@ -42,11 +42,13 @@ export interface RowShot {
   /** What the results board says of the row's identity. */
   readonly label: string | null;
 }
-/** A breaker as its endpoint's row holds it, its instants in ms: 0 for no failure, or no window. */
+/** A breaker as its endpoint's row holds it, its instants in ms, 0 for none. */
 export interface BreakerShot {
   readonly failures: number;
   readonly failedAt: number;
   readonly openUntil: number;
+  /** The last call that worked, with none failed since. */
+  readonly workedAt: number;
 }
 /** One search as the route gives it and the board words it. */
 export interface SearchShot {
@@ -406,6 +408,7 @@ export async function openWorld(options: WorldOptions) {
             failures: e.consecutiveFailures ?? 0,
             failedAt: e.lastFailureAt === null ? 0 : Date.parse(e.lastFailureAt),
             openUntil: e.breakerOpenUntil === null ? 0 : Date.parse(e.breakerOpenUntil),
+            workedAt: e.workedAt === null ? 0 : Date.parse(e.workedAt),
           },
         })),
     listingUrls,

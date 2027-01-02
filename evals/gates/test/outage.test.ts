@@ -7,6 +7,7 @@ import {
   type ArmRecord,
   DROPPING_URL,
   drillStart,
+  movedUp,
   PLANS,
   runArm,
 } from '../lib/outage.ts';
@@ -44,18 +45,17 @@ const swap = <T>(items: readonly T[], at: number, change: Partial<T>): T[] =>
 const calls = (change: Partial<ArmRecord['jobCalls'][number]>): ArmRecord['jobCalls'] =>
   refused.jobCalls.map((c) => (c.phase === 'recovered' && c.slot === 1 ? { ...c, ...change } : c));
 const CLEARED = 'breakers_are_cleared_only_by_a_call_that_works: fail';
-/** The sound arm's looks at the breaker of endpoint 1, those at one place changed. */
+/** An arm's looks at the breakers, the last one at endpoint 1's at one place changed. */
 const looks = (
   place: string,
   change: Partial<ArmRecord['breakers'][number]>,
+  of: ArmRecord = refused,
 ): Partial<ArmRecord> => {
-  const breakers = refused.breakers.map((b) =>
-    b.endpoint === 1 && b.before.failures > 0 && `${b.phase} ${b.slot} ${b.over}` === place
-      ? { ...b, ...change }
-      : b,
+  const at = of.breakers.findLastIndex(
+    (b) => b.endpoint === 1 && `${b.phase} ${b.slot} ${b.over}` === place,
   );
-  if (breakers.every((b, i) => b === refused.breakers[i])) throw new Error(`no look ${place}`);
-  return { breakers };
+  if (at < 0) throw new Error(`no look ${place}`);
+  return { breakers: swap(of.breakers, at, change) };
 };
 const OPEN = Date.parse('2026-12-23T15:46:00.000Z');
 const firstIn = (r: ArmRecord, phase: string) => r.reads.findIndex((o) => o.phase === phase);
@@ -202,6 +202,44 @@ describe('the outage checks', () => {
       looks('outage 6 jobs', { before: { ...counted(2), openUntil: OPEN } }),
     ],
     [
+      CLEARED,
+      'an open window that is made to end earlier',
+      looks('outage 6 jobs', {
+        before: { ...counted(2), openUntil: OPEN },
+        after: { ...counted(2), openUntil: OPEN - 60_000 },
+      }),
+    ],
+    [
+      CLEARED,
+      'a count set back at a slot after that of the probe',
+      looks('recovered 2 jobs', { before: counted(2) }),
+    ],
+    [
+      CLEARED,
+      'a count set back after the recovery, at the number of an outage slot with a probe',
+      {
+        ...looks('recovered 2 jobs', { before: counted(2) }),
+        jobCalls: refused.jobCalls.map((c) =>
+          c.phase === 'outage' && c.slot === 2 ? { ...c, heard: [PROBE], probed: [1] } : c,
+        ),
+      },
+    ],
+    [
+      CLEARED,
+      'a failure counted for a search whose calls worked, from a count of 0',
+      looks('recovered 2 search', { after: counted(1) }),
+    ],
+    [
+      CLEARED,
+      'a success recorded while the server was down, at a count of 0',
+      looks('outage 2 jobs', { after: { ...counted(0), workedAt: OPEN } }),
+    ],
+    [
+      CLEARED,
+      "a failure of another endpoint's call counted here",
+      looks('outage 5 search', { before: counted(0), after: counted(2) }),
+    ],
+    [
       'the_health_job_ran_at_every_slot: fail',
       'a slot without a run',
       { health: refused.health.filter((_, i) => i !== 7) },
@@ -246,17 +284,32 @@ describe('the outage checks', () => {
     const said = (change: Partial<ArmRecord>) =>
       armChecks(control, { ...refused, ...change }).flatMap((c) => c.violations);
     expect(said(looks('outage 6 jobs', { after: counted(0) }))).toEqual([
-      'endpoint 1, outage slot 6, nobody searching: its count went from 2 to 0, and no call had worked',
+      'endpoint 1, outage slot 6, nobody searching: its count went from 2 to 0 while the server was down',
     ]);
     expect(said(looks('outage 5 search', { before: counted(3), after: counted(1) }))).toEqual([
-      'endpoint 1, outage slot 5, over a search: its count went from 3 to 1, and no call had worked',
+      'endpoint 1, outage slot 5, over a search: its count went from 3 to 1 while the server was down',
     ]);
     expect(said(looks('recovered 1 jobs', { after: counted(1) }))).toEqual([
-      'endpoint 1, recovered slot 1, nobody searching: its count is 1 after a call that worked',
+      'endpoint 1, recovered slot 1, nobody searching: its count is 1 after a probe with the server up',
     ]);
+    expect(said(looks('recovered 2 search', { after: counted(1) }))).toEqual([
+      'endpoint 1, recovered slot 2, over a search: its count is 1 after a search with the server up',
+    ]);
+    expect(said(looks('recovered 2 jobs', { before: counted(2) }))).toEqual([
+      'endpoint 1, recovered slot 2, nobody searching: its count went from 2 to 0 with no search and no probe',
+    ]);
+    const worked = { ...counted(0), workedAt: OPEN };
+    expect(said(looks('outage 2 jobs', { after: worked }))).toEqual([
+      'endpoint 1, outage slot 2, nobody searching: a call was recorded as worked while the server was down',
+    ]);
+    const rose = { before: counted(0), after: counted(2) };
+    expect(said(looks('outage 5 search', rose))).toEqual([
+      'endpoint 1, outage slot 5, over a search: its count rose by 2, and the search made 1 call(s) to it',
+    ]);
+    expect(said(looks('outage 5 search', { ...rose, calls: 2 }))).toEqual([]);
     const open = { ...counted(2), openUntil: OPEN };
     expect(said(looks('outage 6 jobs', { before: open }))).toEqual([
-      'endpoint 1, outage slot 6, nobody searching: its window was cleared or ends earlier, and no call had worked',
+      'endpoint 1, outage slot 6, nobody searching: its window was cleared or ends earlier while the server was down',
     ]);
   });
 
@@ -274,6 +327,62 @@ describe('the outage checks', () => {
         b.phase === 'recovered' && b.over === 'search' ? { ...b, before: counted(2) } : b,
       ),
     });
+  });
+
+  it("read the control arm's looks too, and count them in no arm's n", () => {
+    const shown = (c: ArmRecord) =>
+      armChecks(c, refused).find((x) => x.name.startsWith('breakers_are_cleared'));
+    const sound = shown(control);
+    expect(sound?.violations).toEqual([]);
+    expect(sound?.n).toBe(refused.breakers.filter((b) => b.before.failures > 0).length);
+    expect(sound?.note).toBe('endpoint 1: 6, endpoint 2: 6');
+    const searched = { ...control, ...looks('outage 5 search', { after: counted(1) }, control) };
+    expect(shown(searched)).toMatchObject({
+      n: sound?.n,
+      violations: [
+        'control, endpoint 1, outage slot 5, over a search: its count is 1 after a search with the server up',
+      ],
+    });
+    const worked = { ...counted(0), workedAt: OPEN };
+    const told = { ...control, ...looks('outage 5 jobs', { after: worked }, control) };
+    expect(shown(told)?.violations).toEqual([
+      'control, endpoint 1, outage slot 5, nobody searching: a call was recorded as worked with no search and no probe',
+    ]);
+  });
+
+  it('show an endpoint whose breaker never stood at a failure', () => {
+    const breakers = refused.breakers.map((b) =>
+      b.endpoint === 2 ? { ...b, before: counted(0), after: counted(0) } : b,
+    );
+    const shown = armChecks(control, { ...refused, breakers }).find((c) =>
+      c.name.startsWith('breakers_are_cleared'),
+    );
+    expect(shown).toMatchObject({ n: 6, violations: [], note: 'endpoint 1: 6, endpoint 2: none' });
+  });
+
+  it('see what moved a breaker in any look over the jobs of a slot, and not over a search', () => {
+    const at = (slot: number, over: 'jobs' | 'search', endpoint: number, to: object) => ({
+      phase: 'outage' as const,
+      slot,
+      over,
+      calls: 0,
+      endpoint,
+      before: counted(1),
+      after: { ...counted(1), ...to },
+    });
+    const all = [
+      at(4, 'jobs', 2, { failures: 2 }),
+      // Between the slot before and this one's searches, in them, and after them.
+      at(5, 'jobs', 1, { failures: 2 }),
+      at(5, 'jobs', 2, { openUntil: OPEN }),
+      at(5, 'search', 2, { failures: 2, failedAt: OPEN }),
+      at(5, 'jobs', 1, { failures: 2 }),
+      at(5, 'jobs', 2, {}),
+      { ...at(5, 'jobs', 2, { failures: 2 }), phase: 'recovered' as const },
+    ];
+    expect(movedUp(all, 'outage', 5)).toEqual({ failed: [1], opened: [2] });
+    expect(movedUp([at(5, 'jobs', 1, { failedAt: OPEN })], 'outage', 5).failed).toEqual([1]);
+    expect(movedUp([at(5, 'jobs', 1, { failures: 0 })], 'outage', 5).failed).toEqual([]);
   });
 
   it('do not pass an arm in which no breaker ever stood at a failure', () => {
@@ -529,6 +638,7 @@ describe('the outage checks', () => {
         const sent = arm === hang ? 'a server that does not answer' : 'with the model up';
         expect(check(at('outage', 3, 1, [2], more))).toEqual([expect.stringContaining(sent)]);
         expect(check(at('outage', 3, 0, [2], more))).toEqual([expect.stringContaining(sent)]);
+        expect(check(at('outage', 3, 1, [], more))).toEqual([expect.stringContaining(sent)]);
       },
     );
 
