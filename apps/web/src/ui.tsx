@@ -1,5 +1,15 @@
-// Small shared pieces: times, safe external links, money text, messages.
-import type { ReactNode } from 'react';
+// Small shared pieces: times, safe external links, money text, messages, buttons.
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { formatMoney } from './money.ts';
 import { type NamesSearch, t, type Worded } from './strings.ts';
 
@@ -98,4 +108,159 @@ export function Message({
       )}
     </div>
   );
+}
+
+/** How long a press is left out after a request: the second of a double press, not an answer to it. */
+const AGAIN_AFTER_MS = 500;
+
+/**
+ * The app's button. While a request of its own or of its group runs it is `closed`, and while there is
+ * nothing for it to send it can be `empty`: it looks and is announced as off, and a press does nothing,
+ * nor does Enter in a field of its form, which the browser makes a press of the form's button. Both
+ * leave it the focus. `disabled` takes it, and is for what another state switches off, as an archived
+ * watch does.
+ *
+ * What a button does can be undone by the same button ("Pause", "Resume"), and its request can be over
+ * before the second press of a double one: for a moment after `closed` the button that was pressed
+ * does nothing either. The others of its group do. A key that is held down is one press.
+ *
+ * `about` is what it acts on, where a page has the same button more than once: the accessible name is
+ * the visible words, then that (WCAG 2.5.3). An `aria-label` of its own begins with them too.
+ */
+export function Button({
+  closed = false,
+  empty = false,
+  about,
+  type = 'button',
+  onClick,
+  children,
+  ...rest
+}: Omit<ComponentProps<'button'>, 'children' | 'aria-disabled' | 'onKeyDown'> & {
+  closed?: boolean;
+  empty?: boolean;
+  about?: string;
+  children: string;
+}) {
+  /** It was pressed, and is `closed` since. */
+  const pressed = useRef(false);
+  const wasClosed = useRef(false);
+  const openedAt = useRef(Number.NEGATIVE_INFINITY);
+  useEffect(() => {
+    if (!closed) {
+      if (wasClosed.current && pressed.current) openedAt.current = performance.now();
+      pressed.current = false;
+    }
+    wasClosed.current = closed;
+  });
+  function press(e: MouseEvent<HTMLButtonElement>) {
+    const justOpened = performance.now() - openedAt.current < AGAIN_AFTER_MS;
+    if (closed || empty || justOpened) return e.preventDefault();
+    pressed.current = true;
+    onClick?.(e);
+  }
+  return (
+    <button
+      type={type}
+      aria-label={about === undefined ? undefined : t.about(children, about)}
+      {...rest}
+      aria-disabled={closed || empty || undefined}
+      onClick={press}
+      onKeyDown={onlyOnce}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** A held key repeats, and the browser presses the button at each repeat of Enter. */
+function onlyOnce(e: KeyboardEvent) {
+  if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
+}
+
+/** Keys that go to another control or scroll the page. */
+const LEAVING_KEYS: ReadonlySet<string> = new Set([
+  ...['Tab', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'],
+]);
+const SIGNS = ['click', 'pointerdown', 'wheel', 'touchmove', 'keydown'] as const;
+let goneOn = false;
+function note(e: Event) {
+  if (e.type === 'click') {
+    if (e.target instanceof Element && e.target.closest('a, button') !== null) goneOn = false;
+  } else if (e.type !== 'keydown' || LEAVING_KEYS.has((e as Event & { key: string }).key)) {
+    goneOn = true;
+  }
+}
+
+/**
+ * Whether the person has done something else since the last press of a button or a link: clicked
+ * elsewhere, scrolled, or used a key that does. What has the focus does not tell: after a click on
+ * plain text nothing has it, as after a button that went away.
+ */
+export const hasGoneOn = (): boolean => goneOn;
+
+/**
+ * For a button that can go away with what it does. Called at the press, or before its answer is shown:
+ * once what has the focus is gone or `disabled`, `to` gets it. Nothing is moved while it still stands,
+ * nor once the person has gone on to something else, nor where the press gave the button no focus (a
+ * mouse in Safari).
+ */
+export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
+  const held = useRef<Element | null>(null);
+  useEffect(() => {
+    // The same listener is added to a document once only, however many views ask.
+    for (const s of SIGNS) document.addEventListener(s, note, { capture: true, passive: true });
+  }, []);
+  // After every drawing: the button can go at a later one than the next.
+  useEffect(() => {
+    if (goneOn) held.current = null;
+    const was = held.current;
+    if (was === null) return;
+    const now = document.activeElement;
+    const gone = !was.isConnected || was.matches(':disabled');
+    if (!gone && now === was) return;
+    held.current = null;
+    if (gone && (now === was || now === null || now === document.body)) to.current?.focus();
+  });
+  return useCallback(() => {
+    const now = document.activeElement;
+    held.current = now === document.body ? null : now;
+  }, []);
+}
+
+/**
+ * "Load more" under a list. The button goes with the last page: a line that these are all then stands
+ * in its place and has the focus.
+ */
+export function LoadMore({
+  more,
+  closed = false,
+  onLoad,
+}: {
+  more: boolean;
+  closed?: boolean;
+  onLoad: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const end = useRef<HTMLParagraphElement>(null);
+  const hold = useFocusHeld(end);
+  async function load() {
+    hold();
+    setPressed(true);
+    setBusy(true);
+    await onLoad();
+    setBusy(false);
+  }
+  if (more) {
+    return (
+      <Button closed={busy || closed} onClick={load}>
+        {t.loadMore}
+      </Button>
+    );
+  }
+  return pressed ? (
+    <p ref={end} tabIndex={-1} className="muted">
+      {t.allLoaded}
+    </p>
+  ) : null;
 }

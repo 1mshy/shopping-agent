@@ -71,7 +71,6 @@ export const w = {
   damaged: (id: string) =>
     `The stored files of ${id} do not hold what the app wrote. Answers may be in them.`,
   setAside: 'Move it out of the list',
-  setAsideLabel: (id: string) => `Move ${id} out of the list`,
   confirmSetAside: (id: string) =>
     `Move ${id} out of the list? Answers may be in it, so it is not deleted: it goes to a folder of its own in the app’s data folder, whose name is shown next. The same run can be brought in again then.`,
   wasSetAside: (folder: string) =>

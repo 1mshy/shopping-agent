@@ -210,10 +210,22 @@ export function summaryText(segments: readonly SummarySegment[]): string {
 }
 
 /**
+ * What cut a search, in words, where that is told: one thing cuts all of it. A source `stopped` is a
+ * cancel's (P2-W3b), and a search that finished was not cancelled. Null for any other: a cancelled one
+ * with nothing `stopped` can be from before that was recorded, and a failed one may have been cut by
+ * its error.
+ */
+function cutText(status: string | null, record: CoverageRecord | null): string | null {
+  if (record?.sources.some((x) => x.stopped)) return s.cutBy.cancel;
+  return status === 'completed' ? s.cutBy.deadline : null;
+}
+
+/**
  * The coverage strip: the record's entries counted (S§2.8 totals are derived, never stored), with a
  * line when some are missing from it, then each model step that was due and gave no answer.
+ * `cut`: what cut the search (`cutText`).
  */
-export function coverageItems(record: CoverageRecord): string[] {
+export function coverageItems(record: CoverageRecord, cut: string | null = null): string[] {
   const stores = record.sources.filter((x) => x.kind === 'store');
   const late = record.sources.filter((x) => x.timedOut);
   // What a cancel stopped was not checked to its end: with the checked ones it makes those asked.
@@ -241,9 +253,8 @@ export function coverageItems(record: CoverageRecord): string[] {
   }
   for (const { step, ended } of record.modelSteps ?? []) {
     const what = worded(s.modelStep, step, s.modelStepUnknown).text;
-    items.push(
-      s.modelStepLost(what, worded(s.modelStepEnded, ended, s.modelStepEndedUnknown).text),
-    );
+    const how = worded(s.modelStepEnded, ended, s.modelStepEndedUnknown).text;
+    items.push(s.modelStepLost(what, ended === 'cut' ? (cut ?? how) : how));
   }
   return items;
 }
@@ -504,7 +515,8 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   const hRow = h === null ? undefined : all.find((r) => r.listingId === h.listingId);
   const hStreamed = h === null ? null : streamed(h.listingId, j);
   const coverage =
-    live.end?.coverage ?? run?.coverage ?? blocksOf(live, 'coverage').at(-1)?.coverage;
+    live.end?.coverage ?? run?.coverage ?? blocksOf(live, 'coverage').at(-1)?.coverage ?? null;
+  const cut = cutText(statusCode, coverage);
   const summary = blocksOf(live, 'summary').at(-1);
   const notes: string[] = [];
   if (live.broken !== null) notes.push(s.unreadable);
@@ -525,9 +537,11 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
       const state =
         b.state === 'reading' && live.broken !== null
           ? { text: s.readUnfollowed, code: null }
-          : b.failure === undefined
-            ? worded(s.readState, b.state, t.statusUnknown)
-            : worded(s.readFailed, b.failure, s.readState.failed ?? t.statusUnknown);
+          : b.state === 'cut' && cut !== null
+            ? { text: cut, code: null }
+            : b.failure === undefined
+              ? worded(s.readState, b.state, t.statusUnknown)
+              : worded(s.readFailed, b.failure, s.readState.failed ?? t.statusUnknown);
       const vendor = b.wallVendor === null ? '' : ` (${b.wallVendor})`;
       return [
         {
@@ -565,7 +579,7 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
         : noHeadlineText(result.noHeadline, j.rows),
     groups,
     apart: (result?.apart ?? []).map((r) => storedRow(r, j)),
-    coverage: coverage === null || coverage === undefined ? null : coverageItems(coverage),
+    coverage: coverage === null ? null : coverageItems(coverage, cut),
     chip: chipOf(live, run, phase === 'ended'),
     summary: summary === undefined ? null : summaryText(summary.segments),
     failure:

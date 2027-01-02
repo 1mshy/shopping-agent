@@ -3,7 +3,7 @@ import type { NotificationItem, NotificationsPage } from '@agentic-dasher/shared
 import { useCallback, useEffect, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import { t, worded } from '../strings.ts';
-import { ExternalLink, formatTime, isHttpUrl, Message, WordedText } from '../ui.tsx';
+import { ExternalLink, formatTime, isHttpUrl, LoadMore, Message, WordedText } from '../ui.tsx';
 
 /** One notification: what it said, the link it is about, and in small type its kind and delivery. */
 export function AlertCard({ item: n }: { item: NotificationItem }) {
@@ -56,11 +56,7 @@ export function AlertsView() {
       {items?.map((n) => (
         <AlertCard key={n.eventId} item={n} />
       ))}
-      {next !== null && (
-        <button type="button" onClick={() => load(next)}>
-          {t.loadMore}
-        </button>
-      )}
+      <LoadMore more={next !== null} onLoad={() => load(next)} />
     </section>
   );
 }

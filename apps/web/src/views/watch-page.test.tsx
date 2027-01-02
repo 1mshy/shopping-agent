@@ -111,6 +111,7 @@ describe('why the last read of a listing failed', () => {
           product: null,
           ...over,
         }}
+        listings={[]}
         onChanged={() => {}}
         archived={false}
       />,
@@ -170,6 +171,7 @@ describe('"This is still my product" on a card (P2-S18)', () => {
           ...{ variant: null, goneRun: null },
           ...over,
         }}
+        listings={[]}
         onChanged={() => {}}
         archived={false}
       />,

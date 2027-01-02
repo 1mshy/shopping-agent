@@ -46,9 +46,7 @@ const TYPES = [
 function randomEvent(rand: (n: number) => number): CoverageEvent {
   const type = pick(rand, TYPES);
   if (type === 'run_cut') {
-    const by = rand(6);
-    if (by === 0) return { type };
-    if (by === 1) return { type, by: 'cancel' };
+    if (rand(3) === 0) return { type };
     return { type: 'source_enabled', source: pick(rand, SOURCES) };
   }
   if (type === 'hit_dropped') {
@@ -88,15 +86,15 @@ function naive(events: readonly CoverageEvent[]): { record: CoverageRecord; refu
     hits: Map<number, string>;
   };
   const src = new Map<string, S>();
-  let cut: 'deadline' | 'cancel' | null = null;
+  let cut = false;
   const refused: number[] = [];
   events.forEach((e, i) => {
     if (e.type === 'run_cut') {
-      cut ??= e.by ?? 'deadline';
+      cut = true;
       return;
     }
     const k = keyOf(e.source);
-    if (cut !== null) {
+    if (cut) {
       refused.push(i);
       return;
     }
@@ -159,7 +157,7 @@ function naive(events: readonly CoverageEvent[]): { record: CoverageRecord; refu
       attempted: s.att,
       completed: s.comp,
       walled: s.wall,
-      timedOut: s.att && !s.comp && (s.to || cut === 'deadline'),
+      timedOut: s.att && !s.comp && s.to,
       ...(s.att && !s.comp && s.stop ? { stopped: true } : {}),
       foundUnverified: s.keys.size - verified,
       verified,

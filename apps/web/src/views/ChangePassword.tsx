@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
-import { Message } from '../ui.tsx';
+import { Button, Message } from '../ui.tsx';
 
 export function ChangePassword() {
   const [busy, setBusy] = useState(false);
@@ -53,9 +53,9 @@ export function ChangePassword() {
           autoComplete="new-password"
           required
         />
-        <button type="submit" disabled={busy}>
+        <Button type="submit" closed={busy}>
           {t.changePassword}
-        </button>
+        </Button>
         <Message kind="error" text={error} />
         <Message kind="ok" text={saved ? t.passwordChanged : null} />
       </form>

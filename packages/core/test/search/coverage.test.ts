@@ -94,16 +94,21 @@ describe('buildCoverage', () => {
     expect(CoverageRecord.safeParse(record).success).toBe(true);
   });
 
-  it('marks every attempted source not completed as timed out when the run is cut', () => {
+  // P2-W4a: the cut itself times nothing out. A shop that answered, or failed, had ended by then.
+  it('the deadline marks as timed out only what was under way, and nothing that had ended', () => {
     const { record } = buildCoverage([
       ev('source_enabled', engine('brave')),
       ev('source_enabled', engine('bing')),
       ev('source_enabled', store('a.example.ca')),
+      ev('source_enabled', store('failed.example.ca')),
+      ev('source_attempted', store('failed.example.ca')),
       ev('source_attempted', engine('brave')),
       ev('source_attempted', engine('bing')),
       ev('source_completed', engine('bing')),
       ev('source_attempted', store('a.example.ca')),
       listingEv(true, store('a.example.ca'), 'url:https://a.example.ca/p/1'),
+      ev('source_timed_out', engine('brave')),
+      ev('source_timed_out', store('a.example.ca')),
       { type: 'run_cut' },
     ]);
     expect(record.sources).toEqual([
@@ -115,6 +120,7 @@ describe('buildCoverage', () => {
         storeId: null,
         ...flags({ timedOut: true, verified: 1 }),
       },
+      { kind: 'store', host: 'failed.example.ca', storeId: null, ...flags() },
     ]);
     // A cancelled run ends with its partial record (S§6).
     const end = { event: 'end', seq: 9, status: 'cancelled', coverage: record };
@@ -136,7 +142,7 @@ describe('buildCoverage', () => {
       ev('source_timed_out', store('c.example.ca')),
       ev('source_stopped', store('d.example.ca')),
       listingEv(true, store('d.example.ca'), 'url:https://d.example.ca/p/1'),
-      { type: 'run_cut', by: 'cancel' },
+      { type: 'run_cut' },
     ]);
     expect(refused).toEqual([]);
     const at = (host: string, over: object) => ({
@@ -307,7 +313,7 @@ describe('buildCoverage', () => {
     const a = feed(fed, listingEv(true, catalog, 'a'));
     const ab = feed(a, listingEv(false, catalog, 'b'));
     const ac = feed(a, listingEv(true, catalog, 'c'));
-    const acCut = feed(ac, { type: 'run_cut' });
+    const acCut = feed(feed(ac, ev('source_timed_out', catalog)), { type: 'run_cut' });
     const abDone = feed(ab, ev('source_completed', catalog));
     const counts = (s: typeof s0) =>
       coverageRecord(s).sources.map((x) => [
@@ -358,7 +364,7 @@ describe('buildCoverage', () => {
 });
 
 // A causal event log: per source, enabled, then attempted, then its results in any order.
-type Log = { readonly sources: CoverageEvent[][]; readonly cut: 'no' | 'deadline' | 'cancel' };
+type Log = { readonly sources: CoverageEvent[][]; readonly cut: boolean };
 
 const SOURCES: readonly CoverageSourceRef[] = [
   catalog,
@@ -406,7 +412,7 @@ function randomLog(seed: number): Log {
     if (end === 1) chain.push(ev('source_timed_out', source));
     if (end === 2) chain.push(ev('source_timed_out', source), ev('source_completed', source));
   }
-  return { sources, cut: pick(rand, ['no', 'deadline', 'cancel'] as const) };
+  return { sources, cut: rand(3) !== 0 };
 }
 
 /** One interleaving of the log that keeps each source's enabled and attempted first. */
@@ -421,8 +427,7 @@ function interleave(log: Log, rand: (n: number) => number): CoverageEvent[] {
     if (open.length === 0) break;
     out.push(pick(rand, open).shift() as CoverageEvent);
   }
-  if (log.cut === 'deadline') out.push({ type: 'run_cut' });
-  if (log.cut === 'cancel') out.push({ type: 'run_cut', by: 'cancel' });
+  if (log.cut) out.push({ type: 'run_cut' });
   return out;
 }
 

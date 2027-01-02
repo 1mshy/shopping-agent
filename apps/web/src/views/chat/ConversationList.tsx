@@ -2,8 +2,9 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { type ListController, previewText } from '../../chat/list.ts';
 import { drawable } from '../../chat/visible.ts';
+import { nameAmong } from '../../names.ts';
 import { t } from '../../strings.ts';
-import { formatTime, Message, WordedText } from '../../ui.tsx';
+import { Button, formatTime, LoadMore, Message, useFocusHeld, WordedText } from '../../ui.tsx';
 import { Theirs } from './Reply.tsx';
 
 const c = t.chat;
@@ -22,14 +23,9 @@ export function StartButton({
     controller.state,
   );
   return (
-    <button
-      type="button"
-      className="primary"
-      disabled={starting}
-      onClick={() => controller.start(onOpen)}
-    >
+    <Button className="primary" closed={starting} onClick={() => controller.start(onOpen)}>
       {starting ? c.starting : c.start}
-    </button>
+    </Button>
   );
 }
 
@@ -58,17 +54,13 @@ export function ConversationList({
     controller.state,
     controller.state,
   );
+  // A conversation's button goes with it, and "Try again" once it did.
   const heading = useRef<HTMLHeadingElement>(null);
+  const hold = useFocusHeld(heading);
 
   useEffect(() => {
     void controller.load();
   }, [controller]);
-
-  async function remove(id: number) {
-    await controller.remove(id);
-    // The button pressed went with its conversation.
-    if (document.activeElement === document.body) heading.current?.focus();
-  }
 
   return (
     <section className="chat">
@@ -82,39 +74,52 @@ export function ConversationList({
       </h2>
       {items === null && loading && <p className="muted">{t.loading}</p>}
       {items === null && error !== null && (
-        <button type="button" onClick={() => controller.load()}>
+        <Button
+          onClick={() => {
+            hold();
+            void controller.load();
+          }}
+        >
           {t.retry}
-        </button>
+        </Button>
       )}
       {items?.length === 0 && next === null && <p className="muted">{c.noConversations}</p>}
       <ul className="plain">
         {items?.map((item) => {
           const preview = previewText(item);
+          const words = drawable(preview);
+          const name = nameAmong(item, items, (x) => [
+            drawable(previewText(x)),
+            formatTime(x.createdAt),
+          ]);
           return (
             <li key={item.id} className="card">
-              <button type="button" className="link" onClick={() => onOpen(item.id)}>
+              <button
+                type="button"
+                className="link"
+                aria-label={name === words ? undefined : name}
+                onClick={() => onOpen(item.id)}
+              >
                 <Theirs text={preview} />
               </button>
               <p className="muted">{formatTime(item.createdAt)}</p>
               <div className="actions">
-                <button
-                  type="button"
-                  aria-label={c.removeLabel(drawable(preview))}
-                  disabled={removing !== null}
-                  onClick={() => remove(item.id)}
+                <Button
+                  aria-label={c.removeLabel(name)}
+                  closed={removing !== null}
+                  onClick={() => {
+                    hold();
+                    void controller.remove(item.id);
+                  }}
                 >
                   {c.remove}
-                </button>
+                </Button>
               </div>
             </li>
           );
         })}
       </ul>
-      {next !== null && (
-        <button type="button" disabled={loading} onClick={() => controller.load(true)}>
-          {t.loadMore}
-        </button>
-      )}
+      <LoadMore more={next !== null} closed={loading} onLoad={() => controller.load(true)} />
     </section>
   );
 }
