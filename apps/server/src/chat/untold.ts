@@ -21,7 +21,12 @@
 // run and widens nothing: a search's id in `searches` stands under `by_search`. It holds no price and no
 // time. No watch and no proposal is in it, though on screen a watch's id shows the shop of the first
 // listing it tracks, where it tracks one, and a proposal's card can show a shop.
-import { CARRIED_MAX_BYTES, CARRIED_MORE_BYTES, type Carried } from './carried-fit.ts';
+import {
+  CARRIED_MAX_BYTES,
+  CARRIED_MORE_BYTES,
+  type Carried,
+  carriedBytes,
+} from './carried-fit.ts';
 import { type HeadlinePin, headlinePin, type ListingPin } from './pins.ts';
 import { knownIds, partsOf } from './reply.ts';
 import type { ChatServices } from './scope.ts';
@@ -274,8 +279,8 @@ export function untoldBy(
    */
   const withSearches: ListFor = (messages, calls) => {
     const { entries, isCut } = entriesFor(messages, calls);
-    const size = Buffer.byteLength(JSON.stringify([...calls.values()].flat()), 'utf8');
-    const room = Math.min(UNTOLD_MAX_BYTES, CARRIED_MAX_BYTES + CARRIED_MORE_BYTES - size);
+    const left = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES - carriedBytes(calls);
+    const room = Math.min(UNTOLD_MAX_BYTES, left);
     const byReplies = inView(messages, new Map()).filter(({ kind }) => kind === 'listing');
     const ids = byReplies.map(({ id }) => id).reverse();
     readJudged(ids);

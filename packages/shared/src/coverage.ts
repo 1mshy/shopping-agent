@@ -5,10 +5,11 @@ import { distinct, Id } from './common.ts';
 import { Host, SourceId } from './vocab.ts';
 
 /**
- * The S§2.8 fields of one source. `completed`: its work finished; `timedOut`: the deadline cut it, or
- * what it was asked ran out of its own time; `stopped` (P2-W3b): a cancel came while something it was
- * asked was under way, and that was not finished. Absent when none did, and in a record from before
- * it, where `timedOut` stands for a cancel too. `walled`: at least one of its requests met a wall. The
+ * The S§2.8 fields of one source. `completed`: its work finished; `timedOut`: the deadline came while
+ * something it was asked was under way, or that ran out of its own time (in a record from before
+ * P2-W4a, also any source that had failed by a deadline); `stopped` (P2-W3b): a cancel came while
+ * something it was asked was under way, and that was not finished. Absent when none did, and in a
+ * record from before it, where `timedOut` stands for a cancel too. `walled`: at least one of its requests met a wall. The
  * counts are listings found without a verified price, and verified listings.
  */
 const accounting = {
