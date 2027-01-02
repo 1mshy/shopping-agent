@@ -37,6 +37,11 @@ export function LookupLine({ watch }: { watch: WatchView }) {
   );
 }
 
+/** Beside "active", in the list and on the watch's own page, where the server says so (S§5.8). */
+export function NoShopReadable({ watch }: { watch: WatchView }) {
+  return watch.noShopReadable && <span className="badge warn">{t.noShopReadable}</span>;
+}
+
 function AlertLine({ label, alert }: { label: string; alert: WatchLastAlert | null }) {
   if (alert === null) return null;
   return (
@@ -62,7 +67,7 @@ export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => v
           <WordedText value={worded(t.status, watch.status, t.statusUnknown)} />
         </span>
         {mark !== null && <span className="badge warn">{mark}</span>}
-        {watch.noShopReadable && <span className="badge warn">{t.noShopReadable}</span>}
+        <NoShopReadable watch={watch} />
         <LookupLine watch={watch} />
       </div>
       <p className="muted">

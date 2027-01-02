@@ -36,7 +36,7 @@ import {
 import { t, worded } from '../strings.ts';
 import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
 import { HistoryPanel } from './History.tsx';
-import { LookupLine } from './Watches.tsx';
+import { LookupLine, NoShopReadable } from './Watches.tsx';
 import { noAlertHere, watchAlertsText } from './watch-alerts.ts';
 
 const REFETCH_AFTER_MS = 4000;
@@ -776,6 +776,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         <span className={`badge ${watch.status === 'active' ? '' : 'warn'}`}>
           <WordedText value={worded(t.status, watch.status, t.statusUnknown)} />
         </span>
+        <NoShopReadable watch={watch} />
         <LookupLine watch={watch} />
       </div>
       <Message kind={alerts?.kind ?? 'muted'} text={alerts?.text ?? null} />

@@ -122,6 +122,15 @@ const open = () => draw(() => <WatchDetailView id={7} onBack={() => {}} />, pass
 const reads = () => asked.filter((a) => a.path === '/watches/7' && a.method === 'GET').length;
 const IN_HAND = ['due', 'being_checked_or_soon'] as const;
 
+describe('the head of the page', () => {
+  it('says beside "active" that no shop can be read, where the server says so (P2-W5)', async () => {
+    const WORDS = 'no shop can be read for a price at the moment';
+    expect((await open()).text()).not.toContain(WORDS);
+    watch = { ...watch, noShopReadable: true };
+    expect((await open()).text()).toContain(`active${WORDS}`);
+  });
+});
+
 describe('what is typed and not saved', () => {
   it.each([
     ['nothing is due', { state: 'not_due', nextCheckAt: NEXT }],
