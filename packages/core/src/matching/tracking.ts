@@ -42,7 +42,6 @@ const NAMES: ReadonlySet<string> = new Set([
   'athbdg',
   'athcgid',
   'athcpid',
-  'athena',
   'athguid',
   'athieid',
   'athpgid',
@@ -65,8 +64,14 @@ const NAMES: ReadonlySet<string> = new Set([
   'scm',
 ]);
 
-/** True for a query parameter that only tracks a visit (any case; every `utm_*` one). */
-export function isTrackingParameter(name: string): boolean {
+/**
+ * Words another shop could name an option by, each tracking only with the one value seen:
+ * Walmart's links carry `athena=true`.
+ */
+const WITH_VALUE: ReadonlyMap<string, string> = new Map([['athena', 'true']]);
+
+/** True for a query parameter that only tracks a visit (a name in any case; every `utm_*` one). */
+export function isTrackingParameter(name: string, value: string): boolean {
   const key = name.trim().toLowerCase();
-  return key.startsWith('utm_') || NAMES.has(key);
+  return key.startsWith('utm_') || NAMES.has(key) || WITH_VALUE.get(key) === value;
 }

@@ -308,13 +308,13 @@ function cleanVariant(variant: unknown): Record<string, string> {
  * `isTrackingParameter`, the one list). What is left (`?color=Red`)
  * is what the store's page may select by option, and nothing else reads it. Rows stored before
  * this keep their options; the ladder drops those that repeat the URL's own variant-naming
- * parameters (`withoutUrlEcho`).
+ * parameters (`withoutUrlEcho`), and `selectorOf` (sweep/rows.ts) its tracking ones.
  */
 function variantOf(url: URL): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [name, value] of url.searchParams) {
     const key = name.toLowerCase();
-    if (VARIANT_PARAMS.has(key) || isTrackingParameter(key)) continue;
+    if (VARIANT_PARAMS.has(key) || isTrackingParameter(key, value)) continue;
     // listing.variant_json holds option names as the store writes them (StoreText) and values.
     if (/^\S(?:.{0,98}\S)?$/.test(name) && value.length >= 1 && value.length <= 200) {
       out[name] = value;

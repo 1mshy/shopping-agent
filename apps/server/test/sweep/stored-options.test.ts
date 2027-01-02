@@ -105,7 +105,8 @@ describe('an option that can pick a variant is always sent', () => {
 
   it("when a shop's own option has the name of a tracking parameter: the link does not carry it", () => {
     // A shop's catalog names its options itself (sources directory/ucp.ts), "Tag" or "Ref" too.
-    for (const option of [{ Tag: 'Red' }, { Ref: 'Red' }, { athbdg: 'Red' }]) {
+    for (const name of ['Tag', 'Ref', 'athbdg']) {
+      const option = { [name]: 'Red' };
       expect(sent(`${PAGE}?variant=42`, option)).toEqual({ options: option });
     }
     expect(sent(`${PAGE}?athbdg=L1400`, { athbdg: 'Red' })).toEqual({ options: { athbdg: 'Red' } });

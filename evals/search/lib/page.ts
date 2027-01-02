@@ -23,7 +23,10 @@ export function pageKey(link: string): string {
   const query = url.search
     .slice(1)
     .split('&')
-    .filter((part) => part !== '' && !isTrackingParameter(part.split('=')[0] ?? ''))
+    .filter((part) => {
+      const [name = '', value = ''] = part.split('=');
+      return part !== '' && !isTrackingParameter(name, value);
+    })
     .join('&');
   const path = url.pathname.replace(/\/$/, '').replace(IN_COLLECTION, '$1$2');
   return `${url.protocol}//${url.host.replace(/^www\./, '')}${path}${query === '' ? '' : `?${query}`}`;

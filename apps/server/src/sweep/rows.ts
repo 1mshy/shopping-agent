@@ -1,6 +1,7 @@
 // The sweep's SQL side: the rows it reads and the transaction it writes in. Every read here is of
 // tables other units own; the sweep writes price_observation, listing_title, listing, listing_check,
 // store health, watch reference and lookup columns, and (through the outbox) notification_event and delivery.
+import { isTrackingParameter } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import { type Condition, VariantPin, VariantsSeen } from '@agentic-dasher/shared';
 import type { ListingRead, VariantSelector } from '@agentic-dasher/sources';
@@ -51,13 +52,23 @@ export function immediate<T>(db: Database, fn: () => T): T {
  * The variant selector a listing's reads send (S§5.2 "Variant coupling"): its pinned variant
  * (migration 0008), else the options stored with it, else none (the URL alone selects, and with
  * several variants the reader may take the cheapest by default, which the check then pins).
+ *
+ * A row can hold its link's tracking parameters as options, stored by an intake that did not know
+ * them yet: no page answers those, so they are not sent. The row stays as it is, for its verdicts are
+ * keyed by it. Only what the address itself carries is left out: a shop can name an option of its
+ * own "Tag" or "Ref".
  */
 export function selectorOf(
-  listing: Pick<ListingRow, 'variant' | 'variantPin'>,
+  listing: Pick<ListingRow, 'variant' | 'variantPin' | 'urlCanonical'>,
 ): VariantSelector | null {
   const pin = VariantPin.safeParse(listing.variantPin);
   if (pin.success) return pin.data.selector;
-  return Object.keys(listing.variant).length > 0 ? { options: listing.variant } : null;
+  const carried = URL.parse(listing.urlCanonical)?.searchParams;
+  const options = Object.entries(listing.variant).filter(
+    ([name, value]) =>
+      !isTrackingParameter(name, value) || carried?.getAll(name).includes(value) !== true,
+  );
+  return options.length > 0 ? { options: Object.fromEntries(options) } : null;
 }
 
 /** The pinned variant of a listing, or null when it has none (or an unreadable one). */
