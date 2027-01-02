@@ -3,6 +3,7 @@
 import { openDatabase, schema } from '@agentic-dasher/db';
 import { asc, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RUN_LOCK_WAIT_MS } from '../../src/runs/tx.ts';
 import { CA, PROFILE, World } from './harness.ts';
 
 let w: World;
@@ -23,12 +24,12 @@ const record = (host: string) => ({
 });
 
 /** A search as a process that died left it, its log holding a record of this host where one is given. */
-function left(host?: string): number {
+function left(host?: string, status: 'queued' | 'running' = 'running'): number {
   const at = w.clock.iso;
   const id = w.db.orm
     .insert(schema.searchRun)
     .values({
-      ...{ profileId: PROFILE, mode: 'fast', status: 'running', input: 'Widget', ...CA },
+      ...{ profileId: PROFILE, mode: 'fast', status, input: 'Widget', ...CA },
       ...{ budget: {}, createdAt: at, cancelRequestedAt: null, endedAt: null },
       ...{ intent: null, coverage: null, result: null, runId: null },
     })
@@ -56,6 +57,19 @@ function damage(id: number, column: string, value: string): void {
   w.exec('PRAGMA ignore_check_constraints = ON');
   w.db.orm.run(sql`update search_run set ${sql.raw(column)} = ${value} where id = ${id}`);
   w.exec('PRAGMA ignore_check_constraints = OFF');
+}
+
+/** The service on a connection that says which wait each transaction begins with, `before` it does. */
+function watched(before: (n: number) => void = () => {}) {
+  const waits: number[] = [];
+  let wait = Number.NaN;
+  const exec = (statement: string) => {
+    const set = /^PRAGMA busy_timeout = (\d+)$/.exec(statement);
+    if (set) wait = Number(set[1]);
+    if (statement === 'BEGIN IMMEDIATE') before(waits.push(wait));
+    w.db.exec(statement);
+  };
+  return { svc: w.build({ db: { ...w.db, exec } }), waits };
 }
 
 interface Row {
@@ -137,7 +151,63 @@ describe('a search that cannot be ended', () => {
   });
 });
 
+it('a search that had not begun its work is ended too', () => {
+  const ids = [left(undefined, 'queued'), left()];
+  expect(w.build().recover()).toBe(2);
+  for (const id of ids) expectEnded(id, { sources: [] });
+});
+
+it('a search that another process ends after it was listed keeps that end and its result', () => {
+  const ids = [left(), left('a.example.ca'), left()];
+  const theirs = ids[1] as number;
+  const other = openDatabase(w.tmp.file);
+  const end = JSON.stringify({ status: 'completed', coverage: record('a.example.ca') });
+  const { svc } = watched((n) => {
+    if (n !== 2) return;
+    other.orm.run(sql`insert into search_event
+      (search_run_id, profile_id, seq, event, payload_json, created_at)
+      values (${theirs}, ${PROFILE}, 2, 'end', ${end}, ${w.clock.iso})`);
+    other.orm.run(sql`update search_run set status = 'completed', ended_at = ${w.clock.iso},
+      coverage_json = ${JSON.stringify(record('a.example.ca'))}, result_json = '{"kind":"ranked"}'
+      where id = ${theirs}`);
+  });
+  const ended = svc.recover();
+  other.close();
+  expect(ended).toBe(2);
+  expect(rows()[1]).toMatchObject({
+    ...{ status: 'completed', ended_at: w.clock.iso, result_json: '{"kind":"ranked"}' },
+    coverage_json: JSON.stringify(record('a.example.ca')),
+  });
+  expect(ends(theirs)).toMatchObject([{ status: 'completed' }]);
+  expect(w.logs).toEqual([]);
+  for (const id of ids) if (id !== theirs) expectEnded(id, { sources: [] });
+});
+
 describe('a locked database', () => {
+  it('is waited for once, not once for each search, and each is tried and logged', () => {
+    const ids = Array.from({ length: 12 }, () => left());
+    const { svc, waits } = watched();
+    const other = openDatabase(w.tmp.file);
+    other.exec('BEGIN IMMEDIATE');
+    expect(svc.recover()).toBe(0);
+    other.exec('ROLLBACK');
+    other.close();
+    expect(waits).toEqual([RUN_LOCK_WAIT_MS, ...Array(11).fill(0)]);
+    expect(w.logs.map((r) => r.searchRunId)).toEqual(ids);
+    // The next start waits for it again.
+    waits.length = 0;
+    expect(svc.recover()).toBe(12);
+    expect(waits).toEqual(Array(12).fill(RUN_LOCK_WAIT_MS));
+  });
+
+  it('a search that fails for another reason takes no wait from those after it', () => {
+    const ids = [left(), left(), left()];
+    damage(ids[0] as number, 'created_at', SECRET);
+    const { svc, waits } = watched();
+    expect(svc.recover()).toBe(2);
+    expect(waits).toEqual(Array(3).fill(RUN_LOCK_WAIT_MS));
+  });
+
   it('ends none: each is logged, and the next try ends them all', () => {
     const ids = [left(), left()];
     const svc = w.build();

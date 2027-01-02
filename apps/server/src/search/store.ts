@@ -32,7 +32,7 @@ import type { ListingRead, Market, ReadRequest } from '@agentic-dasher/sources';
 import { and, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
-import { briefly } from '../runs/tx.ts';
+import { briefly, RUN_LOCK_WAIT_MS } from '../runs/tx.ts';
 import {
   itsOwn,
   type ListingRow,
@@ -211,7 +211,9 @@ function savedCoverage(db: Database, id: number): CoverageRecord | null {
  *
  * Each in a transaction of its own, which reads no column it can do without (P2-W4f): a damaged row
  * is ended too, and one that cannot be ended is told to `notEnded`, stays open for the next try, and
- * keeps no other from its end. Returns how many were ended.
+ * keeps no other from its end. One that another process ended since it was listed keeps that end. A
+ * locked database is waited for once: after that each of the rest is tried without a wait. Returns
+ * how many were ended here.
  */
 export function recoverRuns(
   db: Database,
@@ -236,26 +238,40 @@ export function recoverRuns(
     detail: 'the process running this search ended before it did',
   };
   let ended = 0;
+  let waitMs = RUN_LOCK_WAIT_MS;
   for (const { id, profileId, createdAt, cancelAt } of open) {
     try {
-      briefly(db, () => {
-        const logged = loggedCoverage(db, id) ?? { sources: [] };
-        const coverage = savedCoverage(db, id) ?? (cancelAt === null ? notStopped(logged) : logged);
-        endAbandoned(db, id, profileId, coverage, at);
-        db.orm
-          .update(run)
-          .set({
-            status: 'failed',
-            coverage,
-            result,
-            // Not before its start or its cancel, where the clock was set back since.
-            endedAt: [createdAt ?? at, cancelAt ?? at].reduce((a, b) => (a < b ? b : a), at),
-          })
-          .where(eq(run.id, id))
-          .run();
-      });
-      ended += 1;
+      const done = briefly(
+        db,
+        () => {
+          const still = db.orm
+            .select({ id: run.id })
+            .from(run)
+            .where(and(eq(run.id, id), isNull(run.endedAt)))
+            .get();
+          if (still === undefined) return false;
+          const logged = loggedCoverage(db, id) ?? { sources: [] };
+          const coverage =
+            savedCoverage(db, id) ?? (cancelAt === null ? notStopped(logged) : logged);
+          endAbandoned(db, id, profileId, coverage, at);
+          db.orm
+            .update(run)
+            .set({
+              status: 'failed',
+              coverage,
+              result,
+              // Not before its start or its cancel, where the clock was set back since.
+              endedAt: [createdAt ?? at, cancelAt ?? at].reduce((a, b) => (a < b ? b : a), at),
+            })
+            .where(eq(run.id, id))
+            .run();
+          return true;
+        },
+        waitMs,
+      );
+      if (done) ended += 1;
     } catch (error) {
+      if (error instanceof RunStoreBusyError) waitMs = 0;
       notEnded(id, error);
     }
   }
