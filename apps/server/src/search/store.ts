@@ -185,10 +185,19 @@ export function finishRun(
 }
 
 /**
+ * The record of a run with no cancel stored (P2-W4e): a shutdown, or the chat, stops a search as a
+ * person's cancel does, and nothing stored tells which it was. What was under way is told as timed
+ * out, as after any crash where no cancel is known of.
+ */
+const notStopped = (record: CoverageRecord): CoverageRecord => ({
+  ...record,
+  sources: record.sources.map(({ stopped, ...s }) => (stopped ? { ...s, timedOut: true } : s)),
+});
+
+/**
  * At boot: every run still open was left by a process that died (one process runs searches). Each
- * ends `failed`, saying so, keeping the coverage it saved, with an `end` after its events. One whose
- * cancel is stored keeps that time, and takes the coverage its log holds, which says what the cancel
- * stopped. Not one without: a shutdown, or the chat, stops a search as a person's cancel does.
+ * ends `failed`, saying so, with an `end` after its events and the coverage its log holds, if it had
+ * come that far. One whose cancel is stored keeps that time, and its record says what that stopped.
  */
 export function recoverRuns(db: Database, at: string, skip: ReadonlySet<number>): number {
   return briefly(db, () => {
@@ -200,8 +209,9 @@ export function recoverRuns(db: Database, at: string, skip: ReadonlySet<number>)
       .filter((r) => !skip.has(r.id));
     for (const r of open) {
       const cancelAt = r.cancelRequestedAt;
-      const logged = cancelAt === null ? null : loggedCoverage(db, r.id);
-      const coverage = (r.coverage as CoverageRecord | null) ?? logged ?? { sources: [] };
+      const logged = loggedCoverage(db, r.id) ?? { sources: [] };
+      const coverage =
+        (r.coverage as CoverageRecord | null) ?? (cancelAt === null ? notStopped(logged) : logged);
       const result: StoredResult = {
         kind: 'failed',
         code: 'interrupted',

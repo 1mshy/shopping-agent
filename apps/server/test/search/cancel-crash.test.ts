@@ -1,6 +1,7 @@
 // P2-W4a: a search that crashes, or whose process dies, in the middle of a cancel. It ends `failed`
 // once, never as cancelled: what a cancelled search stores (its ranked partial result) is not there.
 // P2-W4d: when the cancel was asked for is stored at once, so the next start knows of it.
+// P2-W4e: one that nobody cancelled keeps the record its log holds too.
 import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,8 +28,8 @@ describe('a crash during a cancel', () => {
   const of = (id: number, host: string) =>
     w.coverage(id).find((s) => s.host === `${host}.example.ca`);
 
-  /** A search with one shop read, one that refused and one still being read, cancelled at 2 s. */
-  async function cancelled(extra: Parameters<World['build']>[0]) {
+  /** A search with one shop read, one that refused and one still being read, at 2 s. */
+  async function reading(extra: Parameters<World['build']>[0]) {
     w = new World();
     const urls = ['priced', 'refused', 'slow'].map(page);
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...urls) } });
@@ -39,9 +40,15 @@ describe('a crash during a cancel', () => {
     const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(2 * SEC);
+    return { svc, id: started.searchRunId };
+  }
+
+  /** The same, cancelled then. */
+  async function cancelled(extra: Parameters<World['build']>[0]) {
+    const { svc, id } = await reading(extra);
     const at = w.clock.iso;
-    expect(svc.cancel(started.searchRunId, PERSON)).toEqual({ ok: true, status: 'running' });
-    return { svc, id: started.searchRunId, at };
+    expect(svc.cancel(id, PERSON)).toEqual({ ok: true, status: 'running' });
+    return { svc, id, at };
   }
 
   it('the run throws: it ends failed, with when the cancel came and what that stopped', async () => {
@@ -93,6 +100,68 @@ describe('a crash during a cancel', () => {
     expect(next.cancel(id, PERSON)).toEqual({ ok: false, status: 'failed' });
     expect(next.recover()).toBe(0);
     expect(w.run(id)).toEqual(row);
+  });
+
+  describe('nobody cancelled, and the process dies (P2-W4e)', () => {
+    /** What the next start makes of it: failed, interrupted, no cancel told of, one `end` more. */
+    function recovered(id: number) {
+      const before = w.events(id);
+      const next = w.build();
+      expect(next.recover()).toBe(1);
+      const row = w.run(id);
+      expect(row).toMatchObject({
+        status: 'failed',
+        result: { kind: 'failed', code: 'interrupted' },
+        endedAt: w.clock.iso,
+        cancelRequestedAt: null,
+      });
+      const events = w.events(id);
+      expect(events.slice(0, -1)).toEqual(before);
+      const folded = foldStream(events);
+      expect(folded.ok && folded.end).toMatchObject({ status: 'failed', coverage: row?.coverage });
+      expect(next.recover()).toBe(0);
+      expect(w.run(id)).toEqual(row);
+      return row?.coverage;
+    }
+    const logged = (id: number) =>
+      w.events(id).flatMap((e) => {
+        return e.event === 'block' && e.block.type === 'coverage' ? [e.block.coverage] : [];
+      });
+
+    it('after its time ran out, its end not stored: it keeps the record its log holds', async () => {
+      const { id } = await reading(NEVER_ENDS);
+      await w.advance(60 * SEC);
+      expect(w.run(id)).toMatchObject({ status: 'running', endedAt: null, coverage: null });
+      const held = logged(id);
+      expect(held).toHaveLength(1);
+      expect(recovered(id)).toEqual(held[0]);
+      expect(of(id, 'priced')).toMatchObject({ completed: true, timedOut: false, verified: 1 });
+      expect(of(id, 'refused')).toMatchObject({ ...OPEN, walled: true });
+      expect(of(id, 'slow')).toMatchObject({ ...OPEN, timedOut: true });
+    });
+
+    it('stopped by a shutdown: what that left under way is timed out, not stopped', async () => {
+      const { svc, id } = await reading(NEVER_ENDS);
+      void svc.stop();
+      await w.advance(SEC);
+      const [held] = logged(id);
+      expect(held?.sources.filter((s) => s.stopped)).toHaveLength(1);
+      // All else is as the log has it.
+      expect(recovered(id)).toEqual({
+        ...held,
+        sources: held?.sources.map(({ stopped, ...s }) => (stopped ? { ...s, timedOut: true } : s)),
+      });
+      expect(of(id, 'priced')).toMatchObject({ completed: true, timedOut: false, verified: 1 });
+      expect(of(id, 'refused')).toMatchObject({ ...OPEN, walled: true });
+      expect(of(id, 'slow')).toMatchObject({ ...OPEN, timedOut: true });
+      expect(of(id, 'slow')).not.toHaveProperty('stopped');
+    });
+
+    it('while it still reads: its log has no record yet, and nothing is said of its shops', async () => {
+      const { id } = await reading({});
+      expect(logged(id)).toEqual([]);
+      expect(recovered(id)).toEqual({ sources: [] });
+    });
   });
 
   it('the process is killed in the turn of the cancel: its time is in the database', () => {
@@ -169,11 +238,12 @@ describe('a crash during a cancel', () => {
     expect(w.run(none)?.coverage).toEqual({ sources: [] });
   });
 
-  it.each([
+  const DAMAGED = [
     ['is no JSON', '{"blockId":1,"block":{"type":"cov'],
     ['is a record this version does not know', block({ sources: [{ kind: 'store' }] })],
     ['holds no record in its place', block('none')],
-  ])('a log that %s is no record, and stops the end of no search', (_what, damaged) => {
+  ] as const;
+  it.each(DAMAGED)('a log that %s is no record, and stops the end of no search', (_, damaged) => {
     w = new World();
     const at = w.clock.iso;
     const whole = [record('a.example.ca'), record('c.example.ca')];
@@ -182,6 +252,28 @@ describe('a crash during a cancel', () => {
     const rows = ids.map((id) => w.run(id));
     for (const row of rows) expect(row).toMatchObject({ status: 'failed', cancelRequestedAt: at });
     expect(rows.map((row) => row?.coverage)).toEqual([whole[0], { sources: [] }, whole[1]]);
+    expect(w.logs).toEqual([]);
+  });
+  it.each(DAMAGED)('nor where nobody cancelled: a log that %s (P2-W4e)', (_, damaged) => {
+    w = new World();
+    const rest = { modelSteps: [{ step: 'judge', ended: 'cut' }], sourcesLeftOut: 2 };
+    const a = record('a.example.ca').sources.map(({ stopped: _, ...s }) => ({
+      ...s,
+      timedOut: true,
+    }));
+    const ids = [
+      left(null, damaged),
+      left(null, block({ ...record('a.example.ca'), ...rest })),
+      left(w.clock.iso, block(record('b.example.ca'))),
+    ];
+    expect(w.build().recover()).toBe(3);
+    const rows = ids.map((id) => w.run(id));
+    for (const row of rows) expect(row).toMatchObject({ status: 'failed' });
+    expect(rows.map((row) => row?.coverage)).toEqual([
+      { sources: [] },
+      { sources: a, ...rest },
+      record('b.example.ca'),
+    ]);
     expect(w.logs).toEqual([]);
   });
 
@@ -354,11 +446,10 @@ describe('when a cancel was asked for is stored at once (P2-W4d)', () => {
       expect(stored(id)).toBeNull();
       // Killed there: no cancel is told of, in the run or in its record.
       expect(w.build().recover()).toBe(1);
-      expect(w.run(id)).toMatchObject({
-        status: 'failed',
-        cancelRequestedAt: null,
-        coverage: { sources: [] },
-      });
+      expect(w.run(id)).toMatchObject({ status: 'failed', cancelRequestedAt: null });
+      const shops = w.coverage(id).filter((s) => s.kind === 'store');
+      expect(shops).toMatchObject([{ ...OPEN, timedOut: true }]);
+      expect(shops[0]).not.toHaveProperty('stopped');
     });
 
     it('one that ends its searches stores what it did before: cancelled, with its time', async () => {
