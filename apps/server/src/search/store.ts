@@ -20,7 +20,7 @@ import { buildObservationRecord, type RankObservation } from '@agentic-dasher/co
 import { type Database, schema } from '@agentic-dasher/db';
 import {
   type Condition,
-  type CoverageRecord,
+  CoverageRecord,
   ListingCurrency,
   type SearchIntent,
   SearchOrigin,
@@ -194,44 +194,72 @@ const notStopped = (record: CoverageRecord): CoverageRecord => ({
   sources: record.sources.map(({ stopped, ...s }) => (stopped ? { ...s, timedOut: true } : s)),
 });
 
+/** The record an open run's row holds, or null where it has none or it cannot be read (damaged). */
+function savedCoverage(db: Database, id: number): CoverageRecord | null {
+  try {
+    const row = db.orm.select({ coverage: run.coverage }).from(run).where(eq(run.id, id)).get();
+    return CoverageRecord.safeParse(row?.coverage).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * At boot: every run still open was left by a process that died (one process runs searches). Each
  * ends `failed`, saying so, with an `end` after its events and the coverage its log holds, if it had
  * come that far. One whose cancel is stored keeps that time, and its record says what that stopped.
+ *
+ * Each in a transaction of its own, which reads no column it can do without (P2-W4f): a damaged row
+ * is ended too, and one that cannot be ended is told to `notEnded`, stays open for the next try, and
+ * keeps no other from its end. Returns how many were ended.
  */
-export function recoverRuns(db: Database, at: string, skip: ReadonlySet<number>): number {
-  return briefly(db, () => {
-    const open = db.orm
-      .select()
-      .from(run)
-      .where(and(isNull(run.endedAt), inArray(run.status, ['queued', 'running'])))
-      .all()
-      .filter((r) => !skip.has(r.id));
-    for (const r of open) {
-      const cancelAt = r.cancelRequestedAt;
-      const logged = loggedCoverage(db, r.id) ?? { sources: [] };
-      const coverage =
-        (r.coverage as CoverageRecord | null) ?? (cancelAt === null ? notStopped(logged) : logged);
-      const result: StoredResult = {
-        kind: 'failed',
-        code: 'interrupted',
-        detail: 'the process running this search ended before it did',
-      };
-      endAbandoned(db, r.id, r.profileId, coverage, at);
-      db.orm
-        .update(run)
-        .set({
-          status: 'failed',
-          coverage,
-          result,
-          // Not before its start or its cancel, where the clock was set back since.
-          endedAt: [r.createdAt ?? at, cancelAt ?? at].reduce((a, b) => (a < b ? b : a), at),
-        })
-        .where(eq(run.id, r.id))
-        .run();
+export function recoverRuns(
+  db: Database,
+  at: string,
+  skip: ReadonlySet<number>,
+  notEnded: (id: number, error: unknown) => void,
+): number {
+  const open = db.orm
+    .select({
+      id: run.id,
+      profileId: run.profileId,
+      createdAt: run.createdAt,
+      cancelAt: run.cancelRequestedAt,
+    })
+    .from(run)
+    .where(and(isNull(run.endedAt), inArray(run.status, ['queued', 'running'])))
+    .all()
+    .filter((r) => !skip.has(r.id));
+  const result: StoredResult = {
+    kind: 'failed',
+    code: 'interrupted',
+    detail: 'the process running this search ended before it did',
+  };
+  let ended = 0;
+  for (const { id, profileId, createdAt, cancelAt } of open) {
+    try {
+      briefly(db, () => {
+        const logged = loggedCoverage(db, id) ?? { sources: [] };
+        const coverage = savedCoverage(db, id) ?? (cancelAt === null ? notStopped(logged) : logged);
+        endAbandoned(db, id, profileId, coverage, at);
+        db.orm
+          .update(run)
+          .set({
+            status: 'failed',
+            coverage,
+            result,
+            // Not before its start or its cancel, where the clock was set back since.
+            endedAt: [createdAt ?? at, cancelAt ?? at].reduce((a, b) => (a < b ? b : a), at),
+          })
+          .where(eq(run.id, id))
+          .run();
+      });
+      ended += 1;
+    } catch (error) {
+      notEnded(id, error);
     }
-    return open.length;
-  });
+  }
+  return ended;
 }
 
 export function readRun(db: Database, id: number): SearchRunView | null {

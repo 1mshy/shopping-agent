@@ -354,7 +354,10 @@ export interface SearchService {
    * when the run leaves this process), and `listener('stop')` once `stop` has ended every run.
    */
   subscribe(searchRunId: number, listener: (signal: StreamSignal) => void): StreamSubscription;
-  /** At boot: ends `failed` every run a process that died left open. Returns how many. */
+  /**
+   * At boot: ends `failed` every run a process that died left open. Returns how many; one that could
+   * not be ended is logged and stays open for the next try.
+   */
   recover(): number;
   /**
    * Cancels every run and resolves once no run is live (shutdown); a start meanwhile is refused
