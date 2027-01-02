@@ -1,8 +1,8 @@
 // The one way the run records write (the store, the repair, the trim) and the search path's writes:
-// a BEGIN IMMEDIATE transaction that waits at most RUN_LOCK_WAIT_MS for the write lock and leaves
-// the connection outside a transaction, whatever fails. It only ever rolls back a transaction it
-// opened: on a connection already inside a caller's transaction it throws NestedTransactionError
-// and touches nothing. Not the scheduler's `immediate()` (scheduler/store.ts), which does not roll
+// a BEGIN IMMEDIATE transaction that waits at most RUN_LOCK_WAIT_MS (or the caller's own `waitMs`)
+// for the write lock and leaves the connection outside a transaction, whatever fails. It only ever
+// rolls back a transaction it opened: on a connection already inside a caller's transaction it
+// throws NestedTransactionError and touches nothing. Not the scheduler's `immediate()` (scheduler/store.ts), which does not roll
 // back a COMMIT that fails.
 import { RunStoreBusyError } from '@agentic-dasher/agent';
 import type { Database } from '@agentic-dasher/db';
@@ -70,9 +70,9 @@ function restoreTimeout(db: Database, before: number, quiet: boolean): void {
 }
 
 /**
- * Runs `fn` in a BEGIN IMMEDIATE transaction that waits at most RUN_LOCK_WAIT_MS for the write
- * lock. How the wait is bounded: the connection's busy timeout (5,000 ms, set in packages/db
- * open.ts) is read with `PRAGMA busy_timeout`, set to RUN_LOCK_WAIT_MS, and set back to what was
+ * Runs `fn` in a BEGIN IMMEDIATE transaction that waits at most `waitMs` for the write lock (0: not
+ * at all). How the wait is bounded: the connection's busy timeout (5,000 ms, set in packages/db
+ * open.ts) is read with `PRAGMA busy_timeout`, set to `waitMs`, and set back to what was
  * read once the transaction has committed or been rolled back. Reading, lowering, the transaction and restoring are one synchronous block
  * (better-sqlite3 is synchronous), so no other code uses the connection while its timeout is low.
  *
@@ -84,14 +84,14 @@ function restoreTimeout(db: Database, before: number, quiet: boolean): void {
  * where the connection says so, else from the BEGIN's own refusal) it throws NestedTransactionError
  * and issues no ROLLBACK: the caller's transaction and its rows stay as they were.
  */
-export function briefly<T>(db: Database, fn: () => T): T {
+export function briefly<T>(db: Database, fn: () => T, waitMs = RUN_LOCK_WAIT_MS): T {
   if (inTransaction(db) === true) throw new NestedTransactionError(NESTED_MESSAGE);
   const row = db.orm.get<{ timeout: number }>(sql`pragma busy_timeout`);
   const before = row?.timeout;
   if (!(typeof before === 'number' && Number.isSafeInteger(before) && before >= 0)) {
     throw new Error('run records: the connection has no busy timeout to restore');
   }
-  db.exec(`PRAGMA busy_timeout = ${RUN_LOCK_WAIT_MS}`);
+  db.exec(`PRAGMA busy_timeout = ${waitMs}`);
   try {
     db.exec('BEGIN IMMEDIATE');
   } catch (error) {
@@ -99,7 +99,7 @@ export function briefly<T>(db: Database, fn: () => T): T {
     if (isNestedBegin(error)) throw new NestedTransactionError(NESTED_MESSAGE, { cause: error });
     if (isBusy(error)) {
       throw new RunStoreBusyError(
-        `the database was locked for more than ${RUN_LOCK_WAIT_MS} ms; nothing was written`,
+        `the database was locked for more than ${waitMs} ms; nothing was written`,
         { cause: error },
       );
     }
@@ -114,7 +114,7 @@ export function briefly<T>(db: Database, fn: () => T): T {
     restoreTimeout(db, before, true);
     if (isBusy(error)) {
       throw new RunStoreBusyError(
-        `the database was locked for more than ${RUN_LOCK_WAIT_MS} ms; nothing was written`,
+        `the database was locked for more than ${waitMs} ms; nothing was written`,
         { cause: error },
       );
     }

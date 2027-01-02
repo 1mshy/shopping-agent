@@ -308,6 +308,7 @@ export interface SearchRunView {
   readonly result: StoredResult | null;
   readonly createdAt: string | null;
   readonly endedAt: string | null;
+  /** Also while it still runs, from the cancel on, where the database took it then (P2-W4d). */
   readonly cancelRequestedAt: string | null;
   /** Null when what is stored is no origin this version knows. */
   readonly origin: SearchOrigin | null;
@@ -326,7 +327,8 @@ export interface SearchService {
   start(request: StartRequest): StartResult;
   /**
    * Asks a run to stop: no request starts after this; it ends `cancelled` with its evidence. A run
-   * whose end is decided (written, or waiting to be) answers with that end's status.
+   * whose end is decided (written, or waiting to be) answers with that end's status. When it was
+   * asked is stored at once, after the work is stopped, or with the end where the database is busy.
    */
   cancel(searchRunId: number): { readonly ok: boolean; readonly status: SearchRunStatus | null };
   /** The saved run; while its end waits to be written, with that end's status and record. */

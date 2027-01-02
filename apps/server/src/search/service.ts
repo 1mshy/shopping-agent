@@ -5,14 +5,15 @@
 // module owns the run's lifecycle, its deadline and its progress log.
 //
 // The end of a run. The run is *decided* when the service first tries to write its end: a cancel
-// before that moment ends it `cancelled` (unless it failed) and records when it was asked; a
-// cancel at or after it is a cancel after the end, answered with the decided status and recorded
-// nowhere. The end is tried at once, then on any error through END_RETRIES_MS (the run keeps its
-// slot meanwhile), then the run is *held*: its slot is given back and its end is tried once a
-// minute for as long as the process lives. At most MAX_HELD_ENDS runs are held; beyond that the
-// oldest is given up (logged), and boot recovery ends it `failed`. `get` and `cancel` answer a held
-// run's decided status. `stop` makes one last attempt for each held run and logs those it could
-// not end, which boot recovery ends `failed`.
+// before that moment ends it `cancelled` (unless it failed) and records when it was asked (at once
+// where the database takes it without a wait, else with the end: P2-W4d); a cancel at or after it
+// is a cancel after the end, answered with the decided status and recorded nowhere. The end is
+// tried at once, then on any error through END_RETRIES_MS (the run keeps its slot meanwhile), then
+// the run is *held*: its slot is given back and its end is tried once a minute for as long as the
+// process lives. At most MAX_HELD_ENDS runs are held; beyond that the oldest is given up (logged),
+// and boot recovery ends it `failed`. `get` and `cancel` answer a held run's decided status. `stop`
+// makes one last attempt for each held run and logs those it could not end, which boot recovery
+// ends `failed`.
 //
 // P2-6b serves `start`, `cancel`, `get` and the progress log over HTTP (routes.ts, stream/): a
 // stream reads the table and learns of new rows through `subscribe`, which each run's EventLog
@@ -41,7 +42,15 @@ import { createEventLog, type EventLog, readEvents } from './events.ts';
 import { nameOf } from './intent.ts';
 import { errorName } from './log.ts';
 import { finalCoverage, type PipelineDeps, type RunOutcome, runPipeline } from './pipeline.ts';
-import { finishRun, iso, readRun, recoverRuns, saveRun, updateOpenRun } from './store.ts';
+import {
+  finishRun,
+  iso,
+  readRun,
+  recoverRuns,
+  saveRun,
+  storeCancel,
+  updateOpenRun,
+} from './store.ts';
 import {
   MAX_SEARCHES_AT_ONCE,
   NOT_BUILT,
@@ -355,6 +364,9 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     if (run.deadline === null) return { ok: true, status: 'cancelled' };
     run.modelCancel.abort();
     run.deadline.cancel();
+    // After the work is stopped. The two above need no such write: their end is in this same turn.
+    // Nor does a shutdown's stop, which nobody asked for: its time is stored with the end only.
+    if (!stopping) storeCancel(db, run.id, run.cancelAt);
     return { ok: true, status: 'running' };
   }
 

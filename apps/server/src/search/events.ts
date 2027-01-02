@@ -15,12 +15,12 @@
 // that the table holds more without polling.
 import { type Database, schema } from '@agentic-dasher/db';
 import {
-  type CoverageRecord,
+  CoverageRecord,
   type PatchOp,
   type StreamBlock,
   StreamEvent,
 } from '@agentic-dasher/shared';
-import { and, asc, desc, eq, gt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
 import { briefly } from '../runs/tx.ts';
 import type { Timers } from '../scheduler/time.ts';
 import { errorName } from './log.ts';
@@ -285,6 +285,21 @@ export function endAbandoned(
     payload: { status: 'failed', coverage },
     at,
   });
+}
+
+/** The coverage record the run's log holds (its `coverage` block), or null when it has none. */
+export function loggedCoverage(db: Database, searchRunId: number): CoverageRecord | null {
+  const e = schema.searchEvent;
+  const isCoverage = sql`json_extract(${e.payload}, '$.block.type') = 'coverage'`;
+  const last = db.orm
+    .select({ payload: e.payload })
+    .from(e)
+    .where(and(eq(e.searchRunId, searchRunId), eq(e.event, 'block'), isCoverage))
+    .orderBy(desc(e.seq))
+    .limit(1)
+    .get();
+  const block = last?.payload.block as { readonly coverage?: unknown } | undefined;
+  return CoverageRecord.safeParse(block?.coverage).data ?? null;
 }
 
 /** P2-6b's stream: at most `limit` of a run's rows after `afterSeq`, in seq order, as stored. */
