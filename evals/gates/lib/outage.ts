@@ -34,7 +34,7 @@ export interface ArmPlan {
   readonly down: ServerMode;
   readonly slots: number;
   readonly recoverySlots: number;
-  /** Searches two minutes before an outage slot (1 is the first after the server went down). */
+  /** Searches in the minutes before an outage slot (1 is the first after the server went down). */
   readonly searches: readonly { readonly beforeSlot: number; readonly count: number }[];
   /**
    * The first slot at which the health job can call the endpoints down: 1 when searches have opened
@@ -165,12 +165,24 @@ export interface ArmRecord {
     readonly heard: readonly { readonly keyed: boolean; readonly body: unknown }[];
     /** The endpoints whose probe was recorded, one entry a probe. */
     readonly probed: readonly number[];
-    /** The endpoints whose breaker was open as the slot began; from slot 6 on, after its health run. */
+    /** The endpoints whose breaker was open as the slot began, read before its health run. */
     readonly open: readonly number[];
-    /** The endpoints whose breaker counted a failed call from then on: nobody searches meanwhile. */
+    /**
+     * The endpoints whose breaker counted a failed call, and those whose open window was set later,
+     * since the searches before the slot, or the slot before it where there are none. Nobody searches
+     * meanwhile.
+     */
     readonly failed: readonly number[];
+    readonly opened: readonly number[];
   }[];
 }
+
+/**
+ * How long before a slot, less its `late`, the watched pages are read and the searches begin. They must
+ * end before the slot, or its health run falls among them: the two that wait out a silent server take
+ * 80 s. A breaker they open stays open for 5 minutes, which is past the slot.
+ */
+const BEFORE_SLOT_MS = 4 * MINUTE;
 
 /** The two pages a search finds: the product itself, and one the rules leave undecided. */
 export const EXACT_URL = 'https://www.north-audio.example/p/zx100';
@@ -245,17 +257,21 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
     const noteJobCalls = (phase: Phase, slot: number, startsAt: number) => {
       const calls = model.requests.filter((r) => r.phase === 'jobs' && r.method === 'POST');
       const probes = world.probes();
-      const failures = new Map(world.breakers().map((b) => [b.endpoint, b.failures]));
+      const after = world.breakers();
+      const moved = (what: 'failures' | 'openUntil') =>
+        breakers
+          .filter((b) => after.some((a) => a.endpoint === b.endpoint && a[what] > b[what]))
+          .map((b) => b.endpoint);
       jobCalls.push({
         phase,
         slot,
         heard: calls.slice(heard).map(({ keyed, body }) => ({ keyed, body })),
         probed: probes.slice(probed),
         open: breakers.filter((b) => b.openUntil > startsAt).map((b) => b.endpoint),
-        failed: breakers
-          .filter((b) => (failures.get(b.endpoint) ?? 0) > b.failures)
-          .map((b) => b.endpoint),
+        failed: moved('failures'),
+        opened: moved('openUntil'),
       });
+      breakers = after;
       [heard, probed] = [calls.length, probes.length];
     };
 
@@ -289,14 +305,20 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
         upAt = clock.now();
         log(`${plan.arm}: the model's server is up at ${iso(upAt)} (drill clock)`);
       }
-      const before = slot(k) - 2 * MINUTE + late(k);
+      const before = slot(k) - BEFORE_SLOT_MS + late(k);
       await reach(before);
       const due = k > plan.slots ? 0 : (plan.searches.find((s) => s.beforeSlot === k)?.count ?? 0);
       for (let i = 1; i <= due; i += 1) await search('outage', `before slot ${k}, no. ${i}`);
+      // What the searches did to the breakers is theirs; all that follows is the jobs' doing.
+      if (due > 0) breakers = world.breakers();
+      if (clock.now() >= slot(k)) {
+        throw new Error(
+          `${plan.arm}: the searches before slot ${k} ran into it: too slow a machine`,
+        );
+      }
       // The outbox runs each minute. A search takes the clock through the next one by itself; an arm
       // without a search here must not jump over it, or its alert would be late by the drill's doing.
       await reach((Math.floor(before / MINUTE) + 1) * MINUTE);
-      breakers = world.breakers();
       const startsAt = slot(k) + 1_000 + late(k);
       await reach(startsAt);
       await reach(slot(k) + 2 * MINUTE + late(k));

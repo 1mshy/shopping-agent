@@ -18,6 +18,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · The outage drill sees a breaker that a job moves, late in an outage too (P2-G1-f3)
+
+- **The gap:** from the sixth health slot of the outage on, the drill looked at the circuit breakers only after the health run. A product that counted its own failed probe there passed: shown on main's drill with such a product, 0 findings in the 503 arm. It now has 3, one a slot.
+- The breakers are now read before every slot's health run and again after it, and the end of the open window is compared as well as the count. A product that opened the window without counting was already failed by main's drill, but with a wrong reason ("probed while its breaker was open"), and only from slot 6 on; it is now named for what it does, at each of the six slots with a probe.
+- **The searches begin earlier, in every arm:** three minutes before their slot, where it was 70 s (slot 5) and 110 s (slot 1). The two searches against a silent server take 80 s, so the health run of slot 5 had fallen among them. A drill whose searches still reach a slot stops with an error and gives no verdict.
+- Of the five mutants that no test caught in December only two kinds were written down, a wrong key and a counted failure in a real run; the list itself was on the other machine. So 59 single breaks of the drill's own code were made anew: 55 were caught, 3 more are since three tests were added, and one changes nothing that can be seen. A new test runs the real server with a probe that goes wrong at slots 5, 6 and 7: another key, a counted failure, an opened window.
+- Two points of the unit were already done and are left as they are: the README's line that a 503 is the only failed answer played (PR 115), and the wording of a run in real time as one arm of four (PR 168).
+- The whole drill on the clean commit `1523b28b` (this entry came after it): exit 0, 54 of 54 checks, in 7 min 54 s; main's took 7 min 50 s on the same laptop. No product code was changed, and no fault of the product was found.
+- **MISSED, found by the review:** only a count that ends higher than it began is seen. Two broken products passed the whole judge, one whose failed probe closes the breaker and one that counts a failure just after the recovery's probe; main's drill misses both too, by reading. The reviewer tried a mend (any change of the count in the outage, any but to 0 after it: both are found, the sound product passes in two arms); it is the next step. In the `hang` arm a counted failure is found, but named as a call to a silent server.
+- Not covered: a breaker that is moved and put back between the two looks, or moved while a search runs or between one slot's look and the next searches; any failed answer but the 503. Not verified: `--real-time` was not run with the new times, and nothing of this was run on macOS or Linux.
+
 ### 2027-01-01 · A shop that answered is not told as timed out (P2-W4a)
 
 - A search that reached its deadline called every source timed out that had not completed: also a shop that had refused the app, or whose read had failed long before. Now only what was still under way then is timed out, and what had run out of its own time. Any other shop keeps its own reason. Spec 4.2 and 5.6.

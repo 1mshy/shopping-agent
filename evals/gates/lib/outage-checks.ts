@@ -299,8 +299,8 @@ function badProbe({ keyed, body }: ArmRecord['jobCalls'][number]['heard'][number
  * What the server's jobs ask the model for (S§5.7 "The health probe"): its record, which is free, and
  * one small call at most for an endpoint at a health slot, only once that endpoint is notified as
  * down and while its breaker is not open. None with the model up, and none to a server that does not
- * answer. No breaker counts a probe that fails. Every arm is read; a closed port hears nothing, and a
- * probe sent to one is still in the run rows.
+ * answer. No breaker counts a probe that fails, or opens for one. Every arm is read; a closed port
+ * hears nothing, and a probe sent to one is still in the run rows.
  */
 export function requestCheck(arms: readonly ArmRecord[]): Check {
   const kinds = arms.flatMap((a) =>
@@ -316,7 +316,7 @@ export function requestCheck(arms: readonly ArmRecord[]): Check {
   );
   const calls = arms.flatMap((a) =>
     a.jobCalls
-      .filter((c) => c.heard.length > 0 || c.probed.length > 0 || c.failed.length > 0)
+      .filter((c) => [c.heard, c.probed, c.failed, c.opened].some((of) => of.length > 0))
       .map((c) => {
         /** The word an endpoint was last told by before this slot. */
         const wordAt = (endpoint: number) =>
@@ -344,6 +344,8 @@ export function requestCheck(arms: readonly ArmRecord[]): Check {
             shut !== undefined && `endpoint ${shut} probed while its breaker was open`,
             c.failed.length > 0 &&
               `the breaker of endpoint ${c.failed.join(', ')} counted a call that no person made`,
+            c.opened.length > 0 &&
+              `the breaker of endpoint ${c.opened.join(', ')} was opened by a call that no person made`,
             ...c.heard.map(badProbe),
           ),
         };

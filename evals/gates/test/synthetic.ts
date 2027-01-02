@@ -120,6 +120,7 @@ const jobCalls = (...calls: ArmRecord['jobCalls']): ArmRecord['jobCalls'] =>
         probed: [],
         open: [],
         failed: [],
+        opened: [],
       },
   );
 
@@ -212,5 +213,6 @@ export const refused: ArmRecord = {
     probed: [1, 2],
     open: [],
     failed: [],
+    opened: [],
   }),
 };
