@@ -92,11 +92,27 @@ tokens. In `error_503` a probe is sent and fails at every slot after the "down" 
 second searches have just opened the breakers, and the arm shows that none of them brings a "back"
 before the server answers again.
 
-The same check fails when a breaker's count stands higher, or its open window ends later, than before
-the slot, while nobody searched: a probe that fails is not to be counted, nor to hold back a person's calls. The
-breakers are read when the searches before a slot have ended and again two minutes after the slot, at
-every slot. So that a slot's health run cannot fall among the searches, they begin three minutes before
+The same check fails when a breaker counted a failure, or its open window ends later than it did, while
+nobody searched: a probe that fails is not to be counted, nor to hold back a person's calls. The
+breakers are read two minutes after every slot, as the searches before a slot begin, and after each
+search. So that a slot's health run cannot fall among the searches, they begin three minutes before
 it; a run in which they still reach it stops with an error and gives no verdict.
+
+`breakers_are_cleared_only_by_a_call_that_works` holds each outage arm to what may set a breaker's count
+back to 0 and end its window. In the product (`apps/server/src/llm`) that is:
+
+- a person's model call that got a reply;
+- the health probe that got a reply, unless a person's calls opened the breaker while it was out. The
+  job sends one only to an endpoint notified as down;
+- a change of the endpoint's wire, base URL, model or key that was saved, the removal of its key too.
+
+Nothing else is. A window that has passed leaves the count as it is: the next call is let through as a
+trial, and if it fails the count goes on from there and the window opens again. Nor does a probe that
+failed, a free record that was answered, a health run, "Probe again" in the settings, or the server's
+return by itself. Nobody edits an endpoint in the drill, so a count may not fall, nor a window be
+cleared or end earlier, before the server is back, over a search or between searches. After it, only a
+slot with a probe of that endpoint, or a search, may clear one, and must leave the count at 0. The check
+looks at the breakers that had counted a failure; an arm with none is not measured.
 
 While it answers, the scripted server refuses a key that is not the stored one (401) and a model it
 does not have (404).
@@ -116,11 +132,18 @@ What it does not show:
   instead (control and `refused`, five slots and one of recovery), after a jumped baseline.
 - **A failure other than a 503.** No other failed answer is played: a "back" after a 401, a 404, a 429
   or a probe that timed out would not be seen here (`apps/server/test/llm` has such cases).
-- **What moved a breaker.** Its count and its window are compared before and after a slot. One that was
-  moved and put back between the two looks, or moved while a search ran, is not seen. Nor is a count
-  that was set back to 0, whether or not a failure was counted after it: a product whose failed probe
-  closes the breaker passes, and so does one that counts a failure just after the probe that worked.
-  Nor is a move between the look after one slot and the searches before the next.
+- **What moved a breaker.** Two looks at its row are compared, and the finding says whether somebody
+  searched between them, not which code did it. Not seen: a window that was moved and put back between
+  two looks; a failure counted and cleared again between them, unless it left its time in the row; a
+  count set back and raised to where it stood, unless that did; at the first slot after the recovery, a
+  count that something else cleared before the probe did.
+- **A success recorded while the count is 0.** There is nothing to set back then: in `refused` and
+  `hang` until the searches before slot 5, in the control arm always, and after the recovery. In `hang`
+  only the planner's breaker ever counts: the judge's call is cut by the search's deadline just short of
+  the 20 s that make a timeout evidence (S§5.7), so nothing shows there of the judge's.
+- **A person's failure that is not counted.** Over a search the drill asks only that a count does not
+  fall. One that does not rise is seen only where the "down" comes at its slot because searches opened
+  the breakers: in `refused_after_searches` and `error_503`, before slot 1.
 - **An outage of a part.** Both endpoints go down and come back at the same slot. One that fails later
   than the other, or stays down longer, is told after an hour (S§5.7); the drill has no such arm
   (`apps/server/test/llm/health-outage.test.ts` has the cases).
