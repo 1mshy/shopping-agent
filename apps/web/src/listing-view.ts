@@ -61,6 +61,21 @@ export function listingHeading(
   };
 }
 
+type Named = Pick<WatchListingView, 'title' | 'url' | 'variant' | 'storeHost'>;
+
+/**
+ * What a listing's buttons say they act on: its title, its version and its store, as its card shows
+ * them, and the page's path where another listing of the page has all of these too.
+ */
+export function listingName(l: Named, all: readonly Named[]): string {
+  const name = (x: Named, more = '') => {
+    const { title, version } = listingHeading(x);
+    return [title, version, `${x.storeHost}${more}`].filter((s) => s !== null).join(', ');
+  };
+  const own = name(l);
+  return all.filter((x) => name(x) === own).length > 1 ? name(l, listingHeading(l).path) : own;
+}
+
 /** Gone, or no longer followed: what the card shows of it are past facts, never "current". */
 export function isPast(l: Pick<WatchListingView, 'gone' | 'role'>): boolean {
   return l.gone !== null || l.role === 'excluded';

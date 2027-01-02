@@ -30,17 +30,17 @@ import {
   wizardBodies,
 } from '../../llm/endpoints.ts';
 import { t } from '../../strings.ts';
-import { WordedText } from '../../ui.tsx';
+import { Button, WordedText } from '../../ui.tsx';
 
 const l = t.llm;
 
 /** Sentences in a live region that stays mounted while empty. */
-export function SaidList({ said }: { said: readonly Said[] }) {
+export function SaidList({ said, nth = 0 }: { said: readonly Said[]; nth?: number }) {
   return (
     <div role="status" aria-live="polite">
       {said.map((s, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list of sentences, replaced whole
-        <p key={i} className={`msg ${s.kind}`}>
+        <p key={`${nth}-${i}`} className={`msg ${s.kind}`}>
           <WordedText value={{ text: s.text, code: s.code }} />
         </p>
       ))}
@@ -62,14 +62,15 @@ function KeyInput({
   help,
   inputRef,
   required,
-  disabled,
+  closed,
 }: {
   id: string;
   label: string;
   help: string;
   inputRef: RefObject<HTMLInputElement | null>;
   required: boolean;
-  disabled: boolean;
+  /** A request runs: nothing can be typed, and a key sent by Enter keeps the focus here. */
+  closed: boolean;
 }) {
   return (
     <>
@@ -84,7 +85,7 @@ function KeyInput({
         data-1p-ignore
         data-lpignore="true"
         spellCheck={false}
-        disabled={disabled}
+        readOnly={closed}
         maxLength={1000}
         required={required}
         aria-describedby={`${id}-help`}
@@ -187,7 +188,8 @@ export function EndpointForm({
               type="radio"
               name="llm-wire"
               checked={wire === w}
-              disabled={busy !== null}
+              // The one chosen can have the focus, and is not changed by a press.
+              disabled={busy !== null && wire !== w}
               onChange={() => choose(w)}
             />{' '}
             {wireText(w).text}
@@ -236,14 +238,14 @@ export function EndpointForm({
             help={l.keyHelp}
             inputRef={keyRef}
             required={anthropic}
-            disabled={busy !== null}
+            closed={busy !== null}
           />
           {anthropic ? (
             <>
               <div className="actions">
-                <button type="button" disabled={busy !== null} onClick={listModels}>
+                <Button closed={busy !== null} onClick={listModels}>
                   {l.listModels}
-                </button>
+                </Button>
               </div>
               {models !== null && models.length === 0 && <p className="muted">{l.noModels}</p>}
               {models !== null && models.length > 0 && (
@@ -284,13 +286,15 @@ export function EndpointForm({
             </p>
           )}
           <div className="actions">
-            <button
+            <Button
               type="submit"
               className="primary"
-              disabled={busy !== null || model.trim() === '' || (anthropic && models === null)}
+              closed={busy !== null}
+              // A save that settles empties the list of models.
+              empty={model.trim() === '' || (anthropic && models === null)}
             >
               {l.save}
-            </button>
+            </Button>
           </div>
         </>
       )}
@@ -304,9 +308,12 @@ export function EndpointForm({
  */
 export function FixEndpoint({
   endpoint,
+  name,
   onChanged,
 }: {
   endpoint: EndpointView;
+  /** What its buttons act on, for their accessible names. */
+  name: string;
   onChanged: (endpoint: EndpointView | null, said: readonly Said[]) => void;
 }) {
   const keyRef = useRef<HTMLInputElement>(null);
@@ -394,17 +401,17 @@ export function FixEndpoint({
         help={l.keyAgainHelp}
         inputRef={keyRef}
         required={false}
-        disabled={busy}
+        closed={busy}
       />
       <SaidList said={said} />
       {busy && <p className="muted">{l.retrying}</p>}
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
+        <Button type="submit" className="primary" closed={busy} about={name}>
           {l.retry}
-        </button>
-        <button type="button" disabled={busy} onClick={remove}>
+        </Button>
+        <Button closed={busy} about={name} onClick={remove}>
           {l.remove}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -416,9 +423,12 @@ export function FixEndpoint({
  */
 export function RekeyForm({
   endpoint,
+  name,
   onDone,
 }: {
   endpoint: EndpointView;
+  /** What its button acts on, for the button's accessible name. */
+  name: string;
   onDone: (next: EndpointView, said: readonly Said[]) => void;
 }) {
   const keyRef = useRef<HTMLInputElement>(null);
@@ -450,13 +460,13 @@ export function RekeyForm({
         help={l.keyHelp}
         inputRef={keyRef}
         required
-        disabled={busy}
+        closed={busy}
       />
       <SaidList said={said} />
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
+        <Button type="submit" className="primary" closed={busy} about={name}>
           {busy ? l.retrying : l.rekeySave}
-        </button>
+        </Button>
       </div>
     </form>
   );

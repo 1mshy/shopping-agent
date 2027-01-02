@@ -19,6 +19,8 @@ export const t = {
   save: 'Save',
   saving: 'Saving…',
   back: '← Back',
+  /** A button's accessible name where a page has it more than once: its visible words come first. */
+  about: (words: string, what: string) => `${words}: ${what}`,
 
   // Gate
   setupTitle: 'Choose the owner password',
@@ -485,6 +487,8 @@ export const t = {
   } as Record<string, string>,
   alertKindUnknown: 'another kind of notice',
   loadMore: 'Load more',
+  /** In the place of "Load more" once the last page is there. */
+  allLoaded: 'That is all of them.',
   inApp: {
     pending: 'pending',
     accepted: 'delivered',
@@ -507,6 +511,8 @@ export const t = {
   noChannels: 'No channels.',
   addChannel: 'Add channel',
   editChannel: 'Edit channel',
+  /** What the Save and the Cancel of "Add channel" act on. */
+  newChannel: 'the new channel',
   channelType: 'Channel type',
   channelName: 'Channel name',
   webhookUrl: 'Webhook URL',
@@ -532,6 +538,7 @@ export const t = {
   disableChannel: 'Disable',
   removeChannel: 'Remove',
   confirmChannelRemoval: (name: string) => `Remove “${name}”?`,
+  channelRemoved: (name: string) => `“${name}” was removed.`,
   cancelChannel: 'Cancel',
   test: 'Test',
   testWaiting: 'Test sent. Waiting for the answer: this can take up to 30 seconds.',
@@ -609,6 +616,11 @@ export const t = {
       cut: 'cut off by the time limit or a cancel',
       failed: 'the page could not be fetched',
     } as Record<string, string>,
+    /** Of a read, and of a model step, that was cut, where the record of the search tells by what. */
+    cutBy: {
+      cancel: 'stopped by the cancel',
+      deadline: 'cut off by the time limit',
+    },
     /** Of a read that was going on when the page lost the live view. */
     readUnfollowed: 'not known: this page did not follow it to its end',
     /** Why a read failed, by its reason (packages/shared `STORE_READ_FAILURES`). */

@@ -23,6 +23,7 @@ const draw = () =>
   root.render(
     <ChannelRow
       channel={shown}
+      name={shown.name}
       changed={(next) => {
         shown = next;
         draw();

@@ -594,7 +594,9 @@ export function carriedBy(
     const byAnswer = answers.map(({ id }, i) => ({ id, made: made[i] ?? [] }));
     const more = withMore(byAnswer, calls, cut, (its) => untold(messages, its));
     const its = made.flat();
-    const beside = untold.withSearches(messages, more.calls);
-    return { ...more, calls: withFacts(its, withoutOthers(its, more.calls), beside) };
+    // The list is made from the calls as they then stand, as the request makes it again (first-call.ts):
+    // made before the other products' words went, it grew there by their bytes, past the 20 KiB (P2-W4a).
+    const own = withoutOthers(its, more.calls);
+    return { ...more, calls: withFacts(its, own, untold.withSearches(messages, own)) };
   }
 }
