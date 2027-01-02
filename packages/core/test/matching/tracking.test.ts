@@ -63,13 +63,22 @@ describe('isTrackingParameter', () => {
   it("takes Walmart's `athena`, a word, only with the one value its links carry", () => {
     for (const name of ['athena', 'Athena', 'ATHENA']) {
       expect(isTrackingParameter(name, 'true'), name).toBe(true);
-      for (const value of ['Red', '', '1', 'false', 'true blue']) {
+      for (const value of ['Red', '', '1', 'false', 'true blue', 'True', 'TRUE', ' true']) {
         expect(isTrackingParameter(name, value), `${name}=${value}`).toBe(false);
       }
     }
     expect(cleanUrl('https://shop.example.ca/p?athena=true')).toBe(
       'https://shop.example.ca/p?athena=true',
     );
+  });
+
+  it('takes a name with a space about it, as a link pasted with a stray one has', () => {
+    for (const query of ['?%20gclid=1', '?color=Red&+utm_source=x', '?athena+=true']) {
+      const [name, value] = [...new URL(`https://shop.example.ca/p${query}`).searchParams].at(
+        -1,
+      ) as [string, string];
+      expect(isTrackingParameter(name, value), query).toBe(true);
+    }
   });
 
   it('never calls a variant or option parameter tracking', () => {
