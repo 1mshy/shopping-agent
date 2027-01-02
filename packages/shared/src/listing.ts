@@ -105,12 +105,31 @@ export type ListingReadIdentifiers = z.infer<typeof ListingReadIdentifiers>;
 export const PlatformProductId = z.string().min(1).max(64);
 
 /**
+ * A product page of the shop that its endpoint named as another product's while it was asked for a
+ * listing's: the other product's id, and the page's address as the platform reader states it. `since`:
+ * from when on the shop has led there without showing the listing's own product at its own address.
+ */
+export const OtherProductPage = z.strictObject({
+  id: PlatformProductId,
+  url: z.string().min(1).max(2048),
+  since: Timestamp,
+});
+export type OtherProductPage = z.infer<typeof OtherProductPage>;
+
+/** How many such pages a listing keeps, the last named first: a daily deal leads to another each day. */
+export const MAX_OTHER_PRODUCT_PAGES = 20;
+
+/**
  * `listing.other_product_json` (migration 0019, S§5.8 "Another product at the listing's address"):
  * the shop's answer under another product id than the listing's, and what a person said of it. Each
  * part is there only while it holds. `refused`: the id the last read was refused for, and that read's
  * time. `taken`: the person said it is still their product; when (the first time, where they said it
  * again of another one), and what the listing was before. `apart`: that has ended, taken back or
  * because the first product answered again; from when to when its reads were the other product's.
+ * `elsewhere` (P2-S31): the pages to which the shop led the listing's address and which its endpoint
+ * said are another product's, where their SKUs and their titles leave no doubt of it; each until the
+ * endpoint states the listing's own product there, or names it again with a doubt. They count for seven
+ * days from `since` (apps/server/src/sweep/own.ts).
  */
 export const ListingOtherProduct = z.strictObject({
   refused: z.strictObject({ id: PlatformProductId, at: Timestamp }).optional(),
@@ -130,6 +149,7 @@ export const ListingOtherProduct = z.strictObject({
     })
     .optional(),
   apart: z.strictObject({ from: Timestamp, to: Timestamp }).optional(),
+  elsewhere: z.array(OtherProductPage).min(1).max(MAX_OTHER_PRODUCT_PAGES).optional(),
 });
 export type ListingOtherProduct = z.infer<typeof ListingOtherProduct>;
 

@@ -18,6 +18,83 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · A page the shop's endpoint has called another product's is refused also while the endpoint is silent (P2-S31)
+
+- **The fault:** a shop leads the listing's address to another product's page. While its endpoint answers, it names the other product and the page is refused; while it is silent, the same page was read and that product's price stored. Two such reads gave a false alert.
+- **Now** the listing keeps the pages its endpoint has named as another product's (twenty at most, in `other_product_json`; no migration), and a page read that ends at one is refused as `other_id_elsewhere`. A page is kept **only where both sides state a SKU and the two differ, and the titles are neither one nor mostly the same words**. It refuses **for seven days**, from the first naming or from the last time the listing's own product was seen at its own address. A page is taken off when the endpoint states the listing's own product there, or names it again with a doubt. The page is still read where it shows the title the listing adopted at its first read. "This is still my product" opens the pages of the product taken, and its end closes them again. Spec 5.8.
+- **The next check after such a refusal** comes after 30 minutes where it is the first failed read, else after an hour, however many stand in a row (the orchestrator's rulings of the day); before, it backed off to 6 hours and short sales after a spell were missed. The read still counts as failed, so a lookup is queued after three over a day. A Retry-After, a closed host and robots.txt go before it.
+- **The third round, and why (the owner: fix and retest).** The second form asked the SKUs alone. 640 made-up histories, 32 kinds of 20, ten days each, written and hashed by an independent reviewer before they saw that head (`27062893`), main → the second form:
+
+  | Line, fixed before the run | Verdict | Figures |
+  |---|---|---|
+  | False alerts after a naming: at most a quarter of main's where the SKUs differ, else no more than main | **MISSED in 3 kinds**, met in 29 | 314 → 141 in all; two of the three the rule leaves alone on purpose |
+  | Drops told: short of main by no more than one or 2 % | **MISSED in 6 kinds** | the product made again under a new SKU: 39 → 17, 31 → 17, 34 → 18, 39 → 14, 37 → 17, 19 → 17 |
+  | Returns that only main tells: at most 1 of 20 histories | **MISSED in 7 kinds** | 493 → 404 in all |
+  | No own page refused in silence that the endpoint had not named with another SKU | met by the count | 11 histories break it strictly: the listing had taken its SKU from the other product's page |
+  | Restock alerts on goods never out: no more than main | met | 82 → 4 |
+
+- **What changed for it:**
+  - *The listing's SKU* is no longer taken from a page read at another address once its product id is known. It could be a stranger's that nobody had named yet.
+  - *A product whose endpoint states the adopted title* is not kept as a stranger.
+  - *An end, of seven days.* Alone it does not do: played on that set, by then seen, three days gave back most of the drops and lost the false alerts again (25 → 16 and 14 → 10 in two kinds), and seven days gave back few drops (39 → 19, 39 → 17).
+  - *So the titles are asked too* (the orchestrator's decision, open to the owner). The price: another size or colour, a successor or an accessory of the product is read as before this change while the endpoint is silent.
+- **On the sets seen while it was built** (no verdict, they were looked at): on those 640 histories false alerts after a naming 314 → 150, drops told 820 → 894, returns told 493 → 493, and no kind below main. On 90 of the builder's own over 30 days, 9 kinds of 10: false alerts after a naming 61 → 31, drops told 141 → 166, returns told 213 → 200. What is left of the false alerts is stays longer than seven days and a near title. The returns lost are of a product made again under a wholly new name, in its first seven days (36 → 23).
+- **An independent reviewer's third set,** 700 histories, 35 kinds of 20, of 9 to 26 days, hashed before they saw the head (`532c04a8`) and before it was committed; the lines were fixed before that. Main → the head: false alerts after a naming 526 → 145, drops told 854 → 979, returns told 559 → 534.
+
+  | Line | Verdict | Figures |
+  |---|---|---|
+  | 1. Clearly another product, each stay under 7 days: false alerts at most a quarter of main's | **MISSED in 2 kinds**, met in 14 | 381 → 32 in all; a daily deal with 5 to 11 others in turn 35 → 16, and a product that was back but could not be seen 31 → 16 |
+  | 2. Every other kind: no more than main plus one | met in 19 | 145 → 113 |
+  | 3. Drops told: short of main by no more than one or 2 % | met in 31 | nearest 21 → 20 |
+  | 4. Made again under a new SKU and another title: the drops from day 7 on | met in 4 | 18 → 27, 17 → 25, 6 → 11, 11 → 13 |
+  | 5. Returns that only main tells: at most 1 of 20 histories | met | one history in each of 3 kinds |
+  | 6. No own page refused in silence in doubt, past 7 days or under a person's word | met | 0; inside the 7 days 2,782 reads, which the rule allows |
+  | 7. Restock alerts on goods never out: no more than main | met | 87 → 14 |
+  | 8. Nothing wrong: the same reads, alerts and times | met in 2 | 40 of 40 histories |
+
+- **The price, in the first seven days** of a product made again under a new SKU and a wholly new title: drops told 179 → 147 and returns told 160 → 117 over those four kinds, whole histories.
+- **After that set,** by its review: twenty pages are kept instead of five (9 of the 16 false alerts of the daily deal came from that limit; with twenty, on the set by then seen, 35 → 9, still a miss by one); a title without a word is a doubt; in scripts without spaces between the words each two signs count as a word. The other missed kind is the seven days' end itself, and stays: the app cannot see that the product was back.
+- **That head once more, on fresh seeds** of the reviewer's generator (hashed before the run; nine kinds of 20; no second chance for the verdict above): line 1 is met for the daily deal (false alerts 37 → 7; borderline, since it missed before) and **MISSED again** for the product that was back unseen (23 → 15); every other line is met in all nine. Made again under another title, whole histories: drops told 173 → 151, returns 168 → 130. Against five kept pages only the daily deal differs, for the better.
+- **Known limits of the title check,** each on the side of reading as before but the last: a Latin name written together with Chinese weighs by its letters, so a long maker's name can outweigh the product; some short titles in Chinese, Japanese and Thai that share a word pass as the same (14 of 579 made-up pairs); Korean written without its spaces is one word, so such a renamed title is another product for seven days.
+- **Why the SKUs (the second round).** The first form kept every page the endpoint had named. 700 made-up histories, 35 kinds of 20, written and hashed by the independent reviewer before any run, main → the first form (`c10dbf18`):
+
+  | Line, fixed before the run | Verdict | Figures |
+  |---|---|---|
+  | False alerts after the endpoint has named the other product: at most a quarter of main's, in each of 19 kinds | met | 649 → 0 |
+  | All false alerts: at most a quarter, in each of the same 19 kinds | **MISSED in 4 kinds**, met in 15 | 30 → 17, 33 → 9, 36 → 17, 27 → 8; all that are left came before any naming |
+  | Drops told: short of main by no more than one drop or 2% in a kind, whichever is larger | **MISSED in 2 kinds** | product made again at a new address, under a new number, with an edited title: 65 → 23; a wall or a server error right after such refusals: 54 → 52 |
+  | Returns to stock that only main tells: at most 1 of a kind's 20 histories | **MISSED in the first of these kinds** | 2 histories; none in any other kind |
+  | No own page refused while the endpoint is silent, unless it had named that page | met | 0; pages it had named: 1,412, 21 and 13 reads in three kinds |
+  | Restock alerts on goods that were never out: no more than main | met | 74 → 22 |
+  | Shops where no rule of this sort can know, 4 kinds: not worse than main | met | 49 → 49, 32 → 32, 35 → 35, 28 → 28 |
+
+  Over the whole set: false alerts 990 → 346, drops told 2,237 → 2,264 of 2,466, returns told 188 → 217 of 254, lookups queued 12 → 543. A listing led away for good is checked about once an hour (0.99), against 0.20.
+- **How "both sides" was read,** since the ruling is one sentence; each doubt so that fewer pages are kept:
+  - *The listing's SKU* is the one its row holds, of the variant it follows: from the first read that stated one, or from a lookup's store search. No later read changes it and nothing says since when it holds. The SKUs of the variants last seen are not asked: they can be the other product's, read from its page. While "This is still my product" holds, the row's SKU is the earlier product's, so the listing states none.
+  - *The other product's* are those of all variants in the endpoint's answer (only Shopify's says at which address it answered). One variant without a SKU may be the listing's, so then they do not differ; nor do they where any one of them is the listing's.
+  - *Case, spaces,* dashes, commas and full stops tell no two SKUs apart. The older rule for an answer at the listing's own address still compares dashes; it is unchanged.
+  - They are compared when the endpoint names the page. A page kept is not judged again until the endpoint speaks of it.
+- **What a product made again still loses:** with a new number, address, SKU and another name, its drops and returns for seven days, until the lookup finds it or a person says it is still theirs. Where either side states no SKU, both the same, or mostly the same title, the other product's price can alert as before this change.
+- A record written by an earlier form of this branch, which was never merged, has no time in it and is taken for absent.
+- Two behaviours that no test held have one: which of two other products is offered to the person (the endpoint's of this check, else the one it named at the page), and that the page's own title is not cut ("Widget – Refurbished" is not "Widget").
+- Tidying a version whose page was refused so while the endpoint was silent keeps its word (the rule of P2-C2-f3), as where the endpoint names the product itself; a test says so.
+
+**The first form, on the two sets seen while it was built** (the page kept whatever the SKUs):
+
+- 420 made-up histories of 21 kinds of shop, written and hashed before the first run, main beside this: alerts at another product's price 1,164 → 226, drops told 1,314 → 1,350 of 1,481. In the 750 histories of PR 135's review: 210 → 133 (77 → 5 in the kind this is about), drops told 2,099 → 2,105. No read of the listing's own product is refused that main takes. These sets were seen when the timetable was chosen.
+- **The lines, on these two sets:**
+  - *At most a quarter of main's false alerts in each kind led to another product.* Met in ten of 13 kinds, and in the review's kind 12. **MISSED**, and accepted by the ruling as limits: where the shop has no endpoint (66 → 66; 91 → 91 in the review's); where the other product has the very title the listing adopted (57 → 58, one more than main, because the listing is read more often after the endpoint's own refusals too); and where the endpoint is silent through the first spell (67 → 24): what is left was read before its first word. The review's mixed kind 25: 12 → 7.
+  - *No kind with more than the larger of 1 and 2% fewer drops told:* met in every kind. Nearest is a shop that leads elsewhere and also refuses checks, 65 → 64: a wall or a 429 after such pages still backs off by the whole count, up to 6 hours. A known limit; a second stored count would need a migration.
+  - *No read of the listing's own product refused:* met, none.
+  - *Returns to stock that only main tells, at most one in 20 histories of a kind:* met, one in all: the hourly checks never fell on the listing's own page while it was sold out, so its return was no change; its price drop was told half an hour later.
+  - *At most one check more an hour and listing than with the 6 hours:* met over a whole history, 0.60 at most; in a listing's worst 24 hours it is up to 1.54, a known limit.
+- **Tried and not taken** (both before the timetable was changed). Without the title, a product made again under a new number at a new address loses 32 of its 61 drops. With a refusal of this kind ending the pair of low reads, 8 fewer false alerts and 4 fewer drops: a failed check stays passed over, whatever its cause.
+- **Also measured on these sets and not taken:** 30 minutes after every such refusal: drops 1,353, false alerts 229, up to 1.34 checks more an hour, and one kind past the line on drops (65 → 62).
+- Two lines of PR 135 that no test held have one each: the first low read across a failure must be beyond the noise itself, and the baseline leaves it out.
+- 37 single breaks, 35 of the new lines and the two above, each caught.
+- **Going back a version:** a build from before this one cannot read the record with the new part and takes the whole of it for absent, and its next read writes over it. Lost on such a listing: a person's word as one that can be taken back, and the time after an ended word whose reads are left out. Spec 5.8.
+- Not verified: any real shop, and how often a shop leads a product's address to another product while its endpoint is silent.
+
 ### 2027-01-01 · The outage drill sees a breaker that a job moves, late in an outage too (P2-G1-f3)
 
 - **The gap:** from the sixth health slot of the outage on, the drill looked at the circuit breakers only after the health run. A product that counted its own failed probe there passed: shown on main's drill with such a product, 0 findings in the 503 arm. It now has 3, one a slot.

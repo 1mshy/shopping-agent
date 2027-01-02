@@ -83,11 +83,14 @@ describe('Listing', () => {
       ...{ identifiers: null, variantsSeen: null },
     };
     const apart = { from: at, to: at };
+    const page = { id: '700', url: 'https://shop.example.ca/products/gadget', since: at };
     for (const otherProduct of [
       null,
       { refused },
       { taken: { at, before } },
       { refused, taken: { at, before }, apart },
+      { elsewhere: Array(20).fill(page) },
+      { refused, taken: { at, before }, apart, elsewhere: [page] },
     ])
       expectValid(Listing, { ...listing, otherProduct });
     const { title: _, ...noTitle } = before;
@@ -96,6 +99,12 @@ describe('Listing', () => {
       [{ refused: { id: '700' } }, 'otherProduct.refused.at'],
       [{ taken: { at, before: noTitle } }, 'otherProduct.taken.before.title'],
       [{ apart: { from: at } }, 'otherProduct.apart.to'],
+      [{ elsewhere: [] }, 'otherProduct.elsewhere'],
+      [{ elsewhere: Array(21).fill(page) }, 'otherProduct.elsewhere'],
+      [{ elsewhere: [{ ...page, id: '' }] }, 'otherProduct.elsewhere.0.id'],
+      [{ elsewhere: [{ ...page, url: '' }] }, 'otherProduct.elsewhere.0.url'],
+      [{ elsewhere: [{ ...page, since: 'today' }] }, 'otherProduct.elsewhere.0.since'],
+      [{ elsewhere: [{ ...page, price: 1 }] }, 'otherProduct.elsewhere.0'],
       [{ price: 1 }, 'otherProduct'],
     ] as const)
       expectRefused(Listing, { ...listing, otherProduct }, where);

@@ -5,16 +5,20 @@
 // platform readers over a scripted shop. No network.
 import { schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
+import type { FetchOutcome } from '@agentic-dasher/shared';
 import type { StatedProduct } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { endedAtListingPage } from '../../src/sweep/gone.ts';
-import { checkListing } from '../../src/sweep/index.ts';
+import { checkListing, type SweepDeps } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
 import {
+  ELSEWHERE_HOLD_MS,
+  elsewhereAfter,
   productIdToKeep,
   sameProductPage,
   skusOf,
+  strangerAt,
   titleKey,
   whoseAnswer,
 } from '../../src/sweep/own.ts';
@@ -230,6 +234,160 @@ describe('two addresses of one product page', () => {
   });
 });
 
+describe("the pages known to be another product's (P2-S31)", () => {
+  const at = (handle: string) => `${HOST}/products/${handle}`;
+  const [T1, T2, T3] = [1, 2, 3].map((d) => `2026-12-0${d}T09:00:00.000Z`) as [
+    string,
+    string,
+    string,
+  ];
+  const pageOf = (id: string, handle: string, since = T2) => ({ id, url: at(handle), since });
+  const [ONE, TWO, THREE] = [pageOf('700', 'one'), pageOf('701', 'two'), pageOf('702', 'three')];
+  const after = (
+    pages: readonly { id: string; url: string; since: string }[],
+    said: { own?: StatedProduct; other?: StatedProduct; shown?: boolean; at?: string },
+    listing: Partial<Known> = {},
+  ) =>
+    elsewhereAfter(known(listing), pages, {
+      own: null,
+      other: null,
+      shown: false,
+      at: T2,
+      ...said,
+    });
+
+  it('are named by the endpoint, the last named first, one of each page, twenty at most', () => {
+    expect(after([], { other: stated(ONE) })).toEqual([ONE]);
+    expect(after([ONE], { other: stated(TWO) })).toEqual([TWO, ONE]);
+    expect(after([TWO, ONE], { other: stated(ONE) })).toEqual([ONE, TWO]);
+    // The page has gone on to a third product.
+    expect(after([TWO, ONE], { other: stated({ ...ONE, id: '709' }) })).toEqual([
+      { ...ONE, id: '709' },
+      TWO,
+    ]);
+    const twenty = Array.from({ length: 20 }, (_, n) => pageOf(`8${n}`, `p${n}`));
+    expect(after(twenty, { other: stated(ONE) })).toEqual([ONE, ...twenty.slice(0, 19)]);
+  });
+
+  it('are named only where both sides state a SKU and the two differ', () => {
+    const keeps = (sku: string | null, skus: readonly string[], variantIds = ['701']) =>
+      after([], { other: stated({ ...ONE, skus, variantIds }) }, { sku }).length === 1;
+    expect(keeps('W-1', ['G-1'])).toBe(true);
+    expect(keeps('W-1', ['G-1', 'G-2'], ['701', '702'])).toBe(true);
+    // A side that states none.
+    for (const sku of [null, '', ' ', ' - ']) expect(keeps(sku, ['G-1']), `${sku}`).toBe(false);
+    for (const skus of [[], [' '], ['-']]) expect(keeps('W-1', skus), `${skus}`).toBe(false);
+    expect(keeps('W-1', [], [])).toBe(false);
+    // The same one, among others too, whatever its case, spaces and dashes.
+    for (const same of ['W-1', ' w-1 ', 'W - 1', 'W\u20131', 'W 1', 'w1'])
+      expect(keeps('W-1', ['G-1', same], ['701', '702']), same).toBe(false);
+    // A variant without one may be the listing's.
+    expect(keeps('W-1', ['G-1'], ['701', '702'])).toBe(false);
+    // A decimal mark tells two apart.
+    expect(keeps('W1.5', ['W15'])).toBe(true);
+  });
+
+  it('are named only where the titles are neither one nor mostly the same words', () => {
+    const keeps = (adopted: string, title: string | null) =>
+      after([], { other: stated({ ...ONE, title }) }, { title: adopted }).length === 1;
+    for (const [adopted, title] of [
+      ['Widget', 'WIDGET'],
+      ['Widget', 'Widget – Refurbished'],
+      ['Widget | The Great Big Shop', 'Widget'],
+      ['Kettle-Pro', 'KettlePro'],
+      ['Café Press 1.5 L', 'Cafe Press II, 1.5L'],
+      ['Harbor Trail Pack 28', 'Trail Pack 28 (2027) by Harbor'],
+      // Three of the shorter one's five.
+      ['Harbor Trail Pack 28 Blue', 'Harbor Trail Pack 40 Red'],
+      ['Чайник Волна 1,7 л', 'Новый чайник Волна 1,7 л'],
+      ['Pull mérinos', 'Merinos'],
+      // Without spaces between the words, by the signs that stand side by side.
+      ['不锈钢电热水壶', '新款不锈钢电热水壶2027'],
+      ['ステンレス電気ケトル', '新型ステンレス製電気ケトル'],
+      // No word on one side says nothing.
+      ['Widget', null],
+      ['Widget', ' – '],
+      ['★★★', 'Gadget'],
+    ] as const)
+      expect(keeps(adopted, title), `${adopted} / ${title}`).toBe(false);
+    for (const [adopted, title] of [
+      ['Widget', 'Gadget'],
+      ['不锈钢电热水壶', '手机保护壳'],
+      // Vowel signs belong to the word.
+      ['काला', 'कोला'],
+      // Half of them is not more than half, and a word said twice counts once.
+      ['Harbor Kettle', 'Harbor Lamp'],
+      ['Harbor Harbor Kettle', 'Harbor Harbor Lamp'],
+      // A number is whole: 1.5 is neither 1 nor 5.
+      ['Lamp 1.5', 'Hose 1 5'],
+    ] as const)
+      expect(keeps(adopted, title), `${adopted} / ${title}`).toBe(true);
+    // And one kept before is known no longer.
+    expect(after([TWO, ONE], { other: stated({ ...ONE, title: 'Widget' }) })).toEqual([TWO]);
+  });
+
+  it("hold from the first naming, and anew from each time the listing's own product is shown", () => {
+    expect(after([], { other: stated(ONE), at: T3 })).toEqual([{ ...ONE, since: T3 }]);
+    // Named again, by this number or another: the shop has shown nothing else in between.
+    expect(after([ONE], { other: stated(ONE), at: T3 })).toEqual([ONE]);
+    expect(after([ONE], { other: stated({ ...ONE, id: '709' }), at: T3 })).toEqual([
+      { ...ONE, id: '709' },
+    ]);
+    expect(after([ONE], { at: T3 })).toEqual([ONE]);
+    const anew = [TWO, ONE].map((page) => ({ ...page, since: T3 }));
+    expect(after([TWO, ONE], { shown: true, at: T3 })).toEqual(anew);
+    // A clock that was ahead and is set back: no page holds from a time to come.
+    expect(after([ONE], { at: T1 })).toEqual([{ ...ONE, since: T1 }]);
+  });
+
+  it('end with a later word of the same page that no longer tells the SKUs apart', () => {
+    for (const skus of [[], ['W-1']])
+      expect(after([TWO, ONE], { other: stated({ ...ONE, skus }) })).toEqual([TWO]);
+  });
+
+  it("are as they were where it names none: silent, or another product at the listing's own address", () => {
+    expect(after([ONE], {})).toEqual([ONE]);
+    expect(after([ONE], { other: stated() })).toEqual([ONE]);
+    // An address or an id the record does not take costs the rest nothing.
+    expect(after([ONE], { other: stated({ url: at('x'.repeat(2048)) }) })).toEqual([ONE]);
+    expect(after([ONE], { other: stated({ ...TWO, id: '7'.repeat(65) }) })).toEqual([ONE]);
+  });
+
+  it("end where it states the listing's own product at that very page, and only there", () => {
+    expect(after([TWO, ONE], { own: stated({ id: '900', url: ONE.url }) })).toEqual([TWO]);
+    expect(after([TWO, ONE], { own: stated({ id: '900' }) })).toEqual([TWO, ONE]);
+    // Its own by a variant id, under the product id named before.
+    expect(after([ONE], { own: stated(ONE) })).toEqual([]);
+    // Its own because a person took that id for the listing's: the shop says what it said.
+    expect(after([ONE], { own: stated(ONE) }, { platformProductId: '700' })).toEqual([ONE]);
+  });
+
+  it('refuse a page that ended at one of them, by its address, but for the adopted title', () => {
+    const refuses = (endedAt: string, title: string | null, listing: Partial<Known> = {}) =>
+      strangerAt(known(listing), [ONE, TWO], endedAt, title, T3)?.id ?? null;
+    expect(refuses(at('two'), 'Gadget')).toBe('701');
+    expect(refuses(`${HOST}/en-ca/products/ONE?variant=5`, 'Gadget')).toBe('700');
+    expect(refuses(at('two'), null)).toBe('701');
+    expect(refuses(at('three'), 'Gadget')).toBeNull();
+    expect(refuses(URL_OWN, 'Gadget')).toBeNull();
+    expect(refuses(at('two'), 'WIDGET')).toBeNull();
+    expect(refuses(at('two'), 'Widget', { title: 'Widget | The Shop' })).toBeNull();
+    expect(refuses(at('two'), 'Widget Pro')).toBe('701');
+    // The page's own title is not cut: what follows can be what makes it another product.
+    expect(refuses(at('two'), 'Widget – Refurbished')).toBe('701');
+    expect(refuses(at('two'), 'Widget | The Shop')).toBe('701');
+    expect(refuses(at('two'), 'Gadget', { platformProductId: '701' })).toBeNull();
+    expect(strangerAt(known(), [THREE], at('two'), 'Gadget', T3)).toBeNull();
+  });
+
+  it('refuse no longer than they hold', () => {
+    const after = (ms: number) => new Date(Date.parse(T2) + ms).toISOString();
+    const refused = (ms: number) => strangerAt(known(), [TWO], at('two'), 'Gadget', after(ms));
+    expect(refused(ELSEWHERE_HOLD_MS - 1)).toEqual(TWO);
+    expect(refused(ELSEWHERE_HOLD_MS)).toBeNull();
+  });
+});
+
 describe("a request that ended at no product's page", () => {
   const ended = (to: string, from = URL_OWN, prefix = '') => endedAtListingPage(from, prefix, to);
 
@@ -330,6 +488,10 @@ interface Answer {
   readonly body?: string;
   /** Where the request ended, when not where it was sent. */
   readonly at?: string;
+  /** The host is closed until then, by this answer. */
+  readonly closedUntil?: number;
+  /** What the request met instead of an answer. */
+  readonly met?: FetchOutcome;
 }
 interface Product {
   readonly id?: number;
@@ -403,6 +565,8 @@ const shop: Fetcher = {
     const api = request.rung === 'api';
     const own = !api || /\.js$|graphql|wp-json/.test(new URL(request.url).pathname);
     const answer = !own ? NOT_FOUND : api ? answers.js : answers.page;
+    const closedUntil = answer.closedUntil ?? null;
+    if (answer.met) return { outcome: answer.met, response: null, robots: null, closedUntil };
     const status = answer.status ?? 200;
     const contentType = api ? 'application/json' : 'text/html; charset=utf-8';
     const text = answer.body ?? '';
@@ -418,7 +582,7 @@ const shop: Fetcher = {
         text,
       },
       robots: null,
-      closedUntil: null,
+      closedUntil,
     };
   },
 };
@@ -439,13 +603,18 @@ function listingIn(storeId: number, url: string) {
   return id;
 }
 
-async function read(id: number, next: Partial<typeof answers> = {}, after = HOUR) {
+async function read(
+  id: number,
+  next: Partial<typeof answers> = {},
+  after = HOUR,
+  extra: Partial<SweepDeps> = {},
+) {
   answers = { ...answers, ...next };
   clock.advance(after);
   requests.length = 0;
   const deps = { ...depsOf(tmp, clock, new Script().read, logs), fetcher: shop };
   const { readListing: _scripted, endpointReaders: _none, ...real } = deps;
-  return (await checkListing(real, id, { force: true })).outcome;
+  return (await checkListing({ ...real, ...extra }, id, { force: true })).outcome;
 }
 const keptId = (id: number) => listingRow(tmp.db, id)?.platformProductId;
 const prices = (id: number) => observationsOf(tmp.db, id).map((o) => o.sticker);
@@ -673,24 +842,341 @@ describe('a drop, with a refused answer between its two low reads', () => {
     expect(eventsOf(tmp.db)).toHaveLength(1);
   });
 
-  // The known gap of the rule above, which has no limit here: a page redirected to another product is
-  // read while the endpoint answers nothing. With no refusal between, two such reads alert as well.
-  it.each([
-    ['nothing between', 0],
-    ['the endpoint naming the other product between', 1],
-  ])('the other product read twice from its page, %s: told', async (_name, refusals) => {
+  /** Seven reads of its own at 100.00, the last six from its page, then the other product's page. */
+  const led = { js: NOT_FOUND, page: page('Gadget', '19.00', GADGET_AT) };
+  async function ledOnce() {
     const id = listingAt();
     await read(id);
     for (let i = 0; i < 6; i++) await read(id, { js: NOT_FOUND, page: page('Widget', '100.00') });
-    const led = { js: NOT_FOUND, page: page('Gadget', '19.00', GADGET_AT) };
-    await read(id, led);
-    for (let i = 0; i < refusals; i++) {
-      expect((await read(id, { js: stranger })).kind).toBe('failed');
-    }
+    expect((await read(id, led)).kind).toBe('read');
+    return id;
+  }
+
+  // The known gap of the rule: a page redirected to another product is read while the endpoint has
+  // never said whose it is.
+  it('the other product read twice from its page, the endpoint silent throughout: told', async () => {
+    const id = await ledOnce();
     expect(eventsOf(tmp.db)).toHaveLength(0);
     await read(id, led);
     expect(eventsOf(tmp.db)).toHaveLength(1);
     expect(prices(id).slice(-2)).toEqual([1_900, 1_900]);
+  });
+
+  it('the endpoint naming the other product between, or before both: not told', async () => {
+    const id = await ledOnce();
+    expect((await read(id, { js: stranger })).kind).toBe('failed');
+    for (let i = 0; i < 3; i++) expect((await read(id, led)).kind).toBe('failed');
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+    expect(prices(id).slice(-2)).toEqual([10_000, 1_900]);
+  });
+});
+
+describe("a page the endpoint has called another product's, while it is silent (P2-S31)", () => {
+  const GADGET_AT = `${HOST}/products/gadget`;
+  const stranger = js({ ...GADGET, handle: 'gadget' }, `${GADGET_AT}.js`);
+  const led = { js: NOT_FOUND, page: page('Gadget', '19.00', GADGET_AT) };
+  const pagesOf = (id: number) => listingRow(tmp.db, id)?.otherProduct?.elsewhere;
+  /** A listing whose endpoint has named the other product once, its own page being still there. */
+  async function named() {
+    const id = listingAt();
+    await read(id);
+    expect((await read(id, { js: stranger, page: page('Widget', '95.00') })).kind).toBe('read');
+    expect(pagesOf(id)).toEqual([{ id: '700', url: GADGET_AT, since: clock.iso() }]);
+    return id;
+  }
+
+  it('is refused, at any address of that page, with the cause and the id of the refusal before', async () => {
+    const id = await named();
+    const since = clock.iso();
+    for (const to of [
+      GADGET_AT,
+      `${HOST}/en-ca/products/gadget?variant=701`,
+      `${HOST}/collections/all/products/gadget/`,
+    ])
+      for (const silent of [NOT_FOUND, HTML]) {
+        const outcome = await read(id, { js: silent, page: page('Gadget', '19.00', to) });
+        expect(outcome, to).toMatchObject({ kind: 'failed', cause: 'other_id_elsewhere' });
+        expect(listingRow(tmp.db, id)?.otherProduct).toEqual({
+          refused: { id: '700', at: clock.iso() },
+          elsewhere: [{ id: '700', url: GADGET_AT, since }],
+        });
+      }
+    expect(prices(id)).toEqual([10_000, 9_500]);
+  });
+
+  it("is read where it shows the listing's adopted title: a product made again at a new address", async () => {
+    const id = listingAt();
+    await read(id);
+    const to = `${HOST}/products/widget-1`;
+    const variants = [{ id: 911, price: 9_000, sku: 'W-2' }];
+    const again = js({ id: 910, handle: 'widget-1', title: 'Gizmo', variants }, `${to}.js`);
+    // As before the rule: named by the endpoint in this check, the page is refused.
+    expect((await read(id, { js: again, page: page('Widget', '90.00', to) })).kind).toBe('failed');
+    expect((await read(id, { js: NOT_FOUND })).kind).toBe('read');
+    expect((await read(id, { page: page('Widget Pro', '90.00', to) })).kind).toBe('failed');
+    expect(prices(id)).toEqual([10_000, 9_000]);
+  });
+
+  const BARE = js({ variants: [{ id: 901, price: 10_000 }] });
+  it.each([
+    ['the same SKU', OWN, 'W-1', 'Gizmo', 'read'],
+    ['the same in another case', OWN, ' w-1', 'Gizmo', 'read'],
+    ['none on the new one', OWN, undefined, 'Gizmo', 'read'],
+    ['none on the listing', BARE, 'W-2', 'Gizmo', 'read'],
+    ['a new SKU, its title edited', OWN, 'W-2', 'Widget, new edition', 'read'],
+    // The price of the rule: a new number, a new SKU and another name are another product's.
+    ['a new SKU and another name', OWN, 'W-2', 'Gizmo', 'failed'],
+  ] as const)(
+    'a product made again, %s: while the endpoint is silent',
+    async (_, first, sku, title, outcome) => {
+      const to = `${HOST}/products/widget-1`;
+      const silent = { js: NOT_FOUND, page: page(title, '90.00', to) };
+      const id = listingAt();
+      await read(id, { js: first });
+      const variant = { id: 911, price: 9_000 };
+      const variants = [sku === undefined ? variant : { ...variant, sku }];
+      const again = { id: 910, handle: 'widget-1', title, variants };
+      // While the endpoint names the new number, the page is refused as ever.
+      const named = await read(id, { ...silent, js: js(again, `${to}.js`) });
+      expect(named).toMatchObject({ kind: 'failed', cause: 'other_id_elsewhere' });
+      expect(pagesOf(id) ?? []).toHaveLength(outcome === 'read' ? 0 : 1);
+      expect((await read(id, silent)).kind).toBe(outcome);
+    },
+  );
+
+  it("is refused where its title is the listing's with words after it", async () => {
+    const id = await named();
+    const used = page('Widget – Refurbished', '60.00', GADGET_AT);
+    expect((await read(id, { js: NOT_FOUND, page: used })).kind).toBe('failed');
+  });
+
+  it('offers the person the product the endpoint names now, else the one it named at that page', async () => {
+    const id = await named();
+    const GIZMO_AT = `${HOST}/products/gizmo`;
+    const gizmo = {
+      id: 500,
+      handle: 'gizmo',
+      title: 'Gizmo',
+      variants: [{ id: 501, price: 2_000, sku: 'Z-1' }],
+    };
+    const offered = () => listingRow(tmp.db, id)?.otherProduct?.refused?.id;
+    // The endpoint leads to a third product while the page still ends at the second.
+    await read(id, { ...led, js: js(gizmo, `${GIZMO_AT}.js`) });
+    expect(offered()).toBe('500');
+    await read(id, led);
+    expect(offered()).toBe('700');
+    await read(id, { js: NOT_FOUND, page: page('Gizmo', '20.00', GIZMO_AT) });
+    expect(offered()).toBe('500');
+  });
+
+  it('of a record written before the SKUs were asked stays so until the endpoint speaks of it again', async () => {
+    const id = listingAt();
+    await read(id);
+    const elsewhere = [{ id: '700', url: GADGET_AT, since: clock.iso() }];
+    tmp.db.orm.update(schema.listing).set({ otherProduct: { elsewhere } }).run();
+    expect((await read(id, led)).kind).toBe('failed');
+    const bare = { ...GADGET, handle: 'gadget', variants: [{ id: 701, price: 1_900 }] };
+    expect((await read(id, { js: js(bare, `${GADGET_AT}.js`) })).kind).toBe('failed');
+    expect(pagesOf(id)).toBeUndefined();
+    expect((await read(id, led)).kind).toBe('read');
+  });
+
+  it("ends with the endpoint's own word of that page, not with one at the listing's address", async () => {
+    const id = await named();
+    expect((await read(id, { js: OWN })).kind).toBe('read');
+    expect((await read(id, led)).kind).toBe('failed');
+    const moved = js({ handle: 'gadget' }, `${GADGET_AT}.js`);
+    expect((await read(id, { js: moved })).kind).toBe('read');
+    expect(listingRow(tmp.db, id)?.otherProduct).toBeNull();
+    expect((await read(id, led)).kind).toBe('read');
+  });
+
+  it('holds for a week in which the shop shows nothing else, though the endpoint names it again', async () => {
+    const id = await named();
+    const since = clock.iso();
+    const day = async (next: Partial<typeof answers>) => (await read(id, next, DAY)).kind;
+    for (let i = 0; i < 6; i++)
+      expect(await day({ ...led, js: i % 2 === 0 ? NOT_FOUND : stranger })).toBe('failed');
+    expect(pagesOf(id)).toEqual([{ id: '700', url: GADGET_AT, since }]);
+    expect(await day(led)).toBe('read');
+    // While the endpoint names it, it is refused as ever, and that starts no new week.
+    expect(await day({ js: stranger })).toBe('failed');
+    expect(await day(led)).toBe('read');
+    expect(pagesOf(id)).toEqual([{ id: '700', url: GADGET_AT, since }]);
+  });
+
+  it("holds for a week more from each time the listing's own product is shown at its address", async () => {
+    for (const own of [{ js: OWN }, { js: NOT_FOUND, page: page('Widget', '95.00') }]) {
+      answers = { js: OWN, page: NOT_FOUND };
+      const id = await named();
+      await read(id, own, 6 * DAY);
+      expect((await read(id, led, 6 * DAY)).kind).toBe('failed');
+      // Its page read at that other address shows nothing at the listing's own.
+      expect((await read(id, led, DAY)).kind).toBe('read');
+      expect((await read(id, led, HOUR)).kind).toBe('read');
+      tmp.dispose();
+      tmp = new TempDb();
+    }
+  });
+
+  it('starts no new week by an answer of its own product at a third address, nor by a clock set back', async () => {
+    const id = await named();
+    const since = clock.iso();
+    const third = js({ handle: 'widget-2' }, `${HOST}/products/widget-2.js`);
+    expect((await read(id, { js: third }, DAY)).kind).toBe('read');
+    expect(pagesOf(id)).toMatchObject([{ since }]);
+    await read(id, led, -3 * DAY);
+    expect(pagesOf(id)).toMatchObject([{ since: clock.iso() }]);
+  });
+
+  it("takes the listing's SKU from the endpoint's word of its own product, at another address too", async () => {
+    const id = listingAt();
+    await read(id, { js: js({ variants: [{ id: 901, price: 10_000 }] }) });
+    await read(id, { js: js({ handle: 'widget-2' }, `${HOST}/products/widget-2.js`) });
+    expect(listingRow(tmp.db, id)?.sku).toBe('W-1');
+  });
+
+  it("is judged by the listing's own SKU, not by one read at another address before it was named", async () => {
+    const id = listingAt();
+    const bare = js({ variants: [{ id: 901, price: 10_000 }] });
+    await read(id, { js: bare });
+    const withSku = (to?: string): Answer => {
+      const shown = page('Gadget', '19.00', to);
+      return { ...shown, body: shown.body?.replace('"name"', '"sku":"G-1","name"') ?? '' };
+    };
+    expect((await read(id, { js: NOT_FOUND, page: withSku(GADGET_AT) })).kind).toBe('read');
+    expect(listingRow(tmp.db, id)?.sku ?? null).toBeNull();
+    // At the listing's own address it is taken, as before.
+    expect((await read(id, { js: NOT_FOUND, page: withSku() })).kind).toBe('read');
+    expect(listingRow(tmp.db, id)?.sku).toBe('G-1');
+  });
+
+  it('takes its SKU at another address too while the product id is not known', async () => {
+    const id = listingAt();
+    const shown = page('Gadget', '19.00', GADGET_AT);
+    const body = shown.body?.replace('"name"', '"sku":"G-1","name"') ?? '';
+    expect((await read(id, { js: NOT_FOUND, page: { ...shown, body } })).kind).toBe('read');
+    expect(listingRow(tmp.db, id)).toMatchObject({ platformProductId: null, sku: 'G-1' });
+  });
+
+  it('is not asked of any other page: a redirect to a new address of its own is followed', async () => {
+    const id = await named();
+    const renamed = page('Widget, new edition', '90.00', `${HOST}/products/widget-new`);
+    expect((await read(id, { js: NOT_FOUND, page: renamed })).kind).toBe('read');
+    expect(prices(id).at(-1)).toBe(9_000);
+  });
+
+  it('does not bring a gone listing back', async () => {
+    const id = await named();
+    goneNow(id);
+    const gone = listingRow(tmp.db, id)?.goneAt;
+    expect((await read(id, led)).kind).toBe('failed');
+    expect(listingRow(tmp.db, id)?.goneAt).toBe(gone);
+  });
+
+  it('neither counts towards gone nor starts that count again', async () => {
+    const id = await named();
+    for (let i = 0; i < 5; i++)
+      expect(await read(id, led, 12 * HOUR)).toMatchObject({ gone: { kind: 'moved' } });
+    const missing = { js: NOT_FOUND, page: NOT_FOUND };
+    await read(id, missing, 12 * HOUR);
+    await read(id, missing, 12 * HOUR);
+    await read(id, led, 12 * HOUR);
+    expect(listingRow(tmp.db, id)?.goneAt).toBeNull();
+    expect(await read(id, missing, 12 * HOUR)).toMatchObject({
+      gone: { kind: 'gone', reads: 3, confirmed: true },
+    });
+  });
+
+  describe('the next check after it', () => {
+    /** How long after this read the next check comes. */
+    const wait = (id: number) => Date.parse(checkRow(tmp.db, id)?.nextCheckAt ?? '') - clock.ms;
+    const errors = (id: number) => listingRow(tmp.db, id)?.consecutiveErrors;
+
+    it('comes after 30 minutes, then after an hour however many stand in a row, and each counts', async () => {
+      const id = await named();
+      // Refused by what the endpoint said before, and by what it says in this check.
+      const silent = [NOT_FOUND, stranger, NOT_FOUND, NOT_FOUND, stranger, NOT_FOUND, stranger];
+      for (const [i, js] of silent.entries()) {
+        await read(id, { ...led, js });
+        expect(wait(id)).toBe(i === 0 ? 30 * MIN : HOUR);
+        expect(errors(id)).toBe(i + 1);
+        expect(checkRow(tmp.db, id)?.lastError).toBe('other_id_elsewhere');
+      }
+    });
+
+    it('after any other failure backs off by the whole count, as before', async () => {
+      const id = await named();
+      for (let i = 0; i < 3; i++) await read(id, led);
+      await read(id, { js: NOT_FOUND, page: HTML });
+      expect([errors(id), wait(id)]).toEqual([4, 4 * HOUR]);
+      await read(id, led);
+      expect([errors(id), wait(id)]).toEqual([5, HOUR]);
+      expect(await read(id, { js: js(GADGET) })).toMatchObject({ cause: 'other_id_here' });
+      expect([errors(id), wait(id)]).toEqual([6, 6 * HOUR]);
+    });
+
+    it('is no sooner than the setting, nor than the host opens', async () => {
+      const id = await named();
+      await read(id, led, HOUR, { checkIntervalMs: () => 2 * HOUR });
+      expect(wait(id)).toBe(2 * HOUR);
+      const closing = { ...led.page, closedUntil: clock.ms + 6 * HOUR };
+      expect((await read(id, { ...led, page: closing })).kind).toBe('failed');
+      expect(wait(id)).toBe(5 * HOUR);
+    });
+
+    it('is no sooner than a Retry-After allows', async () => {
+      const id = await named();
+      const limited = {
+        met: { kind: 'rate_limited', rung: 'api', retryAfterMs: 45 * MIN },
+      } as const;
+      expect(await read(id, { ...led, js: limited })).toMatchObject({
+        cause: 'other_id_elsewhere',
+      });
+      expect(wait(id)).toBe(45 * MIN);
+    });
+
+    it('waits for a host that is closed before anything is asked, and nothing is counted', async () => {
+      const id = await named();
+      await read(id, led);
+      const closed = {
+        met: { kind: 'refused_by_policy', rung: 'http', reason: 'host_limit' },
+        closedUntil: clock.ms + 6 * HOUR,
+      } as const;
+      expect((await read(id, { js: closed, page: closed })).kind).toBe('deferred');
+      expect([errors(id), wait(id)]).toEqual([1, 5 * HOUR]);
+    });
+
+    it('is not brought forward where robots.txt keeps the page from being asked', async () => {
+      const id = await named();
+      await read(id, led);
+      await read(id, led);
+      const met = { kind: 'refused_by_policy', rung: 'http', reason: 'robots' } as const;
+      for (const [js, after] of [
+        [NOT_FOUND, 2 * HOUR],
+        [stranger, 4 * HOUR],
+      ] as const) {
+        expect(await read(id, { js, page: { met } })).toMatchObject({ cause: 'refused_by_policy' });
+        expect(wait(id)).toBe(after);
+      }
+    });
+
+    it('is still a week later on a gone listing', async () => {
+      const id = await named();
+      goneNow(id);
+      await read(id, led);
+      expect(wait(id)).toBe(7 * DAY);
+    });
+
+    it('does not keep the lookup from being queued: three such reads over a day', async () => {
+      const id = await named();
+      const lookup = () => tmp.db.orm.select().from(schema.watch).get()?.lookupState;
+      await read(id, led, DAY);
+      await read(id, led, 12 * HOUR);
+      expect(lookup()).toBe('done');
+      expect(await read(id, led, 12 * HOUR)).toMatchObject({ cause: 'other_id_elsewhere' });
+      expect(lookup()).toBe('queued');
+    });
   });
 });
 

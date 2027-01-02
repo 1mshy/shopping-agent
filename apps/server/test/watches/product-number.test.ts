@@ -263,6 +263,9 @@ describe('the number a page can offer', () => {
       expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null, ended: null });
       expect(listingRow(tmp.db, at.id)?.otherProduct).toEqual({
         refused: { id: '700', at: clock.iso() },
+        ...(answer === OTHER
+          ? {}
+          : { elsewhere: [{ id: '700', url: page.at, since: clock.iso() }] }),
       });
       again();
     }
@@ -279,8 +282,13 @@ describe('the number a page can offer', () => {
     })) {
       const at = await refused();
       await read(at.id, next);
+      const since = expect.any(String);
       expect((await productOf(at))?.refused, what).toBeNull();
-      expect(listingRow(tmp.db, at.id)?.otherProduct, what).toBeNull();
+      // What the endpoint said of another page stays (P2-S31).
+      const elsewhere = [{ id: '700', url: `${HOST}/products/gadget`, since }];
+      expect(listingRow(tmp.db, at.id)?.otherProduct, what).toEqual(
+        next.js === ELSEWHERE ? { elsewhere } : null,
+      );
       expect((await press(at, '900', '700')).json.changed, what).toBe(false);
       again();
     }
@@ -709,6 +717,42 @@ describe('one way back, to what the listing was before the first word that holds
     await pressed(at, '700', '900');
     expect((await read(at.id, { js: OTHER, page: NOT_FOUND })).kind).toBe('failed');
     expect((await read(at.id, { js: OWN })).kind).toBe('read');
+  });
+
+  it("opens the other product's page while the word holds, and refuses it again after (P2-S31)", async () => {
+    const page = { ...pageOf('Gadget', 6_000), at: `${HOST}/products/gadget` };
+    const elsewhere = [{ id: '700', url: page.at }];
+    const at = listed();
+    for (const _ of FIRST) await read(at.id);
+    expect((await read(at.id, { js: ELSEWHERE, page })).kind).toBe('failed');
+    await pressed(at, '900', '700');
+    expect((await read(at.id, { js: NOT_FOUND })).kind).toBe('read');
+    // The endpoint says again what it said; the page is no other product's only by the word.
+    expect((await read(at.id, { js: ELSEWHERE })).kind).toBe('read');
+    expect(listingRow(tmp.db, at.id)?.otherProduct).toMatchObject({ elsewhere });
+    await pressed(at, '700', '900');
+    expect((await read(at.id, { js: NOT_FOUND })).kind).toBe('failed');
+    expect((await productOf(at))?.refused).toBe('700');
+    // The button on a refusal of the page alone, and the word ended by the first product itself.
+    await pressed(at, '900', '700');
+    expect((await read(at.id)).kind).toBe('read');
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+    expect((await productOf(at))?.now).toBe('900');
+    expect((await read(at.id, { js: NOT_FOUND })).kind).toBe('failed');
+  });
+
+  it("keeps no page for a third product while it holds: the listing's SKU is the first one's (P2-S31)", async () => {
+    const third = js(500, 'Gizmo', 2_000, 'gizmo');
+    const page = { ...pageOf('Gizmo', 2_000), at: `${HOST}/products/gizmo` };
+    const pages = (at: { id: number }) => listingRow(tmp.db, at.id)?.otherProduct?.elsewhere;
+    const at = await refused();
+    await pressed(at, '900', '700');
+    expect(await read(at.id, { js: third, page })).toMatchObject({ cause: 'other_id_elsewhere' });
+    expect(pages(at)).toBeUndefined();
+    // Once the word is taken back, the listing's SKU speaks for it again.
+    await pressed(at, '700', '900');
+    await read(at.id);
+    expect(pages(at)).toMatchObject([{ id: '500', url: page.at }]);
   });
 
   it('keeps the time of an earlier round when the next is taken back before any read', async () => {

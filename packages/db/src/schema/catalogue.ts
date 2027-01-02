@@ -140,8 +140,8 @@ export const listing = sqliteTable(
     // Migration 0018 (S§5.8 "Another product at the listing's address"): the platform's own id of
     // the product, as its endpoint stated it; null until an answer known to be the listing's.
     platformProductId: text('platform_product_id'),
-    // Migration 0019 (the same section): another product id the shop answered with, and what a
-    // person said of it. A JSON object; null for none.
+    // Migration 0019 (the same section): another product id the shop answered with, what a person
+    // said of it, and the pages its endpoint called another product's. A JSON object; null for none.
     otherProduct: text('other_product_json', { mode: 'json' }).$type<ListingOtherProduct>(),
   },
   (t) => [unique().on(t.storeId, t.urlCanonical), index('listing_product_idx').on(t.productId)],

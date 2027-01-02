@@ -169,6 +169,17 @@ describe('a drop at a shop where a check failed between the two low reads', () =
     );
   });
 
+  // With one read before the two, the first low one among them would halve the drop.
+  it.each([
+    ['a failure', [FAIL]],
+    ['nothing', []],
+  ])('%s between: the baseline leaves both low reads out', async (_name, between) => {
+    const shop = shopOf(insertWatch(tmp.db, clock));
+    await checks(shop, BASE, { price: 9_400 }, ...between);
+    expect(await check(shop, { price: 9_400 })).toBeNull();
+    expect(priceEvents()).toHaveLength(1);
+  });
+
   it('a check resumed after a crash is confirmed across the failure too, once', async () => {
     const shop = shopOf(insertWatch(tmp.db, clock));
     await checks(shop, ...many(BASE, 6), LOW, FAIL);

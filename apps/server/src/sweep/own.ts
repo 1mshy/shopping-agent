@@ -12,8 +12,15 @@
 // The endpoint readers state it (`StatedProduct`). A variant's id accepts and does not refuse by
 // itself: a shop that deletes a variant and makes it again gives the same product a new one, and a
 // page that names only a variant does not say which product it is. No page states a product id, so a
-// page is refused only by where the request ended (`endedAtListingPage`, gone.ts), or because it is
-// the address the endpoint has just called another product's.
+// page is refused only by where the request ended: at no product's page (`endedAtListingPage`,
+// gone.ts), or at one the endpoint calls another product's, in the same check or by its last word of
+// that page in an earlier one (`elsewhereAfter`, `strangerAt`; P2-S31). A shop that leads the address
+// to another product and whose endpoint is silent now and then would else have that product's price
+// stored as the listing's. A product made again at a new address has a new id too, so that word is kept
+// only where nothing leaves a doubt: both sides state a SKU and the two differ (`skusTellApart`), and
+// the titles are not one, nor mostly the same words (`mayBeRenamed`). And it is kept for a week in
+// which the shop shows nothing else (`ELSEWHERE_HOLD_MS`): a shop that leads there for good may have
+// made the product again under another name.
 //
 // A shop that makes a product again gives it a new product id, so at the listing's own address its
 // SKU accepts, and so does any title the listing has had. The price of that: another product put
@@ -25,6 +32,7 @@
 // listing whose first answer came from another address has none, as has every row written before the
 // migration until such an answer. While it is null nothing is judged: the read is taken as it was
 // before the rule.
+import { MAX_OTHER_PRODUCT_PAGES, OtherProductPage } from '@agentic-dasher/shared';
 import { parseShopifyProductUrl, type StatedProduct } from '@agentic-dasher/sources';
 import { pageUrlOf, sameSite } from './gone.ts';
 import { type ListingRow, selectorOf, variantsSeenOf } from './rows.ts';
@@ -143,6 +151,121 @@ function isAdoptedTitle(adopted: string, stated: string | null): boolean {
   if (title === '') return false;
   const ends = [...adopted.matchAll(/ ?[|·•:–—-]/g)].map((m) => m.index);
   return [adopted.length, ...ends].some((end) => titleKey(adopted.slice(0, end)) === title);
+}
+
+/**
+ * Whether the SKUs say that the product answered with is another one: the listing has one, each variant
+ * of the answer states one, and none is the listing's. In doubt they do not, for then the page is read
+ * as before: they are compared as loosely as titles are (case, spaces and dashes aside), and one
+ * variant without a SKU may be the listing's.
+ */
+function skusTellApart(listing: Pick<ListingRow, 'sku'>, stated: StatedProduct): boolean {
+  const sku = titleKey(listing.sku);
+  const theirs = stated.skus.map(titleKey).filter((s) => s !== '');
+  if (sku === '' || theirs.length === 0 || theirs.length < stated.variantIds.length) return false;
+  return !theirs.includes(sku);
+}
+
+/** Scripts written without spaces between the words. */
+const UNSPACED =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+/** The words and the numbers of a title, each once; of a run without spaces, each two signs in a row. */
+function wordsOf(title: string | null): ReadonlySet<string> {
+  const words = (title ?? '')
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[\u0300-\u036f]/g, '')
+    .match(/\d+(?:[.,]\d+)*|[\p{L}\p{M}]+/gu);
+  return new Set(
+    (words ?? []).flatMap((word) => {
+      const signs = [...word];
+      if (signs.length < 3 || !UNSPACED.test(word)) return [word];
+      return signs.slice(1).map((sign, i) => `${signs[i]}${sign}`);
+    }),
+  );
+}
+
+/**
+ * Whether two titles share more than half the words of the shorter one: then the second may be the
+ * first, edited ("Widget 500 ml", "New Widget 500 ml (2027)"). Another size or colour, a part or a
+ * case for it pass as well, and a title without a word. That is the side to err on: in doubt a page is
+ * read as before.
+ */
+function mayBeRenamed(adopted: string, stated: string | null): boolean {
+  const [a, b] = [wordsOf(adopted), wordsOf(stated)];
+  if (a.size === 0 || b.size === 0) return true;
+  const shared = [...a].filter((word) => b.has(word)).length;
+  return shared * 2 > Math.min(a.size, b.size);
+}
+
+/**
+ * How long a page kept as another product's is refused while the endpoint is silent, if the shop does
+ * not show the listing's own product in between.
+ */
+export const ELSEWHERE_HOLD_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * The pages known to be another product's (`ListingOtherProduct.elsewhere`) after what the endpoint
+ * answered in one check, `own` and `other` as judged above; `listing.sku` is its own product's
+ * (other-product.ts `ownSkuOf`). It speaks of the page it answered for and of no other: an own answer
+ * at the listing's own address leaves the rest as they are. A page named again under a SKU or a title
+ * that leaves a doubt is known no longer. An own answer under the id a person took for the listing's
+ * leaves its page too: that is the same word of the shop's as before, and the page is another product's
+ * again when the person takes theirs back.
+ *
+ * `shown`: this check, at `at`, had the listing's own product at its own address, by the endpoint or by
+ * the page. The pages hold anew from then; to be named again starts nothing anew.
+ */
+export function elsewhereAfter(
+  listing: Pick<ListingRow, 'urlCanonical' | 'platformProductId' | 'sku' | 'title'>,
+  elsewhere: readonly OtherProductPage[],
+  {
+    own,
+    other,
+    shown,
+    at,
+  }: {
+    readonly own: StatedProduct | null;
+    readonly other: StatedProduct | null;
+    readonly shown: boolean;
+    readonly at: string;
+  },
+): readonly OtherProductPage[] {
+  const pages = elsewhere.map((p) => (shown || p.since > at ? { ...p, since: at } : p));
+  const answer = other ?? own;
+  if (answer === null) return pages;
+  const said = (page: OtherProductPage) => other === null && page.id === listing.platformProductId;
+  const there = (page: OtherProductPage) => sameProductPage(page.url, answer.url);
+  const rest = pages.filter((page) => said(page) || !there(page));
+  if (other === null || sameProductPage(listing.urlCanonical, other.url)) return rest;
+  if (!skusTellApart(listing, other)) return rest;
+  if (isAdoptedTitle(listing.title, other.title) || mayBeRenamed(listing.title, other.title))
+    return rest;
+  const since = pages.find(there)?.since ?? at;
+  const page = OtherProductPage.safeParse({ id: other.id, url: other.url, since });
+  return page.success ? [page.data, ...rest].slice(0, MAX_OTHER_PRODUCT_PAGES) : rest;
+}
+
+/**
+ * The page of `elsewhere` that a page request ended at, or null. None where the page shows the title
+ * the listing adopted: a title can accept, and a shop that makes a product again gives it a new id,
+ * often at a new address. Not a title a later read gave, which can be the other product's, read before
+ * the endpoint named it. None where the page has held for its time. A product a person took for the
+ * listing's (other-product.ts) is no other one.
+ */
+export function strangerAt(
+  listing: Pick<ListingRow, 'platformProductId' | 'title'>,
+  elsewhere: readonly OtherProductPage[],
+  endedAt: string,
+  title: string | null,
+  at: string,
+): OtherProductPage | null {
+  if (isAdoptedTitle(listing.title, title)) return null;
+  const holds = (page: OtherProductPage) =>
+    Date.parse(at) - Date.parse(page.since) < ELSEWHERE_HOLD_MS;
+  const strangers = elsewhere.filter((p) => p.id !== listing.platformProductId && holds(p));
+  return strangers.find((page) => sameProductPage(page.url, endedAt)) ?? null;
 }
 
 /**

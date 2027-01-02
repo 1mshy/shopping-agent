@@ -229,6 +229,15 @@ describe('the address answers with another product', () => {
       ['its own product', [[BOTH]], null, null],
       ['another product at its address', [[HERE]], 'other_id_here', 1],
       ['the page sent on to another product', [[ELSEWHERE, SENT_ON]], 'other_id_elsewhere', 1],
+      [
+        'the same page, the endpoint silent since it named the product',
+        [
+          [ELSEWHERE, SENT_ON],
+          [NOT_FOUND, SENT_ON],
+        ],
+        'other_id_elsewhere',
+        1,
+      ],
       ['the page sent on to the home page', [[NOT_FOUND, HOME]], 'not_a_product_page', null],
       ['a wall', [[WALL, WALL]], 'wall', null],
       ['an outage', [[DOWN, DOWN]], 'server_error', null],
