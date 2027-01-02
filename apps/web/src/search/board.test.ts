@@ -24,6 +24,7 @@ import {
   intent,
   message,
   plan,
+  pricedOps,
   reading,
   storeSource,
   usd,
@@ -701,6 +702,60 @@ describe('while the search runs', () => {
     ]);
     expect(board({ live: at }).reads.map((r) => r.state.text)).toEqual(['reading…']);
   });
+
+  it('shows no page as being read once the search has ended (P2-W4e)', () => {
+    const states = (b: ReturnType<typeof board>) => b.reads.map((r) => r.state);
+    const log = [
+      message(1, 'block', { blockId: 1, block: reading('a.example.ca') }),
+      message(2, 'block', { blockId: 2, block: reading('b.example.ca') }),
+      message(3, 'patch', { blockId: 2, ops: pricedOps(4, 9033, 39_999) }),
+    ];
+    const at = log.reduce(applyMessage, EMPTY_LIVE);
+    const failed = {
+      ...{ ...run({}), status: 'failed', coverage: { sources: [] } },
+      result: { kind: 'failed', code: 'interrupted' },
+    } as unknown as SearchRunResponse;
+    // The server died while it read: the log has the end that the next start wrote, and no more.
+    const end = message(4, 'end', { status: 'failed', coverage: { sources: [] } });
+    const ended = applyMessage(at, end);
+    const unfinished = { text: 'not finished: the search stopped first', code: null };
+    const priced = { text: 'price read', code: null };
+    expect(states(board({ live: ended, run: failed }))).toEqual([unfinished, priced]);
+    expect(states(board({ live: ended }))).toEqual([unfinished, priced]);
+    // The end came whole, whatever came after it.
+    const after = applyMessage(ended, message(5, 'block', { blockId: 3, block: plan }));
+    expect(after.broken).toBe('after_end');
+    expect(states(board({ live: after }))).toEqual([unfinished, priced]);
+    // Ended by the stored run, and its log not here to its end: how this read ended is not known.
+    const unfollowed = { text: 'not known: this page did not follow it to its end', code: null };
+    expect(states(board({ live: at, run: failed }))).toEqual([unfollowed, priced]);
+    // While the page still takes its log in, that is on its way.
+    const loading = { text: 'loading…', code: null };
+    expect(states(board({ live: at, run: failed, following: true }))).toEqual([loading, priced]);
+    for (const following of [true, false]) {
+      const going = { live: at, run: { ...failed, status: 'running' as const }, following };
+      expect(states(board(going))).toEqual([{ text: 'reading…', code: null }, priced]);
+    }
+  });
+
+  // Its last events could not be written, and its end was, alone: the read may well have ended.
+  it.each(['completed', 'cancelled'] as const)(
+    'does not say of a page of a %s search that it was not finished (P2-W4e)',
+    (status) => {
+      const text = (input: Partial<BoardInput>) => board(input).reads.map((r) => r.state.text);
+      const ranked = { ...run({ exact: [row(1, 40_000)] }), status };
+      const ended = live([reading('a.example.ca')], status);
+      const unrecorded = ['not known: how it ended was not recorded'];
+      expect(text({ live: ended, run: ranked })).toEqual(unrecorded);
+      expect(text({ live: ended })).toEqual(unrecorded);
+      expect(text({ live: ended, following: true })).toEqual(unrecorded);
+      const open = live([reading('a.example.ca')], null);
+      expect(text({ live: open, run: ranked, following: true })).toEqual(['loading…']);
+      expect(text({ live: open, run: ranked })).toEqual([
+        'not known: this page did not follow it to its end',
+      ]);
+    },
+  );
 });
 
 describe('the coverage strip', () => {

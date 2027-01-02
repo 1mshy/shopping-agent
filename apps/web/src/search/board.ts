@@ -169,6 +169,8 @@ export interface BoardInput {
   readonly run: SearchRunResponse | null;
   readonly nowMs: number;
   readonly time: TimeText;
+  /** Whether the page still takes the log in: that of an ended search is then on its way. */
+  readonly following?: boolean;
 }
 
 const money = (m: Money | null | undefined) =>
@@ -484,7 +486,19 @@ function progressOf(
   return broken ? s.progressUnfollowed : s.progressRunning(reading, tried - reading);
 }
 
-export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
+/**
+ * Of a page the log leaves at `reading` when nothing reads any more, or none that this page can tell
+ * of (P2-W4e). At the end of a failed search it is told as not finished, as when the server died. Any
+ * other search says of every read how it ended, before its `end`: where that is missing, the `end`
+ * was written without the events before it (the server's `finishRun`), and the read may have ended.
+ * Without an `end` the log is on its way, or not followed.
+ */
+function leftReading(live: LiveState, following: boolean): string {
+  if (live.end !== null) return live.end.status === 'failed' ? s.readUnfinished : s.readUnrecorded;
+  return following ? s.readLoading : s.readUnfollowed;
+}
+
+export function buildBoard({ live, run, nowMs, time, following = false }: BoardInput): Board {
   const result = storedResult(run);
   const statusCode = live.end?.status ?? run?.status ?? null;
   const phase: Board['phase'] =
@@ -535,8 +549,8 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
     reads: live.blocks.flatMap(({ blockId, block: b }) => {
       if (b.type !== 'store_read') return [];
       const state =
-        b.state === 'reading' && live.broken !== null
-          ? { text: s.readUnfollowed, code: null }
+        b.state === 'reading' && (live.broken !== null || phase === 'ended')
+          ? { text: leftReading(live, following), code: null }
           : b.state === 'cut' && cut !== null
             ? { text: cut, code: null }
             : b.failure === undefined

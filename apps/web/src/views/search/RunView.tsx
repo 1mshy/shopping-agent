@@ -202,7 +202,7 @@ export function RunView({
   const headingRef = useRef<HTMLHeadingElement>(null);
   // For "Follow the search again" and "Read the search again", which go once they did that.
   const hold = useFocusHeld(headingRef);
-  const board = buildBoard({ live, run, nowMs, time: formatTime });
+  const board = buildBoard({ live, run, nowMs, time: formatTime, following });
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30_000);
