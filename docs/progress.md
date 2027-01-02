@@ -28,6 +28,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The three tests owed since P2-W4 are written, without a change to the app: a chip's refusal stays on a search that has ended; the page asks for the server's build when the code of the chat or of the review queue could not be loaded; and it hears the build's name from the answer that says why a stream was refused. Each was seen to fail on a break of what it guards (five breaks, each undone).
 - Not verified: none of this was run on macOS, and on Linux only CI will have run it.
 
+### 2027-01-01 · The new words of P2-W3a and P2-W3b looked at in a browser (P2-W4c)
+
+- The built app was run on loopback with a made-up database, scripted shops and a scripted channel, in the desktop app's browser pane, at 375 px and at 1,280 px, light and dark: a channel that refuses, a watch none of whose shops can be read, a drop that gave no alert, a cancelled search, a page too large to read, and the older states beside them. Nothing was cut off or scrolled sideways, and the least contrast of text was 5.8 to 1. Two things were mended.
+- **Every load of the app broke its own content policy once** (spec 5.15), without harm but with an error in the console. The schema library is told at start not to ask whether it may make code from text; the sources import that first, but the bundler had put it in the entry's file, which runs after the files it imports. It now has a file of its own, with the part of the library that it sets, that runs first (`apps/web/vite.config.ts`). A new test builds the app in memory and reads the order; it fails without the change. Since which change the order was wrong was not looked for: the walk of P2-X3 had found none.
+- **For a watch with two drops kept back, the same advice stood twice** in one paragraph. It is now said once, after them all, and reads "if a price falls further" where it read "the price".
+- Not verified: a screen reader, a phone, and a browser other than the pane's.
+
 ### 2027-01-01 · The tests on a Windows machine (P2-T2)
 
 - The tests ran on macOS and in the Linux CI only. On Windows a part of them failed for reasons that were not the product's. The product still ships as a Linux container, and CI stays Linux.
