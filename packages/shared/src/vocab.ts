@@ -186,9 +186,9 @@ export type CostSource = z.infer<typeof CostSource>;
 
 /**
  * How a price was read: the S§5.2 reader ladder (platform JSON → JSON-LD → microdata → OpenGraph)
- * plus a hand-written adapter (S§5.2, S§5.9). The browser is a rung, not a method: a rendered page
- * is read with the same methods. Used by store.read_route, price_observation.read_path and the
- * method of each raw candidate.
+ * plus a hand-written adapter (S§5.2, S§5.9), which the reader of Walmart's embedded data also is.
+ * The browser is a rung, not a method: a rendered page is read with the same methods. Used by
+ * store.read_route, price_observation.read_path and the method of each raw candidate.
  */
 export const READ_METHODS = [
   'platform_json',

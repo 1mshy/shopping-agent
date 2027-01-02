@@ -8,7 +8,7 @@ export { jsonLdReader, readJsonLd } from './jsonld.ts';
 export { microdataReader, readMicrodata } from './microdata.ts';
 export { openGraphReader, readOpenGraph } from './opengraph.ts';
 export { CONFIDENCE, type DocumentReading } from './product.ts';
-export { readWalmart, walmartReader } from './walmart.ts';
+export { readWalmart } from './walmart.ts';
 
 /** The bounds the readers keep to on any page (see html.ts, json.ts, jsonld.ts). */
 export const LIMITS = {

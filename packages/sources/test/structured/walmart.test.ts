@@ -198,6 +198,22 @@ describe("Walmart's embedded data: its place in the ladder", () => {
     expect(await ladder(html, AROMA)).toMatchObject({ kind: 'failed', reason: 'too_much_work' });
   });
 
+  it('a selector another method could not check is checked against the record', async () => {
+    const html = changed(fixture('walmartca-airpods.html'), (p) => {
+      p.catalogSellerId = 101550629;
+    });
+    const url = `${PODS}?selectedSellerId=101550629`;
+    // Intake stores the link's parameter as an option, and JSON-LD has no options to check.
+    const asked = request(url, { options: { selectedSellerId: '101550629' } });
+    const result = await readListing(asked, [], context(html, url));
+    expect(result).toMatchObject({ kind: 'read', read: { method: 'adapter', sticker: 29900 } });
+    expect(result.methods[0]).toMatchObject({ method: 'json_ld', unconfirmed: true });
+    const other = request(PODS, { options: { Material: 'Cotton' } });
+    const refused = await readListing(other, [], context(html, PODS));
+    expect(refused).toMatchObject({ kind: 'failed', reason: 'variant_not_found' });
+    expect(refused.methods.at(-1)).toMatchObject({ method: 'adapter', unconfirmed: true });
+  });
+
   it('on another shop, the same data is not read and the failed read is as before', async () => {
     const url = AROMA.replace('walmart.com', 'shop.example.com');
     const html = fixture('walmartcom-aroma.html');
@@ -223,6 +239,24 @@ describe("Walmart's embedded data: only the page's own product", () => {
     ] as const) {
       expect(expectNoRead(read(html, url, null, final)).reason).toBe('variant_not_found');
     }
+  });
+
+  it('an asked address that does not name the item is refused, whatever page came', () => {
+    const asked = [
+      `${IP}/a/b/111111`,
+      `${IP}/Name/111111/reviews`,
+      `${IP}//111111`,
+      'https://business.walmart.com/ip/x/111111',
+      'https://www.walmart.ca/fr-ca/ip/x/111111',
+      'https://www.walmart.com/search?q=pot',
+      'https://www.walmart.com/',
+      // Longer than an address may be, so what it asks for is not checked.
+      `${AROMA}?conditionGroupCode=2&x=${'x'.repeat(4096)}`,
+      `${AROMA}?x=${'x'.repeat(4096)}`,
+    ];
+    for (const url of asked)
+      expect(expectNoRead(read(html, url, null, AROMA)).reason).toBe('variant_not_found');
+    expect(read(html, `${IP}/14275458444`, null, AROMA).kind).toBe('read');
   });
 
   it('an address that is no item page is not read', () => {
@@ -272,6 +306,38 @@ describe("Walmart's embedded data: only the page's own product", () => {
     expect(read(phone, PHONE, { options: { conditionGroupCode: '1' } }).kind).toBe('no_read');
   });
 
+  it("an offer or a seller the link names is checked against the page's own", () => {
+    const offerId = 'BD84CC2E39073406AAC2FEBBD1104247';
+    const sellerId = '8C8D812CF8D942989D2FCFFABDDFBB28';
+    const catalogSellerId = '101410689';
+    const phone = changed(fixture('walmartcom-iphone-restored.html'), (p) => {
+      p.catalogSellerId = 101410689;
+    });
+    for (const [name, value] of [
+      ['selectedOfferId', offerId],
+      ['selectedSellerId', sellerId],
+      ['selectedSellerId', catalogSellerId],
+      ['sellerid', catalogSellerId],
+    ] as const) {
+      const url = `${PHONE}&${name}=${value}`;
+      expect(read(phone, url).kind).toBe('read');
+      // Intake keeps the link's own parameters as options.
+      const echo = { conditionGroupCode: '2', [name]: value };
+      expect(read(phone, url, { options: echo }).kind).toBe('read');
+      // Not in the link, or with another value than it has: nothing has checked it.
+      expect(read(phone, PHONE, { options: echo }).kind).toBe('no_read');
+      expect(read(phone, url, { options: { [name]: 'X' } }).kind).toBe('no_read');
+      const wrong = `${PHONE}&${name}=X`;
+      expect(read(phone, wrong).kind).toBe('no_read');
+      expect(read(phone, wrong, { options: { [name]: 'X' } }).kind).toBe('no_read');
+    }
+    // Any other parameter of the link stays an option the record must have.
+    const other = read(phone, `${PHONE}&size=9`, { options: { size: '9' } });
+    expect(expectNoRead(other).reason).toBe('variant_not_found');
+    const color = read(shirt, `${SHIRT}?Color=White`, { options: { Color: 'White' } });
+    expect(expectNoRead(color).reason).toBe('variant_not_found');
+  });
+
   it('variants that do not settle on this item are refused', () => {
     const own = '1EI2KTEMUIFG';
     const changes: Change[] = [
@@ -303,6 +369,70 @@ describe("Walmart's embedded data: only the page's own product", () => {
       p.variantsMap[own].priceInfo.currentPrice.price = 7.73;
     });
     expect(expectNoRead(read(otherPrice, SHIRT)).reason).toBe('multiple_prices');
+  });
+
+  it('variants whose lists do not fit together are refused', () => {
+    const own = '1EI2KTEMUIFG';
+    const changes: Change[] = [
+      // One option less than the chosen ids, and one chosen id less than the options.
+      (p) => {
+        p.variantCriteria.pop();
+      },
+      (p) => {
+        p.selectedVariantIds.pop();
+        p.variantsMap[own].variants.pop();
+      },
+      // The item's entry has an id more, or another one.
+      (p) => {
+        p.variantsMap[own].variants.push('material-cotton');
+      },
+      (p) => {
+        p.variantsMap[own].variants[0] = 'actual_color-white';
+      },
+      // Two options of one name.
+      (p) => {
+        p.variantCriteria[1].name = p.variantCriteria[0].name;
+      },
+      // No options, but one of these says that the item is one of several.
+      (p) => {
+        Object.assign(p, { variantCriteria: null, selectedVariantIds: [], variantsMap: null });
+      },
+      (p) => {
+        Object.assign(p, { variantCriteria: null, classType: 'REGULAR', variantsMap: null });
+      },
+      (p) => {
+        Object.assign(p, { variantCriteria: null, classType: 'REGULAR', selectedVariantIds: [] });
+      },
+    ];
+    for (const change of changes)
+      expect(expectNoRead(read(changed(shirt, change), SHIRT)).reason).toBe('variant_not_found');
+  });
+
+  it('a count of offers that is not one offer does not settle it', () => {
+    const counts = (transactable: unknown, additional: unknown) =>
+      read(
+        changed(withoutJsonLd(fixture('walmartca-airpods.html')), (p) => {
+          p.transactableOfferCount = transactable;
+          p.additionalOfferCount = additional;
+        }),
+        PODS,
+      );
+    for (const [transactable, additional] of [
+      [1, null],
+      [0, null],
+      [null, null],
+      [1, 0],
+    ])
+      expect(counts(transactable, additional).kind).toBe('read');
+    for (const [transactable, additional] of [
+      [2, null],
+      [null, 3],
+      [1, 3],
+      ['many', null],
+      [null, 'many'],
+      [-1, null],
+    ])
+      expect(expectNoRead(counts(transactable, additional)).reason).toBe('multiple_prices');
   });
 
   it("offers that do not settle on the page's own are refused", () => {
@@ -354,6 +484,137 @@ describe("Walmart's embedded data: what is not the price", () => {
     expect(expectNoRead(outcome).reason).toBe('multiple_prices');
   });
 
+  it('the shown price is the money and nothing else, whether the currency is known or not', () => {
+    const shows = (text: unknown, currencyUnit: string | null) =>
+      after((p) => {
+        Object.assign(p.priceInfo.currentPrice, { priceString: text, currencyUnit });
+      });
+    for (const currency of ['USD', null]) {
+      for (const text of ['$36.97', 'Now $36.97']) expect(shows(text, currency).kind).toBe('read');
+      for (const text of [
+        '$99.99',
+        '$36.97/mo',
+        '$3/mo',
+        'From $36.97',
+        '$36.97 - $50.00',
+        '$36.97/lb',
+        'Subscribe & save $36.97',
+        '$36.97 for members',
+        '$36.97 down',
+        '$36.97 off',
+        'est. $36.97',
+        'Now est. $36.97',
+        '2 for $36.97',
+        '$36.97+',
+        '-$36.97',
+        'CA$36.97',
+        'call us',
+        null,
+      ])
+        expect([text, currency, shows(text, currency).kind]).toEqual([text, currency, 'no_read']);
+    }
+  });
+
+  it('a price over a thousand or in whole dollars agrees with its text', () => {
+    const priced = (price: number | string, text: string, currencyUnit: string | null) =>
+      after((p) => {
+        Object.assign(p.priceInfo.currentPrice, {
+          price,
+          priceString: text,
+          variantPriceString: text,
+          priceDisplay: text,
+          currencyUnit,
+        });
+        p.conditionOffers[0].price = { price, priceString: text };
+      });
+    for (const [price, text, minor] of [
+      [1299, '$1,299.00', 129900],
+      [1299.5, '$1,299.50', 129950],
+      ['5.00', '$5', 500],
+      [0.07, '$0.07', 7],
+    ] as const) {
+      expect(expectRead(priced(price, text, 'USD')).sticker).toBe(minor);
+      expect(expectRead(priced(price, text, null)).currency).toBe('unknown');
+    }
+    for (const currency of ['USD', null]) {
+      expect(priced(1299, '$1.299', currency).kind).toBe('no_read');
+      expect(priced(1299, '$12.99', currency).kind).toBe('no_read');
+      expect(priced(0, '$0.00', currency).kind).toBe('no_read');
+    }
+  });
+
+  it("every place that states the item's price must state the same", () => {
+    const shirt = fixture('walmartcom-hanes-variants.html');
+    const own = (p: Data) => p.variantsMap['1EI2KTEMUIFG'].priceInfo;
+    const changes: Change[] = [
+      (p) => {
+        p.priceInfo.currentPrice.priceDisplay = 'From $7.71';
+      },
+      (p) => {
+        p.priceInfo.currentPrice.priceDisplay = '$7.00';
+      },
+      (p) => {
+        p.priceInfo.currentPrice.variantPriceString = '$7.00';
+      },
+      (p) => {
+        p.priceInfo.priceReducedDisplay = 'Now $7.00';
+      },
+      (p) => {
+        p.conditionOffers.find((o: Data) => o.offerId === p.offerId).price.priceString = '$7.00';
+      },
+      (p) => {
+        own(p).currentPrice.price = 9.99;
+      },
+      (p) => {
+        own(p).currentPrice.priceString = '$9.99';
+      },
+      (p) => {
+        own(p).currentPrice.currencyUnit = 'CAD';
+      },
+    ];
+    for (const currencyUnit of ['USD', null]) {
+      const unit: Change = (p) => {
+        p.priceInfo.currentPrice.currencyUnit = currencyUnit;
+        own(p).currentPrice.currencyUnit = currencyUnit;
+      };
+      expect(read(changed(shirt, unit), SHIRT).kind).toBe('read');
+      for (const change of changes) {
+        const both: Change = (p) => {
+          unit(p);
+          change(p);
+        };
+        expect(expectNoRead(read(changed(shirt, both), SHIRT)).reason).toMatch(
+          /^(multiple_prices|unreadable_price)$/,
+        );
+      }
+    }
+  });
+
+  it('a range with only one of its ends stated is a range', () => {
+    for (const priceRange of [
+      { minPrice: 30, maxPrice: null },
+      { minPrice: null, maxPrice: 40 },
+    ]) {
+      const outcome = after((p) => {
+        p.priceInfo.priceRange = priceRange;
+      });
+      expect(expectNoRead(outcome).reason).toBe('multiple_prices');
+    }
+  });
+
+  it('a "was" price in another currency is not kept, and tags in a name are not its words', () => {
+    const was = (currencyUnit: string | null) =>
+      expectRead(
+        after((p) => {
+          p.priceInfo.wasPrice = { price: 50, priceString: '$50.00', currencyUnit };
+          p.name = '<b>Rice</b> Cooker';
+        }),
+      );
+    expect(was('USD')).toMatchObject({ referenceClaimed: 5000, title: 'Rice Cooker' });
+    expect(was(null).referenceClaimed).toBe(5000);
+    expect(was('CAD').referenceClaimed).toBeNull();
+  });
+
   it('a price with a condition, of another unit, for members or businesses, or hidden is refused', () => {
     const changes: Change[] = [
       (p) => {
@@ -378,7 +639,17 @@ describe("Walmart's embedded data: what is not the price", () => {
         p.isEarlyAccessItem = true;
       },
       (p) => {
+        p.earlyAccessEvent = true;
+      },
+      (p) => {
         p.buyBoxSuppression = true;
+      },
+      // The same flags written as text.
+      (p) => {
+        p.buyBoxSuppression = 'true';
+      },
+      (p) => {
+        p.priceInfo.priceDisplayCodes.finalCostByWeight = 'true';
       },
     ];
     for (const change of changes) expect(expectNoRead(after(change)).reason).toBe('no_price');
@@ -426,8 +697,18 @@ describe("Walmart's embedded data: what is not the price", () => {
       (p) => {
         p.offerType = 'STORE_ONLY';
       },
+      (p) => {
+        p.availabilityStatusV2.value = 'OUT_OF_STOCK';
+      },
+      (p) => {
+        p.conditionOffers[0].availabilityStatus.value = 'OUT_OF_STOCK';
+      },
     ];
     for (const change of changes) expect(expectRead(after(change)).availability).toBe('unknown');
+    const shirt = changed(fixture('walmartcom-hanes-variants.html'), (p) => {
+      p.variantsMap['1EI2KTEMUIFG'].availabilityStatus = 'OUT_OF_STOCK';
+    });
+    expect(expectRead(read(shirt, SHIRT)).availability).toBe('unknown');
   });
 
   it('the condition is what the data says; words that disagree or that we do not know are refused', () => {
@@ -457,6 +738,43 @@ describe("Walmart's embedded data: what is not the price", () => {
       p.conditionOffers[0].condition.groupText = 'Restored';
     };
     expect(condition(offerDiffers)).toBe('no_read');
+  });
+
+  it('every place that states the condition counts, as do flags written as text', () => {
+    const condition = (fields: Data, offer: Data | null = null) => {
+      const outcome = after((p) => {
+        const none = { conditionV2: null, isConditionNew: null, isPreowned: null };
+        Object.assign(p, none, fields);
+        if (offer === null) p.conditionOffers = [];
+        else Object.assign(p.conditionOffers[0], { condition: null, isConditionNew: null }, offer);
+      });
+      return outcome.kind === 'read' ? outcome.read.condition : outcome.reason;
+    };
+    const isNew = { groupText: 'New' };
+    const restored = { groupCode: 2, groupText: 'Restored' };
+    expect(condition({ isConditionNew: true })).toBe('new');
+    expect(condition({ isConditionNew: 'true' })).toBe('new');
+    expect(condition({}, { isConditionNew: true })).toBe('new');
+    // The group's words decide; without them, the condition's own.
+    expect(condition({ conditionV2: { text: 'New' } })).toBe('new');
+    expect(condition({ conditionV2: { text: 'Restored: Like New' } })).toBe('no_price');
+    expect(condition({ conditionV2: { text: 'Restored: Like New', groupText: 'Restored' } })).toBe(
+      'refurbished',
+    );
+    expect(condition({ conditionV2: restored, isPreowned: true })).toBe('refurbished');
+    // Said not to be new, and nothing says what it is.
+    expect(condition({ isConditionNew: false })).toBe('no_price');
+    expect(condition({ isConditionNew: 'false' })).toBe('no_price');
+    expect(condition({ isPreowned: true })).toBe('no_price');
+    // Statements that disagree.
+    expect(condition({ isConditionNew: true, isPreowned: true })).toBe('no_price');
+    expect(condition({ conditionV2: isNew, isPreowned: true })).toBe('no_price');
+    expect(condition({ conditionV2: isNew }, { isConditionNew: false })).toBe('no_price');
+    expect(condition({ conditionV2: restored }, { isConditionNew: true })).toBe('no_price');
+    const shirt = changed(fixture('walmartcom-hanes-variants.html'), (p) => {
+      p.variantsMap['1EI2KTEMUIFG'].condition = restored;
+    });
+    expect(expectNoRead(read(shirt, SHIRT)).reason).toBe('no_price');
   });
 });
 

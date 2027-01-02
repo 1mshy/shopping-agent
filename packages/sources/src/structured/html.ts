@@ -1,7 +1,7 @@
 // What the structured-data readers need from a fetched page, read once per page: the JSON-LD
-// blocks, the data a Next.js page embeds for its own scripts (as text, for walmart.ts), the meta tags, the link tags, `<html lang>` and the microdata items; and, for currency
-// steering (read/steer.ts), the document base and the links and GET forms shaped like a currency
-// switch.
+// blocks, the data a Next.js page embeds for its own scripts (as text, for walmart.ts), the meta
+// tags, the link tags, `<html lang>` and the microdata items; and, for currency steering
+// (read/steer.ts), the document base and the links and GET forms shaped like a currency switch.
 //
 // The page is parsed by parse5 through bounded-parse.ts, the one module that imports it (S§3.3,
 // CONTRIBUTING rule 6). It builds the tree the HTML standard prescribes, so a page that never
