@@ -29,6 +29,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Not mended: a search tells such a page as "no price on the page", which is the same fault. It needs a reason of its own in the search's record.
 - Not verified: no browser was used and no real shop was read; the tests use made-up pages. A page left open from before this change shows its general sentence with the code.
 
+### 2027-01-02 · One damaged search no longer keeps the others open (P2-W4f)
+
+- **The fault,** older than P2-W4e and found in its review: the next start ended all the searches a dead process had left in one go, and read every column of them. One damaged row, such as a broken `budget_json`, stopped that, and every open search went on as running.
+- **Now** each is ended for itself, and only the columns needed are read. A search whose budget, intent, record or result is damaged is ended as failed (`interrupted`) too, with the record its log holds, or an empty one.
+- One that cannot be ended, as with a broken start time, is left as it is and logged by its id, without anything of its content. It is tried again at each start. The others are ended.
+- Where the database is locked, the start waits for it once (250 ms); each remaining search is then tried without a wait and logged by its id. What was ended stays ended, and the next start ends the rest. Measured once each on the laptop: 1 open search 358 ms, 12 open 354 ms, 60 open 370 ms. Spec 5.6.
+- A search that another process ended after the start had listed it keeps that end and its result, and is not counted.
+- **The review found** that such a search lost its result in the first version; that a locked database held the start about 0.35 s for each open search (the reviewer's figures: 12 open 4.3 s, 60 open 21.4 s, against 0.37 s in all before this unit); and that no test had a `queued` search. All three are mended.
+- Shown by 28 tests, for each of the four columns and for a damaged row before, between and after sound ones; 25 of them failed before the code they test. 28 breaks (18 in the first round, 10 after the review), all caught, one of them only after a test was added for it. Search folder: 44 files, 1,036 tests.
+- **Left:** one damaged *result* of a search that has ended still makes the whole list of searches fail, and a search with a damaged budget or intent cannot be opened, also after it was ended. Starting a search and opening another one work beside a damaged row. A search whose cancel time is damaged stays open and is logged at each start.
+- Not verified: two real server processes at once (the race was made with a second connection), a file damaged in other ways than a wrong value, and what the chat reads of a damaged search.
+
 ### 2027-01-02 · A search that the server's death cut short keeps the record its log holds (P2-W4e)
 
 - **The fault:** when the process died during a search that nobody had cancelled, the next start ended it as failed with an empty record, also where its log held one. Its page went on showing shops as "reading…", although nothing read any more. Both were shown by failing tests first.

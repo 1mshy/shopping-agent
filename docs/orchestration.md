@@ -3241,11 +3241,12 @@ Written for an orchestrator who starts with no memory of this session. What the 
 - **PR 235 (P2-V5-f1), links copied from Walmart.** Walmart's own link parameters were stored as variant options, so each read failed. Ruled by me: listings stored before are healed when they are read, not by a migration; `athena` counts only as `true`; no list by host in this unit. The review found that the healing made a Shopify listing take the shop's own currency for good; mended, with the matcher's and the condition rule's use of the old options. The last look says merge.
 - **PR 232 (P2-W4d), a person's cancel is stored at once.** The review found two faults, both mended: a shutdown stored a cancel nobody had asked for, by way of the chat, and one damaged row kept every open search from being ended at the next start.
 - **PR 238 (P2-W4e), a search cut short by the server's death keeps the record its log holds.** It stands on PR 232. **MISSED in part:** the record is written to the log only when all is read, so a death in the middle of reading still leaves an empty one. The review killed three real processes and the record held; it found one false sentence on the page of a finished search, mended.
+- **PR 240 (P2-W4f), one damaged search no longer keeps the others open.** It stands on PR 238, whose review found the fault. Its own review found two faults in the first version, both from making one transaction into many: a search another process ended meanwhile lost its result, and a locked database held the start for each open search. Both mended. The last look says merge.
 - **PR 233 (P2-W6), one press of Enter sends a form once, and the focus after Tab.** Three rounds: each of the first two versions moved the focus wrongly in a case main had right. Of 138 random drawings in which a control reached by Tab went with the answer, 1 ends wrong; on main all did.
 - **PR 234 (P2-G1-f4), the outage drill sees a breaker that is cleared when no call worked.** Two products that passed the old drill fail now. 58 of 58 checks on the sound product, by the builder and again by the reviewer; the reviewer's 23 broken products: each that still passes is in the README's list.
 - **PR 237 (P2-W7), a watched link whose version is not on the page says so.** The stored cause was right at once; its review found the advice beside it shown on cards nobody follows and promising too much, both mended.
 
-### Handoff, 2027-01-02, 14:30 (UTC-4), end of the nineteenth Phase 2 session (owner: "work until 3pm")
+### Handoff, 2027-01-02, 14:45 (UTC-4), end of the nineteenth Phase 2 session (owner: "work until 3pm")
 
 Written for an orchestrator who starts with no memory of this session. What the eighteenth, the seventeenth and the sixteenth session's handoffs say still stands where this one does not change it: **the search run, PR 207 and their reports are on the Mac** (`lab/out/session-13/`). This session's briefs, scripts, pull request texts and progress entries are in `lab/out/session-19/` on the Windows laptop (gitignored).
 
@@ -3261,6 +3262,7 @@ Written for an orchestrator who starts with no memory of this session. What the 
 |---|---|---|
 | [232](https://github.com/1mshy/shopping-agent/pull/232) | P2-W4d | The owner's word |
 | [238](https://github.com/1mshy/shopping-agent/pull/238) | P2-W4e | After 232: its base is that branch. The owner's word |
+| [240](https://github.com/1mshy/shopping-agent/pull/240) | P2-W4f | After 238: its base is that branch. The owner's word; its CI was still running when this was written, so read it first |
 | [236](https://github.com/1mshy/shopping-agent/pull/236) | P2-V5 | The owner's word |
 | [235](https://github.com/1mshy/shopping-agent/pull/235) | P2-V5-f1 | The owner's word |
 | [233](https://github.com/1mshy/shopping-agent/pull/233) | P2-W6 | The owner's word |
@@ -3268,7 +3270,7 @@ Written for an orchestrator who starts with no memory of this session. What the 
 | [237](https://github.com/1mshy/shopping-agent/pull/237) | P2-W7 | The owner's word |
 | [207](https://github.com/1mshy/shopping-agent/pull/207) | P2-V4 | As the sixteenth handoff has it: the whole search run on the Mac, the blind reading, main merged in |
 
-**The order, once the owner says merge:** 232, then 238 (point it at main first; after a squash of 232, merge main into it), then 236, 235, 233, 234, 237 in any order, and this ledger last. All seven merge in this order without a conflict (tried on this laptop, tree `2c90af34`, not pushed). On the same merge before the last small commits of 234 and 235 (tests and words) the whole suite gave 15,610 of 15,636 passed and 26 failed in 17 files, with lint, typecheck and build exit 0; run again with two workers, 15 of the 17 files pass, and the other two fail on main here as well: `recorder-fix-round.test.ts`, known on Windows, and `blind.test.ts`, which needs 5.7 s for a limit of 5 and passes with more. CI has judged each branch, not the merge of all. The progress entries are all in the ledger's pull request, so the others do not meet in `docs/progress.md`. Take out of it the entry of any that is not merged. **PRs 235 and 236 are both needed** for a link copied from walmart.com.
+**The order, once the owner says merge:** 232, then 238 (point it at main first; after a squash of 232, merge main into it), then 240 the same way, then 236, 235, 233, 234, 237 in any order, and this ledger last. All eight merge without a conflict (tried on this laptop, tree `4725ef5e`, not pushed), and there lint, typecheck, build and the server's search and run tests (1,099 in 52 files) exit 0; the sweep, watch and drill tests (1,738 in 57 files) exit 0 on the same merge without 240. On the same merge without 240, and before the last small commits of 234 and 235 (tests and words), the whole suite gave 15,610 of 15,636 passed and 26 failed in 17 files, with lint, typecheck and build exit 0; run again with two workers, 15 of the 17 files pass, and the other two fail on main here as well: `recorder-fix-round.test.ts`, known on Windows, and `blind.test.ts`, which needs 5.7 s for a limit of 5 and passes with more. CI has judged each branch, not the merge of all. The progress entries are all in the ledger's pull request, so the others do not meet in `docs/progress.md`. Take out of it the entry of any that is not merged. **PRs 235 and 236 are both needed** for a link copied from walmart.com.
 
 #### Next units
 
@@ -3283,7 +3285,7 @@ Written for an orchestrator who starts with no memory of this session. What the 
    - Settings: while another model is on, a refused new one closes the form and loses what was typed (by reading, not shown).
    - The labelling page's plain buttons have no guard against a quick double press.
    - A person who stops a chat's answer, and a process that dies before that search has ended, leave no trace of the cancel.
-   - One damaged row of `search_run` (its `budget_json`) keeps every open search from being ended at the next start; PR 232 mended that for rows of the log only.
+   - One damaged *result* of a search that has ended makes the whole list of searches answer 500, and a search with a damaged budget or intent cannot be opened (found with PR 240, older than it). One with a damaged cancel time stays open at every start.
    - After a crash a page can still be called "cut off by the time limit or a cancel".
    - The give-up of a currency's steering counts failures that say nothing about it (P2-S6).
    - From before: "silk" in a filament's colour (PR 218, after PR 207); the end of a word where a page came back without the version (PR 217); `run-8d-more` and `run-8d-names` have one test each with a limit of 60 s of its own that this laptop cannot keep; PR 205's title check weighs a Latin name written together with Chinese by its letters.
