@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import type { ChipView, HeadlineView, RowView } from '../../search/board.ts';
 import { t } from '../../strings.ts';
-import { ExternalLink, Message, WordedText } from '../../ui.tsx';
+import { Button, ExternalLink, Message, WordedText } from '../../ui.tsx';
 import { TrustBadge } from '../WatchDetail.tsx';
 
 const s = t.search;
@@ -36,6 +36,7 @@ export function RowCard({
     setRoom(0);
   }
   const url = row.url;
+  const name = row.title === null ? row.host : `${row.title}, ${row.host}`;
   return (
     <article className="card result">
       <h4>
@@ -120,9 +121,9 @@ export function RowCard({
       {url !== null && (
         <>
           <div className="actions">
-            <button type="button" disabled={busy} onClick={() => press(url)}>
+            <Button closed={busy} about={name} onClick={() => press(url)}>
               {s.watch}
-            </button>
+            </Button>
           </div>
           <div ref={answer} className="answer" style={{ minHeight: room }}>
             <Message kind="error" text={said?.kind === 'error' ? said.text : null} />
@@ -178,9 +179,9 @@ export function Chip({
         {chip.options.map((o) => (
           <li key={o.value}>
             {chip.canPick ? (
-              <button type="button" disabled={busy} onClick={() => onPick(o.value)}>
+              <Button closed={busy} onClick={() => onPick(o.value)}>
                 {o.value}
-              </button>
+              </Button>
             ) : (
               <strong>{o.value}</strong>
             )}{' '}

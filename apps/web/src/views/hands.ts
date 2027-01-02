@@ -73,11 +73,13 @@ export const hooks = {
   },
 };
 
+/** A press comes this long after what was before it: one sooner is left out (`Button`, ui.tsx). */
+const PRESS_AFTER_MS = 500;
+
 /** Draws `root` and keeps it. `pass` lets this much time go by (of vitest's fake timers). */
 export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<unknown>) {
   let places = new Map<string, Place>();
   let page: Drawn[] = [];
-  let focused: string | null = null;
 
   function render() {
     changed = false;
@@ -106,10 +108,7 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
       if (typeof type === 'string') {
         const at = page.length;
         const ref = props.ref as { current: unknown } | undefined;
-        const focus = () => {
-          focused = type;
-        };
-        if (ref !== undefined) ref.current = { clientWidth: 600, focus };
+        if (ref !== undefined) ref.current = { clientWidth: 600 };
         const { key } = node;
         page.push({ tag: type, key, props, text: '' });
         const text = walk(props.children, `${here}/${type}`);
@@ -152,6 +151,20 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
     void (handler as (e: unknown) => unknown)(event);
     await settle();
   };
+  /** As a browser sends a form, by its button or by Enter: that is a press of its submit button first. */
+  async function submit() {
+    await settle(PRESS_AFTER_MS);
+    let stopped = false;
+    const button = one('button', (e) => e.props.type === 'submit');
+    if (button.props.disabled === true) return;
+    const press = button.props.onClick as ((e: object) => void) | undefined;
+    press?.({
+      preventDefault() {
+        stopped = true;
+      },
+    });
+    if (!stopped) await act(one('form', () => true).props.onSubmit, { preventDefault() {} });
+  }
   /**
    * One edit of a field, as the browser tells it: what it then holds, and what the edit put in.
    * React calls `onChange` only when the text is another than before, `onInput` at every edit.
@@ -166,8 +179,7 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
   return {
     all,
     text: () => page[0]?.text ?? '',
-    /** The tag of the last element that a view gave the focus to. */
-    focused: () => focused,
+
     field: (id: string) => one('input', (e) => e.props.id === id).props.value,
     /** Types or pastes `value` over all that stood in the field. */
     type: (id: string, value: string, inputType = 'insertText') =>
@@ -184,9 +196,13 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
     ticked: () => one('input', (e) => e.props.type === 'checkbox').props.checked,
     tick: (checked: boolean) =>
       act(one('input', (e) => e.props.type === 'checkbox').props.onChange, { target: { checked } }),
-    press: (name: string) =>
-      act(one('button', (e) => e.text === name && e.props.disabled !== true).props.onClick, {}),
-    submit: () => act(one('form', () => true).props.onSubmit, { preventDefault() {} }),
+    press: async (name: string) => {
+      await settle(PRESS_AFTER_MS);
+      await act(one('button', (e) => e.text === name && e.props.disabled !== true).props.onClick, {
+        preventDefault() {},
+      });
+    },
+    submit,
     after: settle,
   };
 }

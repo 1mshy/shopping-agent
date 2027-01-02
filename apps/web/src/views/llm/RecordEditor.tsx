@@ -23,6 +23,7 @@ import {
   toRefusal,
 } from '../../llm/endpoints.ts';
 import { t, worded } from '../../strings.ts';
+import { Button } from '../../ui.tsx';
 import { SaidList } from './EndpointForm.tsx';
 
 const l = t.llm;
@@ -48,11 +49,14 @@ const label = (key: string) => worded(l.capability, key, key).text;
 
 export function RecordEditor({
   endpoint,
+  name,
   onSaved,
   onConflict,
   onEdit,
 }: {
   endpoint: EndpointView;
+  /** What its Save acts on, for the button's accessible name. */
+  name: string;
   onSaved: (next: EndpointView, said: readonly Said[]) => void;
   /** The endpoint changed meanwhile: the caller shows the fresh one (this editor remounts). */
   onConflict: (fresh: EndpointView | null) => void;
@@ -182,9 +186,9 @@ export function RecordEditor({
       <p className="muted">{l.keptAsStored}</p>
       <SaidList said={said} />
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
+        <Button type="submit" className="primary" closed={busy} about={name}>
           {busy ? t.saving : t.save}
-        </button>
+        </Button>
       </div>
     </form>
   );

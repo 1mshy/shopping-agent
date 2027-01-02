@@ -348,7 +348,7 @@ describe('the conversation on screen', () => {
       void controller.stop(1);
       expect(s.last().line).toContain('/cancel');
     });
-    expect(html).toContain(`<button type="button" disabled="">${c.stopping}</button>`);
+    expect(html).toContain(`<button type="button" aria-disabled="true">${c.stopping}</button>`);
   });
 
   it('says what went wrong as an alert, with the conversation in the way to open', async () => {
