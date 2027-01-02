@@ -26,6 +26,7 @@ import type { ListingRead } from '@agentic-dasher/sources';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   type ListingRow,
+  optionsOf,
   pinOf,
   type StoreRow,
   type WatchListingRow,
@@ -63,11 +64,14 @@ type StoredStore = Pick<StoreRow, 'id' | 'host' | 'marketPrefix'>;
 export const PINNED_VARIANT = '#pinned variant';
 
 /**
- * The identity fields as stored for the listing. A listing pinned to a variant (by default or by a
- * person; S§5.2) is that variant's listing: the pin's key joins its variant, so its verdicts are
- * its own. Without it, the plain listing pinned to A1 mini and the listing that follows the Combo
- * on the same page (the fetcher drops the `#variant=` fragment, and so does the clean URL) would
- * share one fingerprint, and a person's "wrong match" on one would mark the other (review of PR 52).
+ * The identity fields as stored for the listing: every option the row holds, also one its reads leave
+ * out (rows.ts `optionsOf`), or the verdicts kept under it would be lost.
+ *
+ * A listing pinned to a variant (by default or by a person; S§5.2) is that variant's listing: the
+ * pin's key joins its variant, so its verdicts are its own. Without it, the plain listing pinned to
+ * A1 mini and the listing that follows the Combo on the same page (the fetcher drops the `#variant=`
+ * fragment, and so does the clean URL) would share one fingerprint, and a person's "wrong match" on
+ * one would mark the other (review of PR 52).
  */
 export function listingIdentityOf(listing: StoredListing, store: StoredStore): ListingIdentity {
   const pin = pinOf({ variantPin: listing.variantPin ?? null });
@@ -259,7 +263,7 @@ export function recordReadIdentity(
     brand: read.identifiers.brand,
     gtin: read.identifiers.gtin,
     mpn: read.identifiers.mpn,
-    variant: Object.keys(read.variant).length ? read.variant : listing.variant,
+    variant: Object.keys(read.variant).length ? read.variant : optionsOf(listing),
     url: listing.urlCanonical,
   };
   for (const watch of watches) {

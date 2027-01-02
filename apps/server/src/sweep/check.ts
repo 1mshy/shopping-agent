@@ -159,6 +159,7 @@ import {
   seenOf,
   selectorOf,
   statedBy,
+  steeringFailuresOf,
   storeById,
   titlesOf,
   watchById,
@@ -709,7 +710,7 @@ async function runCheck(
     // Currency belongs to the listing (S§2.2): a read is steered to the currency it adopted.
     listingCurrency: listingCurrency.success ? listingCurrency.data : 'unknown',
     // A listing with no currency yet gives up currency steering after repeated failed checks.
-    failedChecks: listing.consecutiveErrors,
+    failedChecks: steeringFailuresOf(listing),
     // …and only 24 h after a watch began tracking it (watch_listing.tracked_since, migration 0014;
     // a search may have written the listing days before), else after it was first seen.
     ...(listingSince === undefined ? {} : { listingSince }),

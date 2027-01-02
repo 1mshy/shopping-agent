@@ -99,6 +99,7 @@ import {
   latestObservation,
   listingById,
   type Member,
+  optionsOf,
   pinOf,
   type StoreRow,
   sweepObservation,
@@ -1396,7 +1397,7 @@ export function createWatchService(deps: WatchServiceDeps) {
           brand: text(c.brand, 200),
           mpn: text(c.mpn, 64),
           gtin: text(c.gtin, 32),
-          variant: current.variant,
+          variant: optionsOf(current),
           url: canonical,
         },
       });

@@ -6,7 +6,12 @@
 import { readFileSync } from 'node:fs';
 import { MATCHER_VERSION, specFingerprint } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
-import { CookieJars, type Fetcher, type FetcherResult } from '@agentic-dasher/fetch';
+import {
+  CookieJars,
+  type Fetcher,
+  type FetcherRequest,
+  type FetcherResult,
+} from '@agentic-dasher/fetch';
 import type { DecidedBy, MatchRelation } from '@agentic-dasher/shared';
 import { type ReadRequest, readListing, shopifyReader } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
@@ -118,8 +123,10 @@ describe('the failures such options caused do not give up the currency (S§5.2 "
   function shop() {
     const shared = new CookieJars();
     const state = { busy: false };
-    const shopFetcher: Fetcher = {
-      get: async (request): Promise<FetcherResult> => {
+    const shopFetcher = {
+      get: async (
+        request: Pick<FetcherRequest, 'url' | 'rung' | 'session'>,
+      ): Promise<FetcherResult> => {
         const url = new URL(request.url);
         if (state.busy && url.searchParams.has('currency')) {
           const outcome = { kind: 'rate_limited', rung: request.rung, retryAfterMs: null } as const;

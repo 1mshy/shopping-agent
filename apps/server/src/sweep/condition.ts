@@ -20,6 +20,7 @@ import {
   newestStatedCondition,
   newestStatedTitle,
   type ObservationRow,
+  optionsOf,
   pinOf,
   type ReadPoint,
   type WatchListingRow,
@@ -87,7 +88,9 @@ function wordsOf(listing: ListingRow, titles: readonly (string | null)[]): NotNe
   const pin = pinOf(listing);
   // A pin whose options did not fit its schema still has the store's name for the variant.
   const options =
-    pin === null ? listing.variant : (pin.options ?? { ...listing.variant, variant: pin.label });
+    pin === null
+      ? optionsOf(listing)
+      : (pin.options ?? { ...optionsOf(listing), variant: pin.label });
   return statedConditionOf(
     titles.filter((title) => title !== null),
     options,
