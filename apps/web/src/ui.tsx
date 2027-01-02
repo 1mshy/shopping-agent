@@ -260,7 +260,7 @@ export const hasGoneOn = (): boolean => goneOn;
 
 const isGone = (at: Element) => !at.isConnected || at.matches(':disabled');
 
-/** What had the focus at each press whose answer may still take it away. */
+/** What had the focus at each call whose answer may still take it away. */
 const holds = new Set<{ readonly at: Element; readonly late: boolean }>();
 
 /**
@@ -270,7 +270,9 @@ const holds = new Set<{ readonly at: Element; readonly late: boolean }>();
  * mouse in Safari). Who went on by Tab stands on another control, and that can go with the same answer,
  * as one of the same row does: then `to` gets the focus too. Once the button itself is gone or
  * `disabled`, what goes at a later drawing is not for `to`. Nor is, where the button stays and its
- * answer has come, what goes after the next press for which this is called.
+ * answer has come, what goes after this is called for the next button, if the person still stands on that.
+ * Left: called at the answer, after Tab, it does not end the older ones; and a field that had the focus when
+ * its form was sent counts as answered.
  */
 export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
   /** `late`: called at the answer, and the person had gone on: for the next drawing only. */
@@ -299,7 +301,7 @@ export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
   return useCallback(() => {
     end();
     const at = document.activeElement;
-    // At a press only. An answer can come while the person is at another thing, and that is held on.
+    // Not once the person has gone on: an answer can come while they are at another thing, still held.
     if (!goneOn) {
       for (const h of holds) {
         if (h.at !== at && h.at.getAttribute('aria-disabled') !== 'true') holds.delete(h);
