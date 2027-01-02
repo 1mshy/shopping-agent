@@ -355,6 +355,7 @@ describe('the outage checks', () => {
       probed,
       open: [],
       failed: [],
+      opened: [],
       ...more,
     });
     /** One probe heard, its request changed in one thing. */
@@ -383,6 +384,11 @@ describe('the outage checks', () => {
 
     it.each<[string, ArmRecord, Call]>([
       ['a call in the control arm', control, at('outage', 3, 1, [1])],
+      [
+        'a call in the control arm, even after a false "down"',
+        { ...control, notices: refused.notices },
+        at('outage', 3, 1, [1]),
+      ],
       ['a call during a hang', hang, at('outage', 5, 2, [1, 2])],
       ['a probe at the slot that found the outage', broken, at('outage', 2, 1, [1])],
       ['a probe before the outage', broken, at('before', 0, 1, [1])],
@@ -395,6 +401,8 @@ describe('the outage checks', () => {
       ['a probe while its breaker is open', broken, at('outage', 5, 1, [2], { open: [2] })],
       ['a failed probe the breaker counted', broken, at('outage', 4, 1, [2], { failed: [2] })],
       ['a failure counted with no call at all', broken, at('outage', 4, 0, [], { failed: [2] })],
+      ['a window opened for a failed probe', broken, at('outage', 4, 1, [2], { opened: [2] })],
+      ['a window opened with no call at all', broken, at('outage', 4, 0, [], { opened: [2] })],
       ['a probe with another key', broken, asked({}, false)],
       ['a probe of another model', broken, asked({ model: 'no-such-model' })],
       ['a probe with tools', broken, asked({ tools: [] })],
@@ -402,6 +410,11 @@ describe('the outage checks', () => {
       ['a probe that does not say', broken, asked({ thinking: undefined })],
       ['a probe given 17 output tokens', broken, asked({ max_tokens: 17 })],
       ['a probe given no limit', broken, asked({ max_tokens: undefined })],
+      [
+        'a second call that is no sound probe',
+        broken,
+        at('outage', 4, 2, [1, 2], { heard: [PROBE, { ...PROBE, keyed: false }] }),
+      ],
     ])('fail on %s', (_what, arm, call) => {
       expect(verdict(arm, call)).toBe('fail');
       // Whichever arm it is in, the gate fails with it, and with nothing else.
@@ -416,6 +429,13 @@ describe('the outage checks', () => {
       expect(report.requests.violations).toHaveLength(1);
       expect(outageVerdict(report)).toBe('fail');
       expect(outageVerdict({ ...report, requests: requestCheck([control, refused]) })).toBe('pass');
+    });
+
+    it('look at what the jobs ask, and not at what a search does', () => {
+      const other = { mode: 'up', request: 'GET /v1/other', count: 1 } as const;
+      const asking = (phase: string) => ({ ...control, modelRequests: [{ ...other, phase }] });
+      expect(verdictOf(requestCheck([asking('search')]))).toBe('not_measured');
+      expect(verdictOf(requestCheck([asking('jobs')]))).toBe('fail');
     });
 
     it('take the word of the endpoint that is probed, not of its neighbour', () => {
@@ -532,8 +552,8 @@ describe('the drill itself, short', () => {
       recoverySlots: 1,
       searches: [{ beforeSlot, count: 1 }],
     });
-    // The control searches as the alert waits for the outbox's next minute, and the other arm does
-    // not: the clock must reach that minute in both, or the drill itself makes the alert late.
+    // The control searches as the alert waits for the outbox's next minute, and the other arms do
+    // not: the clock must reach that minute in each, or the drill itself makes the alert late.
     // The 503's three searches open the breakers before slot 1, and the probes run from slot 2. One
     // more search before slot 4 opens them again: a trial call after the window, which fails.
     const searches = [
@@ -566,7 +586,9 @@ describe('the drill itself, short', () => {
       'outage 1',
       'outage 4',
     ]);
-    expect(records.flatMap((r) => r.jobCalls.flatMap((c) => c.failed))).toEqual([]);
+    expect(records.flatMap((r) => r.jobCalls.flatMap((c) => [c.failed, c.opened]).flat())).toEqual(
+      [],
+    );
     const [heard] = records[2]?.jobCalls.find((c) => c.slot === 2)?.heard ?? [];
     expect(heard).toMatchObject({ keyed: true, body: { model: MODEL, max_tokens: 16 } });
   }, 240_000);
