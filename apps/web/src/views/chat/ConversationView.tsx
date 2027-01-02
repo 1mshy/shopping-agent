@@ -19,7 +19,7 @@ import {
 import { messageViews, suggestionLetters, unanswered } from '../../chat/messages.ts';
 import { keepPlace } from '../../chat/place.ts';
 import { t } from '../../strings.ts';
-import { formatTime, WordedText } from '../../ui.tsx';
+import { Button, formatTime, useFocusHeld, WordedText } from '../../ui.tsx';
 import { focusCard, ProposalCard } from './ProposalCard.tsx';
 import { MessageItem } from './Reply.tsx';
 
@@ -68,6 +68,8 @@ export function ConversationView({
   const state = useSyncExternalStore(controller.subscribe, controller.state, controller.state);
   const [draft, setDraft] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
+  // "Follow the answer again" and "Read it again" go once they did that; the box is beside them.
+  const hold = useFocusHeld(input);
   const inputId = useId();
   const answers = inProgress(state);
 
@@ -81,8 +83,9 @@ export function ConversationView({
   useLayoutEffect(() => (read ? keepPlace() : undefined), [read]);
 
   // The Stop button goes with its answer: focus that was on it goes to the box, not to nowhere, and the
-  // box comes into sight. Whether it was on Stop cannot be asked (a button loses it when disabled), so
-  // the row Stop stood in tells: a person who has it out of the window reads elsewhere, and is let be.
+  // box comes into sight. Whether it was on Stop is not asked (Safari gives a button pressed by mouse no
+  // focus), so the row Stop stood in tells: a person who has it out of the window reads elsewhere, and
+  // is let be.
   const wasAnswering = useRef(false);
   const stopRow = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -161,23 +164,29 @@ export function ConversationView({
       <Errors state={state} onOpen={onOpen} />
       <div className="actions" ref={stopRow}>
         {answers !== null && (
-          <button
-            type="button"
-            disabled={stopping === answers}
-            onClick={() => controller.stop(answers)}
-          >
+          <Button closed={stopping === answers} onClick={() => controller.stop(answers)}>
             {stopping === answers ? c.stopping : c.stop}
-          </button>
+          </Button>
         )}
         {answers !== null && following === null && (
-          <button type="button" onClick={() => controller.refollow()}>
+          <Button
+            onClick={() => {
+              hold();
+              controller.refollow();
+            }}
+          >
             {c.followAgain}
-          </button>
+          </Button>
         )}
         {(readError !== null || (conversation?.run != null && following === null)) && (
-          <button type="button" onClick={() => controller.read()}>
+          <Button
+            onClick={() => {
+              hold();
+              void controller.read();
+            }}
+          >
             {c.readAgain}
-          </button>
+          </Button>
         )}
       </div>
       <form onSubmit={send}>
@@ -191,13 +200,14 @@ export function ConversationView({
           readOnly={sending}
           onChange={(e) => setDraft(e.target.value)}
         />
-        <button
+        <Button
           type="submit"
           className="primary"
-          disabled={sending || conversation === null || draft.trim() === ''}
+          disabled={conversation === null || draft.trim() === ''}
+          closed={sending}
         >
           {sending ? c.sending : c.send}
-        </button>
+        </Button>
       </form>
     </section>
   );

@@ -784,6 +784,47 @@ describe('the coverage strip', () => {
     });
   });
 
+  // A cancelled search said "stopped by the cancel" here and "the time limit or a cancel" of its pages.
+  describe('and the list of pages say by what a search was cut (P2-W5)', () => {
+    const ONE_OF_TWO = 'cut off by the time limit or a cancel';
+    const CANCEL = 'stopped by the cancel';
+    const LIMIT = 'cut off by the time limit';
+    const asked = { completed: false, verified: 0 };
+    const source = (over: object) => storeSource('slow.example.ca', { ...asked, ...over });
+    /** What is said of the page cut and of the judge's step, which was cut with it. */
+    const said = (status: string, sources: unknown[], from: 'stream' | 'stored') => {
+      const coverage = { sources, modelSteps: [{ step: 'judge', ended: 'cut' }] };
+      const block = { ...reading('slow.example.ca'), state: 'cut' };
+      const first = message(1, 'block', { blockId: 1, block });
+      const log = from === 'stream' ? [first, message(2, 'end', { status, coverage })] : [first];
+      const stored = { ...run({}), status, coverage } as unknown as SearchRunResponse;
+      const b = board({
+        live: log.reduce(applyMessage, EMPTY_LIVE),
+        run: from === 'stored' ? stored : null,
+      });
+      return [b.reads[0]?.state, b.coverage?.at(-1)];
+    };
+    it.each([
+      ['a cancel', 'cancelled', [source({ stopped: true })], CANCEL],
+      ['its time limit', 'completed', [source({ timedOut: true })], LIMIT],
+      // From before P2-W3b, or cancelled just after its time had run out: the record is the same.
+      ['a cancel, by an older record', 'cancelled', [source({ timedOut: true })], ONE_OF_TWO],
+      ['its crash', 'failed', [source({ timedOut: true })], ONE_OF_TWO],
+      ['a cancel, then crashed', 'failed', [source({ stopped: true })], CANCEL],
+    ])('%s', (_what, status, sources, words) => {
+      for (const from of ['stream', 'stored'] as const) {
+        expect(said(status, sources, from), from).toEqual([
+          { text: words, code: null },
+          `AI model, judging which offers match: ${words}`,
+        ]);
+      }
+    });
+    it('and not before the search has ended', () => {
+      const cut = live([{ ...reading('slow.example.ca'), state: 'cut' }], null);
+      expect(board({ live: cut }).reads[0]?.state.text).toBe(ONE_OF_TWO);
+    });
+  });
+
   it('comes from the end event, else the stored run', () => {
     expect(board({ live: live([]) }).coverage).toHaveLength(6);
     expect(board({ run: run({}) }).coverage).toHaveLength(6);

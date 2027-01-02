@@ -2,7 +2,7 @@
 import { type FormEvent, useState } from 'react';
 import { ApiFailure, describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
-import { Message } from '../ui.tsx';
+import { Button, Message } from '../ui.tsx';
 
 /** PASSWORD_MIN_LENGTH of packages/shared auth.ts, repeated so the bundle does not pull in zod. */
 export const PASSWORD_MIN_LENGTH = 15;
@@ -66,9 +66,9 @@ export function Setup({ onDone }: { onDone: () => void }) {
       <p className="muted">{t.passwordTooShort(PASSWORD_MIN_LENGTH)}</p>
       <Message kind="error" text={error} />
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
+        <Button type="submit" className="primary" closed={busy}>
           {busy ? t.saving : t.setupSubmit}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -112,9 +112,9 @@ export function Login({ onDone, notice }: { onDone: () => void; notice: string |
       />
       <Message kind="error" text={error} />
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
+        <Button type="submit" className="primary" closed={busy}>
           {t.loginSubmit}
-        </button>
+        </Button>
       </div>
     </form>
   );
