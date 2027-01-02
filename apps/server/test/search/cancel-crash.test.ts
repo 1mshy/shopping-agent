@@ -108,4 +108,37 @@ describe('a crash before the shops are accounted for', () => {
     const [shop] = w.coverage(started.searchRunId).filter((s) => s.kind === 'store');
     expect(shop).toMatchObject({ completed: true, timedOut: false, verified: 1 });
   });
+
+  it('a web search and a shop’s own search still under way are in the record, as timed out', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { hang: true, outcome: {} });
+    w.webAnswers.set('Widget Pro Canada', { hang: true, outcome: {} });
+    w.directoryStores = [{ storeId: 50, host: 'looking.example.ca', marketPrefix: '' }];
+    w.directoryAnswers.set('looking.example.ca', { hang: true, report: { state: 'skipped' } });
+    // The handling of the Catalog's failure throws, a second after the others were asked.
+    const real = w.catalog();
+    const search = async () => {
+      await w.wait({ delayMs: SEC });
+      throw new Error('broken');
+    };
+    const source = { search } as unknown as typeof real.source;
+    const svc = w.build({
+      catalog: { source, issuer: real.issuer },
+      log: ({ event }) => {
+        if (event === 'catalog_failed') throw new Error('log sink failed');
+      },
+    });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const row = w.run(started.searchRunId);
+    expect(row).toMatchObject({ status: 'failed', cancelRequestedAt: null });
+    expect(row?.result).toMatchObject({ code: 'crashed' });
+    const sources = w.coverage(started.searchRunId);
+    for (const kind of ['web_search', 'store']) {
+      const open = sources.filter((s) => s.kind === kind);
+      expect(open, kind).toMatchObject([{ ...OPEN, timedOut: true }]);
+      expect(open[0], kind).not.toHaveProperty('stopped');
+    }
+  });
 });

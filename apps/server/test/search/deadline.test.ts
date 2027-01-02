@@ -146,31 +146,34 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     });
 
     // P2-W4a: a shop's own search reports no cause, so the run reads it from what the shop answered.
-    it.each<[string, number, FetchOutcome, boolean]>([
+    it.each<[string, number, FetchOutcome, boolean, { walled?: true; backOff?: true }?]>([
       ['a request that gave up early', 5 * SEC, TIMED_OUT, true],
       ['a request cut a hair before the deadline', 40 * SEC - 1, TIMED_OUT, true],
       ['a turn at the host that never came', 40 * SEC - 1, NO_TURN, true],
       ['a turn refused early', 5 * SEC, NO_TURN, false],
       ['a server error, however late', 40 * SEC - 1, { kind: 'server_error', rung: 'http' }, false],
-    ])('a directory shop: %s (%i ms)', async (_, at, outcome, timedOut) => {
+      ['a wall, and a request cut by the time', 40 * SEC - 1, TIMED_OUT, false, { walled: true }],
+      ['a host closed after a wall', 40 * SEC - 1, NO_TURN, false, { backOff: true }],
+    ])('a directory shop: %s (%i ms)', async (_, at, outcome, timedOut, more = {}) => {
+      const { walled = false, backOff = false } = more;
       w = new World();
       w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('slow')) } });
       w.reads.set(page('slow'), [{ hang: true, read: {} }]);
       w.directoryStores = [{ storeId: 50, host: 'dir.example.ca', marketPrefix: '' }];
-      w.directoryAnswers.set('dir.example.ca', { report: { state: 'failed', walled: false } });
+      w.directoryAnswers.set('dir.example.ca', { report: { state: 'failed', walled } });
       const fetcher: Fetcher = {
         get: async (request) => {
           const seen = await w.fetcher.get(request);
           if (!request.url.startsWith('directory:')) return seen;
           await w.wait({ delayMs: at });
-          return { ...seen, outcome };
+          return { ...seen, outcome, ...(backOff ? { closedBy: 'back_off' } : {}) };
         },
       };
       const started = w.build({ fetcher }).start({ input: 'Widget Pro', origin: 'user' });
       if (!started.ok) throw new Error('not started');
       await w.finish(started.searchRunId);
       const sources = w.coverage(started.searchRunId);
-      expect(of(sources, 'dir')).toMatchObject({ ...OPEN, timedOut });
+      expect(of(sources, 'dir')).toMatchObject({ ...OPEN, timedOut, walled });
       expect(of(sources, 'slow')).toMatchObject({ ...OPEN, timedOut: true });
     });
 
