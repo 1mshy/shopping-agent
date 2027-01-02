@@ -115,12 +115,12 @@ export interface EndpointRow {
 type Named = Pick<EndpointView, 'name' | 'model' | 'baseUrl'>;
 /**
  * What an endpoint's buttons say they act on. The name is made from the use and the wire, so two can
- * have one name and one model: the host then tells them apart, or the path.
+ * have one name and one model: the host then tells them apart. Never the path, which can hold a key.
  */
 export function endpointName(e: Named, all: readonly Named[]): string {
   return nameAmong(e, all, (x) => {
     const at = URL.canParse(x.baseUrl) ? new URL(x.baseUrl) : null;
-    return [`${x.name}, ${x.model}`, ...(at === null ? [] : [at.host, at.pathname])];
+    return [`${x.name}, ${x.model}`, ...(at === null ? [] : [at.host])];
   });
 }
 

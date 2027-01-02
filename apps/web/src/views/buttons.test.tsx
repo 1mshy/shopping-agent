@@ -303,16 +303,16 @@ describe('on the settings page', () => {
       endpoints: [
         at(1, 'https://one.example/v1'),
         at(2, 'https://two.example/v1'),
-        at(3, 'https://two.example/v2'),
+        at(3, 'https://two.example/made-up-secret/v1'),
       ],
     };
     await show(<SettingsView key="alike" onChangeMarket={() => {}} />);
-    expectTold();
+    // Two models that differ by the path alone read the same: it can hold a key.
     const tests = buttons().filter((b) => ['Test', 'Remove it'].includes(b.textContent ?? ''));
     expect(tests.map(nameOf)).toEqual([
       'Remove it: Local, m, one.example',
-      'Remove it: Local, m, two.example, /v1',
-      'Remove it: Local, m, two.example, /v2',
+      'Remove it: Local, m, two.example',
+      'Remove it: Local, m, two.example',
       'Test: Phone, ntfy, ntfy.example.org',
       'Test: Phone, webhook',
       'Test: Phone, ntfy, push.example.net',
