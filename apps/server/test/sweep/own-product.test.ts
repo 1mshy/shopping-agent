@@ -256,7 +256,7 @@ describe("the pages known to be another product's (P2-S31)", () => {
       ...said,
     });
 
-  it('are named by the endpoint, the last named first, one of each page, five at most', () => {
+  it('are named by the endpoint, the last named first, one of each page, twenty at most', () => {
     expect(after([], { other: stated(ONE) })).toEqual([ONE]);
     expect(after([ONE], { other: stated(TWO) })).toEqual([TWO, ONE]);
     expect(after([TWO, ONE], { other: stated(ONE) })).toEqual([ONE, TWO]);
@@ -265,8 +265,8 @@ describe("the pages known to be another product's (P2-S31)", () => {
       { ...ONE, id: '709' },
       TWO,
     ]);
-    const five = [1, 2, 3, 4, 5].map((n) => pageOf(`80${n}`, `p${n}`));
-    expect(after(five, { other: stated(ONE) })).toEqual([ONE, ...five.slice(0, 4)]);
+    const twenty = Array.from({ length: 20 }, (_, n) => pageOf(`8${n}`, `p${n}`));
+    expect(after(twenty, { other: stated(ONE) })).toEqual([ONE, ...twenty.slice(0, 19)]);
   });
 
   it('are named only where both sides state a SKU and the two differ', () => {
@@ -300,11 +300,19 @@ describe("the pages known to be another product's (P2-S31)", () => {
       // Three of the shorter one's five.
       ['Harbor Trail Pack 28 Blue', 'Harbor Trail Pack 40 Red'],
       ['Чайник Волна 1,7 л', 'Новый чайник Волна 1,7 л'],
+      ['Pull mérinos', 'Merinos'],
+      // Without spaces between the words, by the signs that stand side by side.
+      ['不锈钢电热水壶', '新款不锈钢电热水壶2027'],
+      ['ステンレス電気ケトル', '新型ステンレス製電気ケトル'],
+      // No word on one side says nothing.
+      ['Widget', null],
+      ['Widget', ' – '],
+      ['★★★', 'Gadget'],
     ] as const)
       expect(keeps(adopted, title), `${adopted} / ${title}`).toBe(false);
     for (const [adopted, title] of [
       ['Widget', 'Gadget'],
-      ['Widget', null],
+      ['不锈钢电热水壶', '手机保护壳'],
       // Half of them is not more than half, and a word said twice counts once.
       ['Harbor Kettle', 'Harbor Lamp'],
       ['Harbor Harbor Kettle', 'Harbor Harbor Lamp'],
@@ -1007,6 +1015,23 @@ describe("a page the endpoint has called another product's, while it is silent (
       tmp.dispose();
       tmp = new TempDb();
     }
+  });
+
+  it('starts no new week by an answer of its own product at a third address, nor by a clock set back', async () => {
+    const id = await named();
+    const since = clock.iso();
+    const third = js({ handle: 'widget-2' }, `${HOST}/products/widget-2.js`);
+    expect((await read(id, { js: third }, DAY)).kind).toBe('read');
+    expect(pagesOf(id)).toMatchObject([{ since }]);
+    await read(id, led, -3 * DAY);
+    expect(pagesOf(id)).toMatchObject([{ since: clock.iso() }]);
+  });
+
+  it("takes the listing's SKU from the endpoint's word of its own product, at another address too", async () => {
+    const id = listingAt();
+    await read(id, { js: js({ variants: [{ id: 901, price: 10_000 }] }) });
+    await read(id, { js: js({ handle: 'widget-2' }, `${HOST}/products/widget-2.js`) });
+    expect(listingRow(tmp.db, id)?.sku).toBe('W-1');
   });
 
   it("is judged by the listing's own SKU, not by one read at another address before it was named", async () => {

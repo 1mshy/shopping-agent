@@ -89,7 +89,7 @@ describe('Listing', () => {
       { refused },
       { taken: { at, before } },
       { refused, taken: { at, before }, apart },
-      { elsewhere: Array(5).fill(page) },
+      { elsewhere: Array(20).fill(page) },
       { refused, taken: { at, before }, apart, elsewhere: [page] },
     ])
       expectValid(Listing, { ...listing, otherProduct });
@@ -100,7 +100,7 @@ describe('Listing', () => {
       [{ taken: { at, before: noTitle } }, 'otherProduct.taken.before.title'],
       [{ apart: { from: at } }, 'otherProduct.apart.to'],
       [{ elsewhere: [] }, 'otherProduct.elsewhere'],
-      [{ elsewhere: Array(6).fill(page) }, 'otherProduct.elsewhere'],
+      [{ elsewhere: Array(21).fill(page) }, 'otherProduct.elsewhere'],
       [{ elsewhere: [{ ...page, id: '' }] }, 'otherProduct.elsewhere.0.id'],
       [{ elsewhere: [{ ...page, url: '' }] }, 'otherProduct.elsewhere.0.url'],
       [{ elsewhere: [{ ...page, since: 'today' }] }, 'otherProduct.elsewhere.0.since'],

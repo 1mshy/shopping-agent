@@ -116,8 +116,8 @@ export const OtherProductPage = z.strictObject({
 });
 export type OtherProductPage = z.infer<typeof OtherProductPage>;
 
-/** How many such pages a listing keeps, the last named first. */
-export const MAX_OTHER_PRODUCT_PAGES = 5;
+/** How many such pages a listing keeps, the last named first: a daily deal leads to another each day. */
+export const MAX_OTHER_PRODUCT_PAGES = 20;
 
 /**
  * `listing.other_product_json` (migration 0019, S§5.8 "Another product at the listing's address"):
@@ -127,8 +127,9 @@ export const MAX_OTHER_PRODUCT_PAGES = 5;
  * again of another one), and what the listing was before. `apart`: that has ended, taken back or
  * because the first product answered again; from when to when its reads were the other product's.
  * `elsewhere` (P2-S31): the pages to which the shop led the listing's address and which its endpoint
- * said are another product's, where both state a SKU and the two differ; each until the endpoint states
- * the listing's own product there, or names it again without that.
+ * said are another product's, where their SKUs and their titles leave no doubt of it; each until the
+ * endpoint states the listing's own product there, or names it again with a doubt. They count for seven
+ * days from `since` (apps/server/src/sweep/own.ts).
  */
 export const ListingOtherProduct = z.strictObject({
   refused: z.strictObject({ id: PlatformProductId, at: Timestamp }).optional(),

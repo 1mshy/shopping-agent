@@ -166,23 +166,35 @@ function skusTellApart(listing: Pick<ListingRow, 'sku'>, stated: StatedProduct):
   return !theirs.includes(sku);
 }
 
-/** The words and the numbers of a title, each once. */
-const wordsOf = (title: string | null): ReadonlySet<string> =>
-  new Set(
-    (title ?? '')
-      .normalize('NFKD')
-      .toLowerCase()
-      .replace(/[\u0300-\u036f]/g, '')
-      .match(/\d+(?:[.,]\d+)*|\p{L}+/gu) ?? [],
+/** Scripts written without spaces between the words. */
+const UNSPACED =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+/** The words and the numbers of a title, each once; of a run without spaces, each two signs in a row. */
+function wordsOf(title: string | null): ReadonlySet<string> {
+  const words = (title ?? '')
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[\u0300-\u036f]/g, '')
+    .match(/\d+(?:[.,]\d+)*|[\p{L}\p{M}]+/gu);
+  return new Set(
+    (words ?? []).flatMap((word) => {
+      const signs = [...word];
+      if (signs.length < 3 || !UNSPACED.test(word)) return [word];
+      return signs.slice(1).map((sign, i) => `${signs[i]}${sign}`);
+    }),
   );
+}
 
 /**
  * Whether two titles share more than half the words of the shorter one: then the second may be the
  * first, edited ("Widget 500 ml", "New Widget 500 ml (2027)"). Another size or colour, a part or a
- * case for it pass as well. That is the side to err on: in doubt a page is read as before.
+ * case for it pass as well, and a title without a word. That is the side to err on: in doubt a page is
+ * read as before.
  */
 function mayBeRenamed(adopted: string, stated: string | null): boolean {
   const [a, b] = [wordsOf(adopted), wordsOf(stated)];
+  if (a.size === 0 || b.size === 0) return true;
   const shared = [...a].filter((word) => b.has(word)).length;
   return shared * 2 > Math.min(a.size, b.size);
 }

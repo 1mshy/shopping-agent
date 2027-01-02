@@ -21,7 +21,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 ### 2027-01-01 · A page the shop's endpoint has called another product's is refused also while the endpoint is silent (P2-S31)
 
 - **The fault:** a shop leads the listing's address to another product's page. While its endpoint answers, it names the other product and the page is refused; while it is silent, the same page was read and that product's price stored. Two such reads gave a false alert.
-- **Now** the listing keeps the pages its endpoint has named as another product's (five at most, in `other_product_json`; no migration), and a page read that ends at one is refused as `other_id_elsewhere`. A page is kept **only where both sides state a SKU and the two differ, and the titles are neither one nor mostly the same words**. It refuses **for seven days**, from the first naming or from the last time the listing's own product was seen at its own address. A page is taken off when the endpoint states the listing's own product there, or names it again with a doubt. The page is still read where it shows the title the listing adopted at its first read. "This is still my product" opens the pages of the product taken, and its end closes them again. Spec 5.8.
+- **Now** the listing keeps the pages its endpoint has named as another product's (twenty at most, in `other_product_json`; no migration), and a page read that ends at one is refused as `other_id_elsewhere`. A page is kept **only where both sides state a SKU and the two differ, and the titles are neither one nor mostly the same words**. It refuses **for seven days**, from the first naming or from the last time the listing's own product was seen at its own address. A page is taken off when the endpoint states the listing's own product there, or names it again with a doubt. The page is still read where it shows the title the listing adopted at its first read. "This is still my product" opens the pages of the product taken, and its end closes them again. Spec 5.8.
 - **The next check after such a refusal** comes after 30 minutes where it is the first failed read, else after an hour, however many stand in a row (the orchestrator's rulings of the day); before, it backed off to 6 hours and short sales after a spell were missed. The read still counts as failed, so a lookup is queued after three over a day. A Retry-After, a closed host and robots.txt go before it.
 - **The third round, and why (the owner: fix and retest).** The second form asked the SKUs alone. 640 made-up histories, 32 kinds of 20, ten days each, written and hashed by an independent reviewer before they saw that head (`27062893`), main → the second form:
 
@@ -39,7 +39,21 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - *An end, of seven days.* Alone it does not do: played on that set, by then seen, three days gave back most of the drops and lost the false alerts again (25 → 16 and 14 → 10 in two kinds), and seven days gave back few drops (39 → 19, 39 → 17).
   - *So the titles are asked too* (the orchestrator's decision, open to the owner). The price: another size or colour, a successor or an accessory of the product is read as before this change while the endpoint is silent.
 - **On the sets seen while it was built** (no verdict, they were looked at): on those 640 histories false alerts after a naming 314 → 150, drops told 820 → 894, returns told 493 → 493, and no kind below main. On 90 of the builder's own over 30 days, 9 kinds of 10: false alerts after a naming 61 → 31, drops told 141 → 166, returns told 213 → 200. What is left of the false alerts is stays longer than seven days and a near title. The returns lost are of a product made again under a wholly new name, in its first seven days (36 → 23).
-- **An independent reviewer's third set, unseen by the builder, decides whether this merges.** The lines were fixed first.
+- **An independent reviewer's third set,** 700 histories, 35 kinds of 20, of 9 to 26 days, hashed before they saw the head (`532c04a8`) and before it was committed; the lines were fixed before that. Main → the head: false alerts after a naming 526 → 145, drops told 854 → 979, returns told 559 → 534.
+
+  | Line | Verdict | Figures |
+  |---|---|---|
+  | 1. Clearly another product, each stay under 7 days: false alerts at most a quarter of main's | **MISSED in 2 kinds**, met in 14 | 381 → 32 in all; a daily deal with 5 to 11 others in turn 35 → 16, and a product that was back but could not be seen 31 → 16 |
+  | 2. Every other kind: no more than main plus one | met in 19 | 145 → 113 |
+  | 3. Drops told: short of main by no more than one or 2 % | met in 31 | nearest 21 → 20 |
+  | 4. Made again under a new SKU and another title: the drops from day 7 on | met in 4 | 18 → 27, 17 → 25, 6 → 11, 11 → 13 |
+  | 5. Returns that only main tells: at most 1 of 20 histories | met | one history in each of 3 kinds |
+  | 6. No own page refused in silence in doubt, past 7 days or under a person's word | met | 0; inside the 7 days 2,782 reads, which the rule allows |
+  | 7. Restock alerts on goods never out: no more than main | met | 87 → 14 |
+  | 8. Nothing wrong: the same reads, alerts and times | met in 2 | 40 of 40 histories |
+
+- **The price, in the first seven days** of a product made again under a new SKU and a wholly new title: drops told 179 → 147 and returns told 160 → 117 over those four kinds, whole histories.
+- **After that set,** by its review: twenty pages are kept instead of five (9 of the 16 false alerts of the daily deal came from that limit; with twenty, on the set by then seen, 35 → 9, still a miss by one); a title without a word is a doubt; in scripts without spaces between the words each two signs count as a word. The other missed kind is the seven days' end itself, and stays: the app cannot see that the product was back.
 - **Why the SKUs (the second round).** The first form kept every page the endpoint had named. 700 made-up histories, 35 kinds of 20, written and hashed by the independent reviewer before any run, main → the first form (`c10dbf18`):
 
   | Line, fixed before the run | Verdict | Figures |
