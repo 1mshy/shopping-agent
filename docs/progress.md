@@ -18,6 +18,20 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · Buttons that say what they act on and keep the focus (P2-W5)
+
+- What the browser check (P2-W4c) left, all in `apps/web`. No rule, count or request changed, but for two below. Spec 5.12.
+- **Names.** A button that a page has more than once is named by its visible words and then what it acts on ("Test: Phone"): channels, models, the listings of a watch, watches, offers of a search, suggestions in a chat, files to label. Before, a screen reader's list of buttons had "Test" once for each channel.
+- **Focus.** A pressed button was `disabled` while its request ran, and the browser then dropped the focus to the page. All such buttons are now one component (`Button`, `ui.tsx`) that is announced as off, looks the same, and ignores presses and Enter. Where the button goes away with its result, the focus goes to the heading of its listing or list, or to the button that opened the form; not if the person has moved on. A removed channel and a removed model are now told in words, and the last page of a list ends with "That is all of them."
+- **Two requests on a double press** could go out at "Load more" of the alerts and of the recent searches. One goes out now.
+- The API key field is read-only while a request runs, no longer disabled, for the same reason.
+- **A cancelled search** says "stopped by the cancel" in the list of pages and of a model step too, and one that ran out of time "cut off by the time limit". An older cancelled record, a failed search and one not ended keep "the time limit or a cancel", since nothing tells which.
+- **The head of a watch's page** says that no shop of it can be read at the moment, by the list's own component.
+- 36 new tests. Against the sources of before, 32 of them fail; the other four hold what was to stay. Six older tests were changed, as they asked for `disabled` or for the old way of moving the focus.
+- Looked at in the desktop app's browser pane, dark, on loopback with made-up data, pressed by keyboard: testing, editing and removing a channel, stopping to follow, pausing and archiving, cancelling a search, watching an offer; the head of a watch at 375 px too. One thing was mended there: the ring of a heading that is given the focus was the browser's own, not the app's.
+- **MISSED:** two offers of one store with one title have the same name in a search, as have two watches with the same text. The focus after going from one page to another is as before.
+- Not verified: a screen reader, a phone, other browsers, the light colours; the buttons of models, the chat and the labelling page were tested but not looked at in the browser.
+
 ### 2027-01-01 · The new words of P2-W3a and P2-W3b looked at in a browser (P2-W4c)
 
 - The built app was run on loopback with a made-up database, scripted shops and a scripted channel, in the desktop app's browser pane, at 375 px and at 1,280 px, light and dark: a channel that refuses, a watch none of whose shops can be read, a drop that gave no alert, a cancelled search, a page too large to read, and the older states beside them. Nothing was cut off or scrolled sideways, and the least contrast of text was 5.8 to 1. Two things were mended.
