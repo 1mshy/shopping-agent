@@ -176,6 +176,15 @@ describe('a locked database', () => {
   });
 });
 
+it('searches that cannot even be listed: nothing is thrown, and it is logged', () => {
+  const svc = w.build();
+  w.exec('ALTER TABLE search_run RENAME TO gone');
+  expect(svc.recover()).toBe(0);
+  expect(w.logs).toEqual([
+    { level: 'error', event: 'search_recover_failed', error: expect.any(String) },
+  ]);
+});
+
 it('a search this process runs is not touched beside a damaged one', () => {
   const svc = w.build();
   const started = svc.start({ input: 'Widget Pro', origin: 'user' });
