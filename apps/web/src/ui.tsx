@@ -223,7 +223,7 @@ export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
   });
   return useCallback(() => {
     const now = document.activeElement;
-    held.current = goneOn || now === document.body ? null : now;
+    held.current = now === document.body ? null : now;
   }, []);
 }
 
