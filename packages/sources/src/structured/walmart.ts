@@ -18,9 +18,10 @@
 // 4. The offer is the one the record names as chosen; with several offers and none named, none is.
 // 5. The price is `priceInfo.currentPrice`. What repeats it (the texts shown, the chosen offer's
 //    entry, the chosen variant's) must state the same figure, and a text shown must be the money and
-//    nothing else. An average for goods sold by weight, a price per another unit, for members or
-//    businesses, or one the shop shows with a condition is refused. `wasPrice` is a claim; no other
-//    figure is looked at.
+//    nothing else but "Now" before it. An entry of the chosen offer or variant that states no price
+//    is refused. So is an average for goods sold by weight, a price per another unit, for members or
+//    businesses, or one the shop shows with a condition. `wasPrice` is a claim; no other figure is
+//    looked at.
 // 6. Stock and condition are what every place that states them agrees on. Stock that disagrees is
 //    unknown; a condition that disagrees is refused, and so is an item said not to be new in words
 //    this reader does not know, as an unknown condition is searched like a new one. `conditionType`
@@ -52,6 +53,8 @@ const OFFER_PARAM = /offer|seller/;
 /** A price as the pages show it ("$36.97", "Now $102.68"), and as their data writes it. */
 const SHOWN = /^(?:Now )?\$(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?$/;
 const WRITTEN = /^(\d+)(\.\d+)?$/;
+/** Characters of a figure; a longer one is no price. */
+const FIGURE_CHARS = 32;
 const NOT_READ: DocumentReading = { outcome: { kind: 'not_applicable' }, unconfirmed: false };
 
 /** The record's own words for a condition (`groupText`), lower case. */
@@ -325,9 +328,12 @@ function statementsOf(price: Node | null, reduced: JsonValue | undefined): State
   ];
 }
 
-/** The figure's digits, so that "1299.5" and "$1,299.50" are equal; null when it is no such text. */
+/**
+ * The figure's digits, so that "1299.5" and "$1,299.50" are equal; null when it is no such text, or
+ * longer than any price: dropping the zeros at its end costs the square of its length.
+ */
 function digitsOf(figure: string, isShown: boolean): string | null {
-  const m = (isShown ? SHOWN : WRITTEN).exec(figure);
+  const m = figure.length > FIGURE_CHARS ? null : (isShown ? SHOWN : WRITTEN).exec(figure);
   if (m === null) return null;
   const whole = (m[1] as string).replaceAll(',', '').replace(/^0+(?=\d)/, '');
   const fraction = (m[2] ?? '').replace(/\.?0+$/, '');

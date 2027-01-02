@@ -838,6 +838,17 @@ describe("Walmart's embedded data: hostile pages", () => {
     expect(performance.now() - started).toBeLessThan(5000);
   });
 
+  it('a figure longer than any price is refused before it is taken apart', () => {
+    // Zeros that do not end the fraction: looking for the last ones took over 40 s at 200,000.
+    const long = `5.${'0'.repeat(20_000)}1`;
+    for (const key of ['price', 'priceString']) {
+      const html = changed(fixture('walmartcom-aroma.html'), (p) => {
+        p.priceInfo.currentPrice[key] = key === 'price' ? long : `$${'9'.repeat(20_000)}`;
+      });
+      expect(expectNoRead(read(html, AROMA)).reason).toBe('unreadable_price');
+    }
+  });
+
   it('very many options, offers and long texts stay bounded', () => {
     const big = changed(fixture('walmartcom-hanes-variants.html'), (p) => {
       p.name = 'x'.repeat(1_000_000);
