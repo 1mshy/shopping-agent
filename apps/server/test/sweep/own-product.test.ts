@@ -313,6 +313,8 @@ describe("the pages known to be another product's (P2-S31)", () => {
     for (const [adopted, title] of [
       ['Widget', 'Gadget'],
       ['不锈钢电热水壶', '手机保护壳'],
+      // Vowel signs belong to the word.
+      ['काला', 'कोला'],
       // Half of them is not more than half, and a word said twice counts once.
       ['Harbor Kettle', 'Harbor Lamp'],
       ['Harbor Harbor Kettle', 'Harbor Harbor Lamp'],
@@ -1047,6 +1049,14 @@ describe("a page the endpoint has called another product's, while it is silent (
     // At the listing's own address it is taken, as before.
     expect((await read(id, { js: NOT_FOUND, page: withSku() })).kind).toBe('read');
     expect(listingRow(tmp.db, id)?.sku).toBe('G-1');
+  });
+
+  it('takes its SKU at another address too while the product id is not known', async () => {
+    const id = listingAt();
+    const shown = page('Gadget', '19.00', GADGET_AT);
+    const body = shown.body?.replace('"name"', '"sku":"G-1","name"') ?? '';
+    expect((await read(id, { js: NOT_FOUND, page: { ...shown, body } })).kind).toBe('read');
+    expect(listingRow(tmp.db, id)).toMatchObject({ platformProductId: null, sku: 'G-1' });
   });
 
   it('is not asked of any other page: a redirect to a new address of its own is followed', async () => {
