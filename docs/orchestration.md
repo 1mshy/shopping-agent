@@ -3189,6 +3189,7 @@ Written for an orchestrator who starts with no memory of this session. What the 
 - **PR 229 (P2-W5) merged as `9a4690f6`:** repeated buttons say what they act on, the focus is not lost when a button runs a request, a cancelled search's pages say so, and the head of a watch's page says that no shop can be read. "Load more" of the alerts sent two requests on a double press; one now. Its review found that a slow double press by keyboard undid itself on "Pause" and the like, that the focus was still pulled from a person who had clicked on empty page, and that 17 of 27 breaks were caught by no test; all mended. Its last look found a model's path, which can hold a key, in an accessible name of twins: I took the path out myself, which no reviewer has seen. Left: after Tab to another button of a row that is going away, the focus is lost with the row.
 - **PR 230 (P2-W4a) merged as `9213b2c4`:** a shop that refused or failed before the deadline is no longer told as timed out (460 made-up searches, no mismatch; main had 373 wrong flags in 200); a crash during a cancel has tests, and a crash no longer leaves out shops that had answered or a web search under way; the chat's 20 KiB. **The review broke the claim that a request never passes it:** up to 20,863 bytes where a "This is still my product" had ended, on main too. Mended: 0 of 126 over on new seeds, 19 before.
 - **PR 231 (P2-G1-f3) merged as `25737d3e`:** the outage drill reads the breakers before and after every slot and compares the open window too; a product that counted a failed probe late in an outage passed it before. 54 of 54 checks on the new drill. **MISSED, by its review:** a count that was set back to 0 is not seen, so two broken products still pass (main's drill too, by reading). The README says so; the reviewer's tried mend is the next step.
+- **PR 205 (P2-S31) merged as `6b9af1b1`** (2027-01-02, after the handoff below was written), head `85715536`, CI green. The owner: merge it as it stands, the two missed kinds are accepted. The lines stay written as MISSED. P2-V5 is free.
 
 ### Handoff, 2027-01-01, 23:40 (UTC-4), end of the eighteenth Phase 2 session (owner: "keep going until 12am")
 
@@ -3196,20 +3197,19 @@ Written for an orchestrator who starts with no memory of this session. What the 
 
 #### State at the stop
 
-- **Merged:** PRs 227, 228, 229, 230, 231. No migration. No model was asked and nothing was spent; no real shop was read. **No agent is running.**
+- **Merged:** PRs 227, 228, 229, 230, 231, and PR 205 on 2027-01-02 on the owner's word. No migration. No model was asked and nothing was spent; no real shop was read. **No agent is running.**
 - **Gates:** the model outage drill was run again and its row changed; none else moved. The corpus gate still fails on main until its baseline is taken again, once, after PR 207.
 
 #### Open pull requests
 
 | PR | Unit | What it still needs |
 |---|---|---|
-| [205](https://github.com/1mshy/shopping-agent/pull/205) | P2-S31 | **The owner's word on the two missed kinds** (below). Reviewed on `899f1b8e`: fit to merge if they are accepted; after it came two tests, the log and main. Main of 23:28 is merged in. A later merge to main conflicts with it in `docs/progress.md` only, where both entries stay |
 | [207](https://github.com/1mshy/shopping-agent/pull/207) | P2-V4 | As the sixteenth handoff has it: the whole search run on the Mac, the blind reading, main merged in |
 
 #### Next units
 
 1. **On the Mac:** the search run to its end, PR 207, then the corpus baseline once, P2-V2's rerun, P2-O3 (needs Docker).
-2. **P2-V5** after PR 205. **P2-8d-f22** needs the key.
+2. **P2-V5** is free, PR 205 is in. **P2-8d-f22** needs the key.
 3. **Small and owed:**
    - **The outage drill:** a breaker's count that was set back to 0 is not seen (PR 231's review; its tried mend is `mut2.mjs` in `lab/out/session-18/review-g1f3/`), and in the `hang` arm a counted failure is named as a call to a silent server.
    - After a process dies during a cancel nothing stored says that a cancel was asked for: `cancel_requested_at` is written only with the end. One more write a cancel would do it.
@@ -3218,11 +3218,11 @@ Written for an orchestrator who starts with no memory of this session. What the 
    - PR 205's title check: a Latin name written together with Chinese weighs by its letters.
    - Enter held down in a form's field can send the form again after each answer.
 4. A real screen reader, a phone, Safari and Firefox have not seen the pages of P2-W3 to P2-W5.
-5. The worktrees on the Windows laptop can go, but for `pr205` and those of the open pull requests.
+5. The worktrees on the Windows laptop can go, but for those of the open pull requests.
 
 #### For the owner
 
-- **PR 205: accept the two missed kinds and merge?** My view is yes.
+- PR 205: answered on 2027-01-02, the two missed kinds are accepted and it is merged.
 - Left to your taste, from the browser check: the list of watches does not mark a drop that is kept back; an engine is named stopped though one of its two queries answered; a channel's note takes eleven lines on a phone.
 - Should the lab also try again when a connection is closed without a reset? No change was made.
 - Rulings I took, each may be overruled: the title check of PR 205 and its seven days; twenty kept pages; the accessible names in the form "Test: Phone"; half a second in which the button just answered does nothing; what a crash leaves unfinished is told as timed out; a run whose process died during a cancel ends `failed`, not `cancelled`.

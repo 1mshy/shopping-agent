@@ -94,6 +94,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 37 single breaks, 35 of the new lines and the two above, each caught.
 - **Going back a version:** a build from before this one cannot read the record with the new part and takes the whole of it for absent, and its next read writes over it. Lost on such a listing: a person's word as one that can be taken back, and the time after an ended word whose reads are left out. Spec 5.8.
 - Not verified: any real shop, and how often a shop leads a product's address to another product while its endpoint is silent.
+- **Merged on 2027-01-02:** the owner accepted line 1's two missed kinds. The line stays MISSED.
 
 ### 2027-01-01 · The outage drill sees a breaker that a job moves, late in an outage too (P2-G1-f3)
 
