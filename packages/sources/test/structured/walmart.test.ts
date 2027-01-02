@@ -248,6 +248,10 @@ describe("Walmart's embedded data: only the page's own product", () => {
       `${IP}//111111`,
       'https://business.walmart.com/ip/x/111111',
       'https://www.walmart.ca/fr-ca/ip/x/111111',
+      // The right number, in a form no page was seen to use.
+      `${IP}/a/b/14275458444`,
+      `${IP}/Name/14275458444/reviews`,
+      AROMA.replace('/ip/', '/en-us/ip/'),
       'https://www.walmart.com/search?q=pot',
       'https://www.walmart.com/',
       // Longer than an address may be, so what it asks for is not checked.
@@ -388,6 +392,10 @@ describe("Walmart's embedded data: only the page's own product", () => {
       },
       (p) => {
         p.variantsMap[own].variants[0] = 'actual_color-white';
+      },
+      // A second value chosen after the item's own.
+      (p) => {
+        p.variantCriteria[0].variantList.push({ id: 'x', name: 'Teal', selected: true });
       },
       // Two options of one name.
       (p) => {
@@ -748,7 +756,7 @@ describe("Walmart's embedded data: what is not the price", () => {
         if (offer === null) p.conditionOffers = [];
         else Object.assign(p.conditionOffers[0], { condition: null, isConditionNew: null }, offer);
       });
-      return outcome.kind === 'read' ? outcome.read.condition : outcome.reason;
+      return outcome.kind === 'read' ? outcome.read.condition : expectNoRead(outcome).reason;
     };
     const isNew = { groupText: 'New' };
     const restored = { groupCode: 2, groupText: 'Restored' };
