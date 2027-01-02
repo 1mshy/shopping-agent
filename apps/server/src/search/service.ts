@@ -545,10 +545,14 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     },
 
     recover() {
+      const failed = (error: unknown, of: { readonly searchRunId?: number } = {}) =>
+        log({ level: 'error', event: 'search_recover_failed', ...of, error: errorName(error) });
       try {
-        return recoverRuns(db, iso(now()), new Set(live.keys()));
+        return recoverRuns(db, iso(now()), new Set(live.keys()), (searchRunId, error) =>
+          failed(error, { searchRunId }),
+        );
       } catch (error) {
-        log({ level: 'error', event: 'search_recover_failed', error: errorName(error) });
+        failed(error);
         return 0;
       }
     },
