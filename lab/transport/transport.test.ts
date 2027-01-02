@@ -1,7 +1,7 @@
 // The HttpTransport seam: every adapter against an in-process plain-HTTP server on 127.0.0.1. No
 // external network. What the server serves is written for the test.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, createServer as createTcpServer, type Socket } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { impitTransport } from './clients/impit.ts';
 import { nodeFetchTransport, USER_AGENT } from './clients/node-fetch.ts';
@@ -155,6 +155,24 @@ describe.each(transports)('%s adapter', (id, make) => {
     const r = await t.get({ url: `http://127.0.0.1:${port}/`, timeoutMs: 3000, maxBytes: 1000 });
     expect(r).toMatchObject({ ok: false, error: 'ECONNREFUSED' });
   });
+
+  it.each([
+    ['before an answer', ''],
+    ['in the body', 'HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\npartial'],
+  ])('reports a connection reset %s as ECONNRESET', async (_when, sent) => {
+    const shop = createTcpServer((socket: Socket) => {
+      socket.on('error', () => {});
+      socket.once('data', () => {
+        if (sent === '') socket.resetAndDestroy();
+        else socket.write(sent, () => setTimeout(() => socket.resetAndDestroy(), 50));
+      });
+    });
+    await new Promise<void>((r) => shop.listen(0, '127.0.0.1', r));
+    const { port } = shop.address() as AddressInfo;
+    const r = await t.get({ url: `http://127.0.0.1:${port}/`, timeoutMs: 3000, maxBytes: 1000 });
+    await new Promise((done) => shop.close(done));
+    expect(r).toMatchObject({ ok: false, error: 'ECONNRESET' });
+  });
 });
 
 describe('readCapped', () => {
@@ -208,6 +226,27 @@ describe('errorCode', () => {
     }
     // The number alone is none: here it is a port.
     const port = Object.assign(new Error('no route to 192.0.2.1:10061'), { name: 'RequestError' });
+    expect(errorCode(port)).toBe('RequestError');
+  });
+  it('knows a reset connection in the words of Windows', () => {
+    const impit =
+      'The internal HTTP library has thrown an error:\nreqwest::Error {\n    kind: Request,\n    source: hyper_util::client::legacy::Error(\n        SendRequest,\n        hyper::Error(\n            Io,\n            Os {\n                code: 10054,\n                kind: ConnectionReset,\n';
+    const impitBody =
+      'Error reading response stream: reqwest::Error { kind: Decode, source: reqwest::Error { kind: Body, source: hyper::Error(Body, Os { code: 10054, kind: ConnectionReset, message: "An existing connection was forcibly closed by the remote host." }) } }';
+    const wreq =
+      'Error: GET http://127.0.0.1:1/: error sending request for uri (http://127.0.0.1:1/): client error (SendRequest): client error (SendRequest): connection error: An existing connection was forcibly closed by the remote host. (os error 10054)';
+    for (const [name, message] of [
+      ['HTTPError', impit],
+      ['Error', impitBody],
+      ['RequestError', wreq],
+    ] as const) {
+      expect(errorCode(Object.assign(new Error(message), { name })), name).toBe('ECONNRESET');
+    }
+    // Node's own fetch: a code on the cause, the same on every system.
+    const cause = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    expect(errorCode(new TypeError('terminated', { cause }))).toBe('ECONNRESET');
+    // The number alone is none: here it is a port.
+    const port = Object.assign(new Error('no route to 192.0.2.1:10054'), { name: 'RequestError' });
     expect(errorCode(port)).toBe('RequestError');
   });
 });

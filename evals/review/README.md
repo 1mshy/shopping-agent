@@ -7,6 +7,7 @@ Hand-review files and their offline rescoring (S§5.16: "Hand-review JSON plus o
 | `lib/format.ts` | Zod schemas: the predecessor's review file as it is, and this project's review file |
 | `lib/convert.ts`, `convert.ts` | Converter from a predecessor review file plus the run it reviews (function and CLI) |
 | `lib/rescore.ts`, `rescore.ts` | Rescoring (pure functions and CLI) |
+| `lib/home.ts` | Keeps the home folder's path, and so a person's user name, out of what `convert.ts` and `golden.ts` write ("The home folder's name") |
 | `predecessor/*.json` | The two predecessor review files, converted: the seed S§5.16 names |
 | `predecessor/convert-predecessor.sh` | How those were produced (`--out`) and how to check them again (`--check`) |
 | `predecessor/golden/*.figures.json` | The predecessor script's own rescoring output, verbatim: the parity test's expected values |
@@ -107,7 +108,7 @@ node evals/review/convert.ts --predecessor ~/Documents/GitHub/hermes-shopping \
 sh evals/review/predecessor/convert-predecessor.sh --check 51db126 browser-agent   # both files, compare
 ```
 
-It reads only the two files, never writes into the predecessor, and refuses (exit 1) rather than guesses: an unknown setup name, a review entry for a product not in the run, extra keys on a rejection, an empty reason, a currency that is not an upper-case ISO code with minor units, a run without `learned_results`, a non-UTC run time, an unknown field, and **store lists that do not follow from the rows** (rescoring derives them from the rows, so the converter first checks every `*_stores` list of the run against them).
+It reads only the two files, never writes into the predecessor, and refuses (exit 1) rather than guesses: an unknown setup name, a review entry for a product not in the run, extra keys on a rejection, an empty reason, a currency that is not an upper-case ISO code with minor units, a run without `learned_results`, a non-UTC run time, an unknown field, the path or the name of your home folder in what would be written, and **store lists that do not follow from the rows** (rescoring derives them from the rows, so the converter first checks every `*_stores` list of the run against them).
 
 Prices: the run JSON is parsed with number source text kept (`JSON.parse` source access), so a price is the exact text Python wrote; exponent notation would be written out by moving digits, never through a float; minor units come only from `moneyFromDecimal`, and a refusal is kept as `amountMinor: null` plus the code (none occurred: all 809 prices convert).
 
@@ -122,6 +123,14 @@ Lossy steps (each converted file lists its own in `conversion.lossy`, with origi
 7. Added: `reviewerId: "pred-unattributed"` and `reviewedAt: null`, because the predecessor records neither.
 
 Converted: both predecessor review files (`2026-10-23-phase5-review`: 20 products, 482 listings, 81 rejections; `2026-10-23-matching-review`: 20 products, 327 listings, 78 rejections, 60 of which name no store of their setups in that run). **Left out:** `scripts/eval/web-discovery-products.json`, the product list, is not a review file; its 20 products (id, category, query) are carried in both converted files. `reports/2026-10-14-web-discovery.json` (Phase 1) has no review file (its hand check of the 35 web additions exists only as prose, `reports/2026-10-14-web-discovery.md` lines 34 and 109-111), and today's script cannot rescore it: `--rescore` on it stops with `KeyError: 'with_learned_stores'`. No personal details were found: no reviewer name, and no URL with a session, tracking or user parameter.
+
+### The home folder's name
+
+The last part of your home folder's path is mostly your user name, and the files written here are public. `convert.ts` and `golden.ts` write `~` for the path in the repository, and `golden.ts` in the command. Then both look through the whole file as it would be written, and refuse (exit 1, nothing written) when the path or the name still stands in it.
+
+- **Covered:** the path with `\` or `/`, also escaped in JSON or percent-encoded, in any letter case, as a `file:` URL, with a drive as `C:`, `/c` or `/mnt/c`, or with Windows' short name; and the name, from 4 characters up, wherever it stands as a word of its own, also after JSON-unescaping and percent-decoding up to twice.
+- **Not covered:** a name of fewer than 4 characters in any other spelling than those of the path; a name within a longer word; Windows' short form of the name outside the path; encodings such as base64 or hex.
+- **The cost:** when your home folder is named as an ordinary word, a text that holds the word is refused too. Reword the text.
 
 ## Rescoring
 

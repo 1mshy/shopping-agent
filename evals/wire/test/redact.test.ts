@@ -107,6 +107,23 @@ describe('text and JSON', () => {
     ['model ft:gpt-4o:acme::abc123', `model ${REDACTED}`],
     ['/home/alice/models/q.gguf', `/home/${REDACTED}/models/q.gguf`],
     ['/Users/alice/m.gguf', `/Users/${REDACTED}/m.gguf`],
+    ['C:\\Users\\alice\\m.gguf', `C:\\Users\\${REDACTED}\\m.gguf`],
+    ['C:/Users/alice/m.gguf', `C:/Users/${REDACTED}/m.gguf`],
+    ['c:\\users\\alice\\m.gguf', `c:\\users\\${REDACTED}\\m.gguf`],
+    ['C:\\\\Users\\\\alice\\\\m', `C:\\\\Users\\\\${REDACTED}\\\\m`],
+    ['C:\\\\\\\\Users\\\\\\\\alice\\\\\\\\m', `C:\\\\\\\\Users\\\\\\\\${REDACTED}\\\\\\\\m`],
+    ['\\/Users\\/alice\\/m', `\\/Users\\/${REDACTED}\\/m`],
+    ['file:///C:/Users/al%20ice/m', `file:///C:/Users/${REDACTED}/m`],
+    ['?f=C%3A%5CUsers%5Calice%5Cm', `?f=C%3A%5CUsers%5C${REDACTED}%5Cm`],
+    ['C:\\Users\\Alice Roe\\m.gguf', `C:\\Users\\${REDACTED}\\m.gguf`],
+    // A folder named as the prefix is: the name after it is masked too.
+    ['/data/users/home/alice/x', `/data/users/${REDACTED}/${REDACTED}/x`],
+    ['/Home/home/alice/x', `/Home/${REDACTED}/${REDACTED}/x`],
+    ['/home/users/alice/x', `/home/${REDACTED}/${REDACTED}/x`],
+    ['C:\\users\\home\\alice\\x', `C:\\users\\${REDACTED}\\${REDACTED}\\x`],
+    // Escaped in JSON, a name can look like an escape: the separator before it stays whole.
+    ['C:\\\\Users\\\\ubeef\\\\x', `C:\\\\Users\\\\${REDACTED}\\\\x`],
+    ['see /home/alice and wait', `see /home/${REDACTED} and wait`],
     ['nothing to see', 'nothing to see'],
   ])('%s', (input, expected) => expect(redactText(input, [SECRET])).toBe(expected));
 

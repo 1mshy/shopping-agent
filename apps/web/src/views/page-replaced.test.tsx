@@ -6,7 +6,11 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { App as AppView } from '../App.tsx';
-import type { openEventStream as OpenEventStream, request as Request } from '../http.ts';
+import type {
+  openEventStream as OpenEventStream,
+  request as Request,
+  streamStatus as StreamStatus,
+} from '../http.ts';
 import { t } from '../strings.ts';
 
 const OWN = 'aaaaaaaaaaaaaaaa';
@@ -17,10 +21,17 @@ const OLDER = '9999999999999999';
 let served: string | null;
 /** The server is there. */
 let up: boolean;
+let signedIn: boolean;
+/** What a HEAD is answered with. */
+let status: number;
 let asked: string[];
 let sources: { onopen: () => void; onerror: () => void; readyState: number }[];
 let root: Root;
-let http: { request: typeof Request; openEventStream: typeof OpenEventStream };
+let http: {
+  request: typeof Request;
+  openEventStream: typeof OpenEventStream;
+  streamStatus: typeof StreamStatus;
+};
 let changes: string[];
 let watching: MutationObserver;
 
@@ -53,6 +64,8 @@ const ask = () => act(async () => void (await http.request('GET', '/auth/status'
 beforeEach(() => {
   served = OWN;
   up = true;
+  signedIn = false;
+  status = 200;
   asked = [];
   sources = [];
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -61,8 +74,8 @@ beforeEach(() => {
     if (!up) throw new TypeError('no server');
     const headers = served === null ? undefined : { [WEB_BUILD_HEADER]: served };
     return init.method === 'HEAD'
-      ? new Response(null, { headers })
-      : Response.json({ passwordSet: true, signedIn: false }, { headers });
+      ? new Response(null, { status, headers })
+      : Response.json({ passwordSet: true, signedIn, locale: true, llm: true }, { headers });
   });
   vi.stubGlobal(
     'EventSource',
@@ -82,6 +95,7 @@ beforeEach(() => {
 afterEach(async () => {
   watching.disconnect();
   await act(async () => root.unmount());
+  window.location.hash = '';
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -217,4 +231,35 @@ it('asks once at a time', async () => {
     for (let i = 0; i < 5; i++) document.dispatchEvent(new Event('visibilitychange'));
   });
   expect(asked).toHaveLength(1);
+});
+
+it.each([
+  ['chat', './chat/ChatView.tsx', t.chat.loadFailed],
+  ['review', './review/ReviewView.tsx', t.reviewLoadFailed],
+])('asks when the code of a route could not be loaded (%s)', async (route, file, said) => {
+  // The update comes as the code is asked for, so that no other answer names the new build.
+  vi.doMock(file, () => {
+    served = NEWER;
+    throw new Error('no such file');
+  });
+  signedIn = true;
+  window.location.hash = `#/${route}`;
+  await open(OWN);
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(document.body.textContent).toContain(said);
+    expect(notice()).toBe(t.pageReplaced);
+  });
+  expect(asked.at(-1)).toBe('HEAD /api/health');
+  expect(asked.filter((line) => line.startsWith('HEAD'))).toHaveLength(1);
+  vi.doUnmock(file);
+});
+
+it('hears the name in the answer that says why a stream was refused', async () => {
+  await open(OWN);
+  asked = [];
+  served = NEWER;
+  status = 429;
+  await act(async () => expect(await http.streamStatus('/search/1/events')).toBe(429));
+  expect([asked, notice()]).toEqual([['HEAD /api/search/1/events'], t.pageReplaced]);
 });

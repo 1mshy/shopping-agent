@@ -12,8 +12,8 @@
 // is not. The human half (reading every chunk and header) is still the reader's.
 import { execFileSync } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
-import { hostname, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { homedir, hostname, userInfo } from 'node:os';
+import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   bodyBytes,
@@ -117,7 +117,8 @@ export function endingOf(f: WireFixture): string {
 const count = (text: string, re: RegExp) => [...text.matchAll(re)].length;
 
 function localTerms(): string[] {
-  const terms = [userInfo().username, hostname().split('.')[0] ?? ''];
+  // Windows can name the home folder otherwise than the user.
+  const terms = [userInfo().username, basename(homedir()), hostname().split('.')[0] ?? ''];
   for (const key of ['user.name', 'user.email']) {
     try {
       terms.push(...execFileSync('git', ['config', key], { encoding: 'utf8' }).trim().split(/\s+/));
