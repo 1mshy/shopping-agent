@@ -21,9 +21,26 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 ### 2027-01-01 · A page the shop's endpoint has called another product's is refused also while the endpoint is silent (P2-S31)
 
 - **The fault:** a shop leads the listing's address to another product's page. While its endpoint answers, it names the other product and the page is refused; while it is silent, the same page was read and that product's price stored. Two such reads gave a false alert.
-- **Now** the listing keeps the pages its endpoint has named as another product's (five at most, in `other_product_json`; no migration), **where both sides state a SKU and the two differ**, and a page read that ends at one is refused as `other_id_elsewhere`. A page is taken off when the endpoint states the listing's own product there, or names it again without two SKUs that differ. The page is still read where it shows the title the listing adopted at its first read. "This is still my product" opens the pages of the product taken, and its end closes them again. Spec 5.8.
+- **Now** the listing keeps the pages its endpoint has named as another product's (five at most, in `other_product_json`; no migration), and a page read that ends at one is refused as `other_id_elsewhere`. A page is kept **only where both sides state a SKU and the two differ, and the titles are neither one nor mostly the same words**. It refuses **for seven days**, from the first naming or from the last time the listing's own product was seen at its own address. A page is taken off when the endpoint states the listing's own product there, or names it again with a doubt. The page is still read where it shows the title the listing adopted at its first read. "This is still my product" opens the pages of the product taken, and its end closes them again. Spec 5.8.
 - **The next check after such a refusal** comes after 30 minutes where it is the first failed read, else after an hour, however many stand in a row (the orchestrator's rulings of the day); before, it backed off to 6 hours and short sales after a spell were missed. The read still counts as failed, so a lookup is queued after three over a day. A Retry-After, a closed host and robots.txt go before it.
-- **Why the SKUs (the ruled way back, second round).** The first form kept every page the endpoint had named. 700 made-up histories, 35 kinds of 20, written and hashed by the independent reviewer before any run, main → the first form (`c10dbf18`):
+- **The third round, and why (the owner: fix and retest).** The second form asked the SKUs alone. 640 made-up histories, 32 kinds of 20, ten days each, written and hashed by an independent reviewer before they saw that head (`27062893`), main → the second form:
+
+  | Line, fixed before the run | Verdict | Figures |
+  |---|---|---|
+  | False alerts after a naming: at most a quarter of main's where the SKUs differ, else no more than main | **MISSED in 3 kinds**, met in 29 | 314 → 141 in all; two of the three the rule leaves alone on purpose |
+  | Drops told: short of main by no more than one or 2 % | **MISSED in 6 kinds** | the product made again under a new SKU: 39 → 17, 31 → 17, 34 → 18, 39 → 14, 37 → 17, 19 → 17 |
+  | Returns that only main tells: at most 1 of 20 histories | **MISSED in 7 kinds** | 493 → 404 in all |
+  | No own page refused in silence that the endpoint had not named with another SKU | met by the count | 11 histories break it strictly: the listing had taken its SKU from the other product's page |
+  | Restock alerts on goods never out: no more than main | met | 82 → 4 |
+
+- **What changed for it:**
+  - *The listing's SKU* is no longer taken from a page read at another address once its product id is known. It could be a stranger's that nobody had named yet.
+  - *A product whose endpoint states the adopted title* is not kept as a stranger.
+  - *An end, of seven days.* Alone it does not do: played on that set, by then seen, three days gave back most of the drops and lost the false alerts again (25 → 16 and 14 → 10 in two kinds), and seven days gave back few drops (39 → 19, 39 → 17).
+  - *So the titles are asked too* (the orchestrator's decision, open to the owner). The price: another size or colour, a successor or an accessory of the product is read as before this change while the endpoint is silent.
+- **On the sets seen while it was built** (no verdict, they were looked at): on those 640 histories false alerts after a naming 314 → 150, drops told 820 → 894, returns told 493 → 493, and no kind below main. On 90 of the builder's own over 30 days, 9 kinds of 10: false alerts after a naming 61 → 31, drops told 141 → 166, returns told 213 → 200. What is left of the false alerts is stays longer than seven days and a near title. The returns lost are of a product made again under a wholly new name, in its first seven days (36 → 23).
+- **An independent reviewer's third set, unseen by the builder, decides whether this merges.** The lines were fixed first.
+- **Why the SKUs (the second round).** The first form kept every page the endpoint had named. 700 made-up histories, 35 kinds of 20, written and hashed by the independent reviewer before any run, main → the first form (`c10dbf18`):
 
   | Line, fixed before the run | Verdict | Figures |
   |---|---|---|
@@ -41,9 +58,8 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - *The other product's* are those of all variants in the endpoint's answer (only Shopify's says at which address it answered). One variant without a SKU may be the listing's, so then they do not differ; nor do they where any one of them is the listing's.
   - *Case, spaces,* dashes, commas and full stops tell no two SKUs apart. The older rule for an answer at the listing's own address still compares dashes; it is unchanged.
   - They are compared when the endpoint names the page. A page kept is not judged again until the endpoint speaks of it.
-- **What a product made again under a new SKU still loses,** with a new number, address and edited title: everything the first form lost. Its drops and returns are not told while the endpoint is silent either, until the lookup finds it or a person says it is still theirs. So too where the SKU was changed in place first, because the row holds the older one. Where either side states no SKU, or both the same, the other product's price can alert as before this change.
-- **An independent reviewer's set of histories, unseen by the builder, decides whether this merges.** The seven lines above have not been measured on the present rule.
-- Records written by the first form are read as they are: a page in one stays refused until the endpoint speaks of it again.
+- **What a product made again still loses:** with a new number, address, SKU and another name, its drops and returns for seven days, until the lookup finds it or a person says it is still theirs. Where either side states no SKU, both the same, or mostly the same title, the other product's price can alert as before this change.
+- A record written by an earlier form of this branch, which was never merged, has no time in it and is taken for absent.
 - Two behaviours that no test held have one: which of two other products is offered to the person (the endpoint's of this check, else the one it named at the page), and that the page's own title is not cut ("Widget – Refurbished" is not "Widget").
 - Tidying a version whose page was refused so while the endpoint was silent keeps its word (the rule of P2-C2-f3), as where the endpoint names the product itself; a test says so.
 

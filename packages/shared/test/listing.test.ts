@@ -83,7 +83,7 @@ describe('Listing', () => {
       ...{ identifiers: null, variantsSeen: null },
     };
     const apart = { from: at, to: at };
-    const page = { id: '700', url: 'https://shop.example.ca/products/gadget' };
+    const page = { id: '700', url: 'https://shop.example.ca/products/gadget', since: at };
     for (const otherProduct of [
       null,
       { refused },
@@ -103,6 +103,7 @@ describe('Listing', () => {
       [{ elsewhere: Array(6).fill(page) }, 'otherProduct.elsewhere'],
       [{ elsewhere: [{ ...page, id: '' }] }, 'otherProduct.elsewhere.0.id'],
       [{ elsewhere: [{ ...page, url: '' }] }, 'otherProduct.elsewhere.0.url'],
+      [{ elsewhere: [{ ...page, since: 'today' }] }, 'otherProduct.elsewhere.0.since'],
       [{ elsewhere: [{ ...page, price: 1 }] }, 'otherProduct.elsewhere.0'],
       [{ price: 1 }, 'otherProduct'],
     ] as const)

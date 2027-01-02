@@ -263,7 +263,9 @@ describe('the number a page can offer', () => {
       expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null, ended: null });
       expect(listingRow(tmp.db, at.id)?.otherProduct).toEqual({
         refused: { id: '700', at: clock.iso() },
-        ...(answer === OTHER ? {} : { elsewhere: [{ id: '700', url: page.at }] }),
+        ...(answer === OTHER
+          ? {}
+          : { elsewhere: [{ id: '700', url: page.at, since: clock.iso() }] }),
       });
       again();
     }
@@ -280,9 +282,10 @@ describe('the number a page can offer', () => {
     })) {
       const at = await refused();
       await read(at.id, next);
+      const since = expect.any(String);
       expect((await productOf(at))?.refused, what).toBeNull();
       // What the endpoint said of another page stays (P2-S31).
-      const elsewhere = [{ id: '700', url: `${HOST}/products/gadget` }];
+      const elsewhere = [{ id: '700', url: `${HOST}/products/gadget`, since }];
       expect(listingRow(tmp.db, at.id)?.otherProduct, what).toEqual(
         next.js === ELSEWHERE ? { elsewhere } : null,
       );
@@ -749,7 +752,7 @@ describe('one way back, to what the listing was before the first word that holds
     // Once the word is taken back, the listing's SKU speaks for it again.
     await pressed(at, '700', '900');
     await read(at.id);
-    expect(pages(at)).toEqual([{ id: '500', url: page.at }]);
+    expect(pages(at)).toMatchObject([{ id: '500', url: page.at }]);
   });
 
   it('keeps the time of an earlier round when the next is taken back before any read', async () => {

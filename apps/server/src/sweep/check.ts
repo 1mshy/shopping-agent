@@ -739,16 +739,32 @@ async function runCheck(
   // A page read is refused where its request ended at a page that is no product's, or at one that the
   // endpoint calls another product's, now or by its last word of that page (own.ts).
   const endedAt = (page as PageFetchSeen | null)?.finalUrl ?? null;
+  const endedElsewhere = endedAt !== null && !sameProductPage(listing.urlCanonical, endedAt);
+  const ownAnswer = endpointProduct.judged.whose === 'own' ? endpointProduct.stated : null;
+  const readAt = iso(now());
   const known = { ...listing, sku: ownSkuOf(listing) };
   const elsewhere = elsewhereAfter(known, elsewhereOf(listing), {
-    own: endpointProduct.judged.whose === 'own' ? endpointProduct.stated : null,
+    own: ownAnswer,
     other: endpointProduct.other,
+    shown:
+      (ownAnswer !== null && sameProductPage(listing.urlCanonical, ownAnswer.url)) ||
+      (result.kind === 'read' &&
+        result.read.rung === 'http' &&
+        endedAt !== null &&
+        !endedElsewhere),
+    at: readAt,
   });
   const named = endpointProduct.other;
   const remembered =
     endedAt === null
       ? null
-      : strangerAt(listing, elsewhere, endedAt, result.kind === 'read' ? result.read.title : null);
+      : strangerAt(
+          listing,
+          elsewhere,
+          endedAt,
+          result.kind === 'read' ? result.read.title : null,
+          readAt,
+        );
   const strangers =
     remembered !== null ||
     (named !== null && endedAt !== null && sameProductPage(named.url, endedAt));
@@ -991,7 +1007,10 @@ async function runCheck(
         if (open && read.condition !== 'unknown') {
           adopt.condition = read.condition;
         }
-        if ((fresh.sku ?? '') === '' && read.identifiers.sku !== null)
+        // Not from a page at another address once the product id is known: it can be another product's
+        // that the endpoint has not named yet, and its SKU would speak for the listing (own.ts).
+        const doubtful = read.rung !== 'api' && endedElsewhere && fresh.platformProductId !== null;
+        if ((fresh.sku ?? '') === '' && read.identifiers.sku !== null && !doubtful)
           adopt.sku = read.identifiers.sku;
         if ((fresh.externalId ?? '') === '' && read.identifiers.externalId !== null) {
           adopt.externalId = read.identifiers.externalId;

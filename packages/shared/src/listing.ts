@@ -106,11 +106,13 @@ export const PlatformProductId = z.string().min(1).max(64);
 
 /**
  * A product page of the shop that its endpoint named as another product's while it was asked for a
- * listing's: the other product's id, and the page's address as the platform reader states it.
+ * listing's: the other product's id, and the page's address as the platform reader states it. `since`:
+ * from when on the shop has led there without showing the listing's own product at its own address.
  */
 export const OtherProductPage = z.strictObject({
   id: PlatformProductId,
   url: z.string().min(1).max(2048),
+  since: Timestamp,
 });
 export type OtherProductPage = z.infer<typeof OtherProductPage>;
 
