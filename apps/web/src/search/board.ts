@@ -535,8 +535,10 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
     reads: live.blocks.flatMap(({ blockId, block: b }) => {
       if (b.type !== 'store_read') return [];
       const state =
-        b.state === 'reading' && live.broken !== null
-          ? { text: s.readUnfollowed, code: null }
+        // Once the search has ended nothing reads (P2-W4e): a log that is here to its end tells that
+        // the read had none, as when the server died; any other does not tell how it ended.
+        b.state === 'reading' && (live.broken !== null || phase === 'ended')
+          ? { text: live.end !== null ? s.readUnfinished : s.readUnfollowed, code: null }
           : b.state === 'cut' && cut !== null
             ? { text: cut, code: null }
             : b.failure === undefined

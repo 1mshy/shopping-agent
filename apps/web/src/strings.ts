@@ -623,6 +623,8 @@ export const t = {
     },
     /** Of a read that was going on when the page lost the live view. */
     readUnfollowed: 'not known: this page did not follow it to its end',
+    /** Of a read that the end of the search found still going on. */
+    readUnfinished: 'not finished: the search stopped first',
     /** Why a read failed, by its reason (packages/shared `STORE_READ_FAILURES`). */
     readFailed: {
       timed_out: 'failed: the store’s answer did not arrive in time',
