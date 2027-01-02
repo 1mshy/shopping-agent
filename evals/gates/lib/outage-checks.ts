@@ -44,6 +44,28 @@ const oneNotice = (notices: ArmRecord['notices']) => {
   return { where: 'the outage', broke: n === 1 ? null : `${n} notices` };
 };
 
+/**
+ * What was wrongly done to a breaker that stood at a failure, between two looks at it, or null. One
+ * thing clears it in this drill, a call that got a reply (README.md lists what does in the product):
+ * nobody's can while the server is down, whatever the run rows say; after it, a search's does, and the
+ * probe of that endpoint.
+ */
+function badlyCleared(arm: ArmRecord, look: ArmRecord['breakers'][number]): string | null {
+  const { phase, slot, over, endpoint, before, after } = look;
+  const probed = arm.jobCalls.some(
+    (c) => c.phase === phase && c.slot === slot && c.probed.includes(endpoint),
+  );
+  if (phase === 'recovered' && (over === 'search' || probed)) {
+    return after.failures === 0 ? null : `its count is ${after.failures} after a call that worked`;
+  }
+  return firstOf(
+    after.failures < before.failures &&
+      `its count went from ${before.failures} to ${after.failures}, and no call had worked`,
+    after.openUntil < before.openUntil &&
+      'its window was cleared or ends earlier, and no call had worked',
+  );
+}
+
 /** The checks of one outage arm, against the control arm of the same run. */
 export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
   const down = of(arm.searches, 'outage');
@@ -246,6 +268,16 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
         }),
       'nobody searches between the recovery and the notice, so nothing but a probe can have worked',
     ),
+    check(
+      'breakers_are_cleared_only_by_a_call_that_works',
+      'looks at a breaker that had counted a failure',
+      arm.breakers
+        .filter((b) => b.before.failures > 0)
+        .map((b) => ({
+          where: `endpoint ${b.endpoint}, ${b.phase} slot ${b.slot}, ${b.over === 'search' ? 'over a search' : 'nobody searching'}`,
+          broke: badlyCleared(arm, b),
+        })),
+    ),
     check('every_notice_and_alert_is_accepted_in_app_only', 'deliveries', [
       ...arm.deliveries.map((d, i) => ({
         where: `delivery ${i + 1} (${d.of})`,
@@ -299,8 +331,9 @@ function badProbe({ keyed, body }: ArmRecord['jobCalls'][number]['heard'][number
  * What the server's jobs ask the model for (S§5.7 "The health probe"): its record, which is free, and
  * one small call at most for an endpoint at a health slot, only once that endpoint is notified as
  * down and while its breaker is not open. None with the model up, and none to a server that does not
- * answer. No breaker counts a probe that fails, or opens for one. Every arm is read; a closed port
- * hears nothing, and a probe sent to one is still in the run rows.
+ * answer. No breaker counts a probe that fails, or opens for one (what clears one is a check of each
+ * arm). Every arm is read; a closed port hears nothing, and a probe sent to one is still in the run
+ * rows.
  */
 export function requestCheck(arms: readonly ArmRecord[]): Check {
   const kinds = arms.flatMap((a) =>
@@ -330,11 +363,14 @@ export function requestCheck(arms: readonly ArmRecord[]): Check {
             .at(-1)?.word;
         const early = c.probed.find((id) => wordAt(id) !== 'down');
         const shut = c.probed.find((id) => c.open.includes(id));
+        /** A breaker that was moved is no call: what moved it need not have sent one. */
+        const called = c.heard.length + c.probed.length > 0;
         return {
           where: `${a.plan.arm}, ${c.phase} slot ${c.slot}`,
           broke: firstOf(
-            a.plan.arm === 'control' && 'a model call with the model up',
-            a.plan.down === 'hang' &&
+            called && a.plan.arm === 'control' && 'a model call with the model up',
+            called &&
+              a.plan.down === 'hang' &&
               c.phase === 'outage' &&
               'a model call to a server that does not answer',
             c.heard.length !== c.probed.length &&

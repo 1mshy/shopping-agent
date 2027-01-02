@@ -19,6 +19,7 @@ import {
 } from '../lib/outage-checks.ts';
 import {
   control,
+  counted,
   delivery,
   judgedSearch,
   lostSearch,
@@ -42,6 +43,21 @@ const swap = <T>(items: readonly T[], at: number, change: Partial<T>): T[] =>
 /** The sound arm's calls, the first slot after the recovery changed. */
 const calls = (change: Partial<ArmRecord['jobCalls'][number]>): ArmRecord['jobCalls'] =>
   refused.jobCalls.map((c) => (c.phase === 'recovered' && c.slot === 1 ? { ...c, ...change } : c));
+const CLEARED = 'breakers_are_cleared_only_by_a_call_that_works: fail';
+/** The sound arm's looks at the breaker of endpoint 1, those at one place changed. */
+const looks = (
+  place: string,
+  change: Partial<ArmRecord['breakers'][number]>,
+): Partial<ArmRecord> => {
+  const breakers = refused.breakers.map((b) =>
+    b.endpoint === 1 && b.before.failures > 0 && `${b.phase} ${b.slot} ${b.over}` === place
+      ? { ...b, ...change }
+      : b,
+  );
+  if (breakers.every((b, i) => b === refused.breakers[i])) throw new Error(`no look ${place}`);
+  return { breakers };
+};
+const OPEN = Date.parse('2026-12-23T15:46:00.000Z');
 const firstIn = (r: ArmRecord, phase: string) => r.reads.findIndex((o) => o.phase === phase);
 
 describe('the outage checks', () => {
@@ -145,12 +161,12 @@ describe('the outage checks', () => {
       { notices: swap(refused.notices, 2, { at: '2026-12-23T17:00:21.000Z' }) },
     ],
     [
-      'every_back_notice_follows_a_probe: fail',
+      ['every_back_notice_follows_a_probe: fail', CLEARED],
       'a "back" with no probe at all, as from a free record that answers',
       { jobCalls: control.jobCalls },
     ],
     [
-      'every_back_notice_follows_a_probe: fail',
+      ['every_back_notice_follows_a_probe: fail', CLEARED],
       'a "back" of one endpoint after a probe of the other',
       { jobCalls: calls({ heard: [PROBE], probed: [2] }) },
     ],
@@ -158,6 +174,32 @@ describe('the outage checks', () => {
       'every_back_notice_follows_a_probe: fail',
       'a "back" after probes that the server never heard',
       { jobCalls: calls({ heard: [] }) },
+    ],
+    [CLEARED, 'a count set back to 0', looks('outage 6 jobs', { after: counted(0) })],
+    [
+      CLEARED,
+      'a count set back to 0, and a failure counted after it',
+      looks('outage 6 jobs', { after: counted(1) }),
+    ],
+    [
+      CLEARED,
+      'a count that a failed search set back',
+      looks('outage 5 search', { after: counted(0) }),
+    ],
+    [
+      CLEARED,
+      'a failure counted after the probe that worked',
+      looks('recovered 1 jobs', { after: counted(1) }),
+    ],
+    [
+      CLEARED,
+      'a probe that worked and cleared nothing',
+      looks('recovered 1 jobs', { after: counted(2) }),
+    ],
+    [
+      CLEARED,
+      'an open window that is ended, its count left',
+      looks('outage 6 jobs', { before: { ...counted(2), openUntil: OPEN } }),
     ],
     [
       'the_health_job_ran_at_every_slot: fail',
@@ -198,6 +240,47 @@ describe('the outage checks', () => {
   ];
   it.each(cases)('%s, on %s', (expected, _on, change) => {
     expect(failing(armChecks(control, { ...refused, ...change }))).toEqual([expected].flat());
+  });
+
+  it('say what was done to a breaker, and while who was asking', () => {
+    const said = (change: Partial<ArmRecord>) =>
+      armChecks(control, { ...refused, ...change }).flatMap((c) => c.violations);
+    expect(said(looks('outage 6 jobs', { after: counted(0) }))).toEqual([
+      'endpoint 1, outage slot 6, nobody searching: its count went from 2 to 0, and no call had worked',
+    ]);
+    expect(said(looks('outage 5 search', { before: counted(3), after: counted(1) }))).toEqual([
+      'endpoint 1, outage slot 5, over a search: its count went from 3 to 1, and no call had worked',
+    ]);
+    expect(said(looks('recovered 1 jobs', { after: counted(1) }))).toEqual([
+      'endpoint 1, recovered slot 1, nobody searching: its count is 1 after a call that worked',
+    ]);
+    const open = { ...counted(2), openUntil: OPEN };
+    expect(said(looks('outage 6 jobs', { before: open }))).toEqual([
+      'endpoint 1, outage slot 6, nobody searching: its window was cleared or ends earlier, and no call had worked',
+    ]);
+  });
+
+  it('let a breaker count, open and open again in a search, and be cleared by one that works', () => {
+    const passes = (change: Partial<ArmRecord>) =>
+      expect(failing(armChecks(control, { ...refused, ...change }))).toEqual([]);
+    const open = (failures: number, at: number) => ({ ...counted(failures), openUntil: at });
+    passes(looks('outage 5 search', { before: counted(2), after: open(3, OPEN) }));
+    // The trial call after the window failed: the count goes on, and the window is a new one.
+    const again = open(4, OPEN + 900_000);
+    passes(looks('outage 5 search', { before: open(3, OPEN), after: again }));
+    passes(looks('recovered 1 jobs', { before: again, after: { ...again, ...counted(0) } }));
+    passes({
+      breakers: refused.breakers.map((b) =>
+        b.phase === 'recovered' && b.over === 'search' ? { ...b, before: counted(2) } : b,
+      ),
+    });
+  });
+
+  it('do not pass an arm in which no breaker ever stood at a failure', () => {
+    const none = refused.breakers.map((b) => ({ ...b, before: counted(0), after: counted(0) }));
+    expect(failing(armChecks(control, { ...refused, breakers: none }))).toEqual([
+      'breakers_are_cleared_only_by_a_call_that_works: not_measured',
+    ]);
   });
 
   it('fail on an alert of the control with no accepted time, and say whose it is', () => {
@@ -431,6 +514,24 @@ describe('the outage checks', () => {
       expect(outageVerdict({ ...report, requests: requestCheck([control, refused]) })).toBe('pass');
     });
 
+    it.each<[string, ArmRecord, Partial<Call>, string]>([
+      ['a counted failure in a hang', hang, { failed: [2] }, 'counted a call'],
+      ['an opened window in a hang', hang, { opened: [2] }, 'was opened by a call'],
+      ['a counted failure with the model up', control, { failed: [2] }, 'counted a call'],
+    ])(
+      'name %s for what it is, and not for a call that was not sent',
+      (_what, arm, more, cause) => {
+        const check = (calls: Call) => requestCheck([{ ...arm, jobCalls: [calls] }]).violations;
+        expect(check(at('outage', 3, 0, [], more))).toEqual([
+          `${arm.plan.arm}, outage slot 3: the breaker of endpoint 2 ${cause} that no person made`,
+        ]);
+        // A call that was sent is named first.
+        const sent = arm === hang ? 'a server that does not answer' : 'with the model up';
+        expect(check(at('outage', 3, 1, [2], more))).toEqual([expect.stringContaining(sent)]);
+        expect(check(at('outage', 3, 0, [2], more))).toEqual([expect.stringContaining(sent)]);
+      },
+    );
+
     it('look at what the jobs ask, and not at what a search does', () => {
       const other = { mode: 'up', request: 'GET /v1/other', count: 1 } as const;
       const asking = (phase: string) => ({ ...control, modelRequests: [{ ...other, phase }] });
@@ -589,6 +690,27 @@ describe('the drill itself, short', () => {
     expect(records.flatMap((r) => r.jobCalls.flatMap((c) => [c.failed, c.opened]).flat())).toEqual(
       [],
     );
+    // Each look at the planner's breaker in the 503: a failure a search, the window's trial call too,
+    // none for a probe that failed, and all of them cleared by the one that worked.
+    const seen = records[2]?.breakers.filter((b) => b.endpoint === records[2]?.endpoints[0]) ?? [];
+    expect(
+      seen.map((b) => `${b.phase} ${b.slot} ${b.over} ${b.before.failures} ${b.after.failures}`),
+    ).toEqual([
+      'before 0 jobs 0 0',
+      'outage 1 jobs 0 0',
+      'outage 1 search 0 1',
+      'outage 1 search 1 2',
+      'outage 1 search 2 3',
+      'outage 1 jobs 3 3',
+      'outage 2 jobs 3 3',
+      'outage 3 jobs 3 3',
+      'outage 4 jobs 3 3',
+      'outage 4 search 3 4',
+      'outage 4 jobs 4 4',
+      'outage 5 jobs 4 4',
+      'recovered 1 jobs 4 0',
+      'recovered 1 search 0 0',
+    ]);
     const [heard] = records[2]?.jobCalls.find((c) => c.slot === 2)?.heard ?? [];
     expect(heard).toMatchObject({ keyed: true, body: { model: MODEL, max_tokens: 16 } });
   }, 240_000);

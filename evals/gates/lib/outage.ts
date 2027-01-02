@@ -13,7 +13,7 @@ import {
   startModelServer,
 } from './model-server.ts';
 import { createShops, type Product, startEngine } from './shops.ts';
-import { type JobRunShot, openWorld, type SearchShot } from './world.ts';
+import { type BreakerShot, type JobRunShot, openWorld, type SearchShot } from './world.ts';
 
 const MINUTE = 60_000;
 const QUARTER = 15 * MINUTE;
@@ -169,11 +169,23 @@ export interface ArmRecord {
     readonly open: readonly number[];
     /**
      * The endpoints whose breaker counted a failed call, and those whose open window was set later,
-     * since the searches before the slot, or the slot before it where there are none. Nobody searches
-     * meanwhile.
+     * since the slot before it and while nobody searched.
      */
     readonly failed: readonly number[];
     readonly opened: readonly number[];
+  }[];
+  /**
+   * Every look at an endpoint's breaker beside the look before it, in order: as a slot's searches
+   * begin, after each of them, and two minutes after the slot. `over` is what went on between the
+   * two: a search, or only the server's jobs.
+   */
+  readonly breakers: readonly {
+    readonly phase: Phase;
+    readonly slot: number;
+    readonly over: 'jobs' | 'search';
+    readonly endpoint: number;
+    readonly before: BreakerShot;
+    readonly after: BreakerShot;
   }[];
 }
 
@@ -253,25 +265,39 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
 
     const jobCalls: ArmRecord['jobCalls'][number][] = [];
     let [heard, probed] = [0, 0];
-    let breakers = world.breakers();
+    const breakers: ArmRecord['breakers'][number][] = [];
+    let shots = world.breakers();
+    const lookAtBreakers = (phase: Phase, slot: number, over: 'jobs' | 'search') => {
+      const now = world.breakers();
+      for (const { endpoint, breaker: before } of shots) {
+        const after = now.find((s) => s.endpoint === endpoint)?.breaker;
+        if (after !== undefined) breakers.push({ phase, slot, over, endpoint, before, after });
+      }
+      shots = now;
+    };
     const noteJobCalls = (phase: Phase, slot: number, startsAt: number) => {
       const calls = model.requests.filter((r) => r.phase === 'jobs' && r.method === 'POST');
       const probes = world.probes();
-      const after = world.breakers();
-      const moved = (what: 'failures' | 'openUntil') =>
-        breakers
-          .filter((b) => after.some((a) => a.endpoint === b.endpoint && a[what] > b[what]))
-          .map((b) => b.endpoint);
+      const open = shots.filter((s) => s.breaker.openUntil > startsAt).map((s) => s.endpoint);
+      lookAtBreakers(phase, slot, 'jobs');
+      const over = breakers.filter(
+        (b) => b.over === 'jobs' && b.phase === phase && b.slot === slot,
+      );
+      /** Where one of these went up. A count that was cleared meanwhile still has its last failure. */
+      const moved = (...what: (keyof BreakerShot)[]) => [
+        ...new Set(
+          over.filter((b) => what.some((w) => b.after[w] > b.before[w])).map((b) => b.endpoint),
+        ),
+      ];
       jobCalls.push({
         phase,
         slot,
         heard: calls.slice(heard).map(({ keyed, body }) => ({ keyed, body })),
         probed: probes.slice(probed),
-        open: breakers.filter((b) => b.openUntil > startsAt).map((b) => b.endpoint),
-        failed: moved('failures'),
+        open,
+        failed: moved('failures', 'failedAt'),
         opened: moved('openUntil'),
       });
-      breakers = after;
       [heard, probed] = [calls.length, probes.length];
     };
 
@@ -308,9 +334,12 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       const before = slot(k) - BEFORE_SLOT_MS + late(k);
       await reach(before);
       const due = k > plan.slots ? 0 : (plan.searches.find((s) => s.beforeSlot === k)?.count ?? 0);
-      for (let i = 1; i <= due; i += 1) await search('outage', `before slot ${k}, no. ${i}`);
-      // What the searches did to the breakers is theirs; all that follows is the jobs' doing.
-      if (due > 0) breakers = world.breakers();
+      // What a search does to the breakers is its own; all that comes before and after is the jobs'.
+      if (due > 0) lookAtBreakers('outage', k, 'jobs');
+      for (let i = 1; i <= due; i += 1) {
+        await search('outage', `before slot ${k}, no. ${i}`);
+        lookAtBreakers('outage', k, 'search');
+      }
       if (clock.now() >= slot(k)) {
         throw new Error(
           `${plan.arm}: the searches before slot ${k} ran into it: too slow a machine`,
@@ -326,6 +355,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       else noteJobCalls('recovered', k - plan.slots, startsAt);
     }
     await search('recovered', 'after the last slot');
+    lookAtBreakers('recovered', plan.recoverySlots, 'search');
 
     const phaseOf = (at: string): Phase => {
       const t = Date.parse(at);
@@ -396,6 +426,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       errors: world.errors,
       modelRequests: [...seen.values()],
       jobCalls,
+      breakers,
     };
   } finally {
     for (const o of open.reverse()) await o.close();

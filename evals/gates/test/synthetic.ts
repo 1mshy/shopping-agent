@@ -124,6 +124,30 @@ const jobCalls = (...calls: ArmRecord['jobCalls']): ArmRecord['jobCalls'] =>
       },
   );
 
+type Look = ArmRecord['breakers'][number];
+/** A breaker with this many failures counted and no window, as a look finds it. */
+export const counted = (failures: number): Look['before'] => ({
+  failures,
+  failedAt: failures === 0 ? 0 : Date.parse('2026-12-23T15:41:00.000Z'),
+  openUntil: 0,
+});
+/** One look at both breakers, which the same was done to. */
+const look = (
+  phase: Look['phase'],
+  slot: number,
+  over: Look['over'],
+  before: number,
+  after: number,
+): Look[] =>
+  [1, 2].map((endpoint) => ({
+    phase,
+    slot,
+    over,
+    endpoint,
+    before: counted(before),
+    after: counted(after),
+  }));
+
 export const delivery = (of: string) => ({
   of,
   channel: 'in_app',
@@ -170,6 +194,7 @@ export const control: ArmRecord = {
     { phase: 'search', mode: 'up', request: 'POST /v1/messages', count: 4 },
   ],
   jobCalls: jobCalls(),
+  breakers: [],
 };
 
 const notice = (endpoint: number, word: 'down' | 'up', phase: 'outage' | 'recovered') => ({
@@ -215,4 +240,14 @@ export const refused: ArmRecord = {
     failed: [],
     opened: [],
   }),
+  // Two searches whose calls failed, and the probe that worked.
+  breakers: [
+    ...[1, 2, 3, 4, 5].flatMap((slot) => look('outage', slot, 'jobs', 0, 0)),
+    ...look('outage', 5, 'search', 0, 1),
+    ...look('outage', 5, 'search', 1, 2),
+    ...[5, 6, 7, 8].flatMap((slot) => look('outage', slot, 'jobs', 2, 2)),
+    ...look('recovered', 1, 'jobs', 2, 0),
+    ...look('recovered', 2, 'jobs', 0, 0),
+    ...look('recovered', 2, 'search', 0, 0),
+  ],
 };
