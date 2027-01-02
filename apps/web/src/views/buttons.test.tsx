@@ -4,7 +4,7 @@
 // focus on where it goes away with its result. Every button that sends something is in a table near the
 // end, and every form in the one after it: one press of Enter in a field sends it once (P2-W6).
 import type { WatchDetail, WatchListingView, WatchView } from '@agentic-dasher/shared';
-import { act, type ReactNode } from 'react';
+import { act, type ReactNode, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App.tsx';
@@ -19,7 +19,7 @@ import { sheet } from '../review/fixtures.ts';
 import { candidate, coverageRecord, message } from '../search/fixtures.ts';
 import type { SseMessage } from '../search/live.ts';
 import { t } from '../strings.ts';
-import { Button, Form, formatTime } from '../ui.tsx';
+import { Button, Form, formatTime, useFocusHeld } from '../ui.tsx';
 import { AlertsView } from './Alerts.tsx';
 import { type Channel, ChannelForm, ChannelRow } from './Channels.tsx';
 import { ConversationList, StartButton } from './chat/ConversationList.tsx';
@@ -413,6 +413,33 @@ describe('on the settings page', () => {
       await act(async () => letGo[1]?.());
       expect(field()).toBeNull();
       expect(focused()?.textContent).toBe(t.llm.sectionTitle);
+    },
+  );
+
+  it.each([
+    ['Remove: Tablet', false],
+    ['Remove: Tablet', true],
+    ['Remove it: Anthropic (Claude) for judging matches, model-two', true],
+  ])(
+    'the answer to “%s” takes nothing from a form that was sent after it (Tab on in it: %s)',
+    async (name, tab) => {
+      answers['DELETE /llm/endpoints/2'] = {};
+      answers['DELETE /channels/2'] = { channel: { ...channel(2, 'Tablet'), removedAt: AT } };
+      answers['PATCH /channels/1'] = { channel: channel(1, 'Phone') };
+      await press('Edit channel: Phone');
+      const removed = wait();
+      await press(name);
+      const field = (name: string) =>
+        document.querySelector(`li form input[name=${name}]`) as HTMLInputElement;
+      await tabTo(() => field('topic'));
+      const saved = wait();
+      await enter();
+      expect(sent('PATCH')).toHaveLength(1);
+      if (tab) await tabTo(() => field('priority'));
+      await removed();
+      expect(focused()).toBe(field(tab ? 'priority' : 'topic'));
+      await saved();
+      expect(focused()).toBe(named('Edit channel: Phone'));
     },
   );
 
@@ -819,6 +846,86 @@ describe('on a watch’s own page', () => {
     },
   );
 
+  /** Two listings; the second has a list of variants while it is followed. */
+  const pair = (one: object, two: object) =>
+    [
+      listing(1, { title: 'One', variant: red, ...one }),
+      listing(2, { title: 'Two', variant: red, ...two }),
+    ] as const;
+  const ONE = 'One, Red, shop.example.ca';
+  const TWO = 'Two, Red, shop.example.ca';
+  const choice = (id: number) => document.querySelector(`#variant-${id}`) as HTMLSelectElement;
+  const OUT = { role: 'excluded', alerts: null };
+
+  it.each([
+    ['was refused', undefined, { role: 'candidate' }],
+    ['was taken', {}, OUT],
+  ])(
+    '“Wrong match” of one listing %s, and its button stays: what goes of the next is not for it',
+    async (_what, answer, after) => {
+      await open(watch(), ...pair({ role: 'candidate' }, {}));
+      answers['POST /watches/7/listings/1/wrong-match'] = answer;
+      answers['POST /watches/7/listings/2/exclude'] = {};
+      if (answer !== undefined) now(watch(), ...pair(after, {}));
+      await press(`Wrong match: ${ONE}`);
+      expect(focused()).toBe(named(`Wrong match: ${ONE}`));
+      await tabTo(() => named(`Stop following: ${TWO}`));
+      const letGo = wait();
+      passed += 600;
+      await enter();
+      await tabTo(() => choice(2));
+      now(watch(), ...pair(after, OUT));
+      await letGo();
+      expect(choice(2)).toBeNull();
+      expect(focused()?.textContent).toBe('Two · Red');
+    },
+  );
+
+  it('one reading of the page that shows two listings done: the one pressed last has the focus', async () => {
+    await open(watch(), ...pair({ blocked: true }, { blocked: true }));
+    for (const id of [1, 2]) answers[`POST /watches/7/listings/${id}/unblock`] = {};
+    const first = wait();
+    await press(`Read it again: ${ONE}`);
+    await tabTo(() => named(`Read it again: ${TWO}`));
+    // Its answer comes, and the page is not read again yet.
+    let read = () => {};
+    const slow = new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    const real = fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/watches/7')) await slow;
+      return real(url, init);
+    });
+    await first();
+    passed += 600;
+    await enter();
+    expect(asked).toContain('POST /watches/7/listings/2/unblock');
+    now(watch(), ...pair({}, {}));
+    await act(async () => read());
+    expect(buttons().map((b) => b.textContent)).not.toContain('Read it again');
+    expect(focused()?.textContent).toBe('Two · Red');
+  });
+
+  it('a listing whose answer is still to come keeps what Tab went back to, also after another press', async () => {
+    await open(watch(), ...pair({ blocked: true }, {}));
+    answers['POST /watches/7/listings/1/unblock'] = {};
+    answers['POST /watches/7/listings/2/exclude'] = {};
+    const first = wait();
+    await press(`Read it again: ${ONE}`);
+    await tabTo(() => named(`Stop following: ${TWO}`));
+    const second = wait();
+    passed += 600;
+    await enter();
+    expect(sent('POST')).toHaveLength(2);
+    await tabTo(() => named(`Read it again: ${ONE}`));
+    now(watch(), ...pair({}, {}));
+    await first();
+    expect(buttons().map((b) => b.textContent)).not.toContain('Read it again');
+    expect(focused()?.textContent).toBe('One · Red');
+    await second();
+  });
+
   it('a listing that is done takes nothing from “Archive”, which was pressed after it', async () => {
     await open(watch(), listing(3, { blocked: true }));
     answers['POST /watches/7/listings/3/unblock'] = {};
@@ -1209,6 +1316,61 @@ describe('in a search and in the chat', () => {
     expect(buttons().length).toBeGreaterThan(1);
     expectTold();
     named('Dismiss: Suggestion B');
+  });
+});
+
+describe('a key in a field that Tab led to, and that goes with the answer', () => {
+  function Held({ field, gone }: { field: ReactNode; gone: boolean }) {
+    const to = useRef<HTMLHeadingElement>(null);
+    const hold = useFocusHeld(to);
+    return (
+      <>
+        <h2 ref={to} tabIndex={-1}>
+          Here
+        </h2>
+        {!gone && <Button onClick={hold}>Remove</Button>}
+        {!gone && field}
+      </>
+    );
+  }
+  const ARROWS = ['ArrowUp', 'ArrowDown'];
+  const ENDS = ['Home', 'End'];
+  const PAGES = ['PageUp', 'PageDown'];
+  // As measured in Chrome: what scrolls the page is a sign of having gone on. A select scrolls by none.
+  it.each<[string, ReactNode, string[]]>([
+    ['text', <input key="f" />, PAGES],
+    ['number', <input key="f" type="number" />, PAGES],
+    ['box of several lines', <textarea key="f" />, PAGES],
+    ['list', <select key="f" />, PAGES],
+    ['radio button', <input key="f" type="radio" />, [...PAGES, ...ENDS]],
+    ['checkbox', <input key="f" type="checkbox" />, [...PAGES, ...ENDS, ...ARROWS]],
+    ['file', <input key="f" type="file" />, [...PAGES, ...ENDS, ...ARROWS]],
+  ])('%s', async (_kind, field, leaving) => {
+    const left: string[] = [];
+    for (const key of [...PAGES, ...ENDS, ...ARROWS]) {
+      await show(<Held key={key} field={field} gone={false} />);
+      await press('Remove');
+      await tabTo(() => document.querySelector('input, textarea, select') as HTMLElement);
+      await act(async () => goesDown(key));
+      await show(<Held key={key} field={field} gone />);
+      if (focused() === document.body) left.push(key);
+      else expect(focused()?.textContent).toBe('Here');
+    }
+    expect(left).toEqual(leaving);
+  });
+
+  it('the checkbox of a channel, where an arrow key scrolls the page', async () => {
+    const withSecret = { ...channel(1, 'Phone'), hasSecret: true };
+    await show(<ChannelRow channel={withSecret} name="Phone" changed={() => {}} />);
+    await press('Edit channel: Phone');
+    answers['PATCH /channels/1'] = { channel: channel(1, 'Phone') };
+    const letGo = wait();
+    await press('Save: Phone');
+    await tabTo(() => document.querySelector('input[type=checkbox]') as HTMLInputElement);
+    await act(async () => goesDown('ArrowDown'));
+    await letGo();
+    expect(document.querySelector('form')).toBeNull();
+    expect(focused()).toBe(document.body);
   });
 });
 

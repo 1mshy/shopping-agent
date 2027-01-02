@@ -218,8 +218,16 @@ const LEAVING_KEYS: ReadonlySet<string> = new Set([
   ...['Tab', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'],
 ]);
 const SIGNS = ['click', 'pointerdown', 'wheel', 'touchmove', 'keydown', 'focusin'] as const;
-/** In a field these move within it. */
-const FIELD_KEYS: ReadonlySet<string> = new Set(['Home', 'End', 'ArrowUp', 'ArrowDown']);
+/**
+ * The fields in which a key does not scroll the page: in text, a number and a list the arrows, Home and
+ * End move within it; on a radio button the arrows alone. On a checkbox and a file they all scroll.
+ */
+const WRITTEN = 'select, textarea, input:not([type="checkbox"], [type="file"], [type="radio"])';
+const ARROWED = `${WRITTEN}, [type="radio"]`;
+const WITHIN: ReadonlyMap<string | null, string> = new Map([
+  ...[['Home', WRITTEN] as const, ['End', WRITTEN] as const],
+  ...[['ArrowUp', ARROWED] as const, ['ArrowDown', ARROWED] as const],
+]);
 let goneOn = false;
 /** It was by Tab that the person went on last. */
 let byTab = false;
@@ -235,7 +243,8 @@ function note(e: Event) {
   } else {
     const key = e.type === 'keydown' ? (e as Event & { key: string }).key : null;
     if (key !== null && !LEAVING_KEYS.has(key)) return;
-    if (key !== null && FIELD_KEYS.has(key) && at?.matches('input, select, textarea')) return;
+    const within = WITHIN.get(key);
+    if (within !== undefined && at?.matches(within)) return;
     goneOn = true;
     byTab = key === 'Tab';
     standsOn = null;
@@ -251,39 +260,55 @@ export const hasGoneOn = (): boolean => goneOn;
 
 const isGone = (at: Element) => !at.isConnected || at.matches(':disabled');
 
+/** What had the focus at each press whose answer may still take it away. */
+const holds = new Set<{ readonly at: Element; readonly late: boolean }>();
+
 /**
  * For a button that can go away with what it does. Called at the press, or before its answer is shown:
  * once what has the focus is gone or `disabled`, `to` gets it. Nothing is moved while it still stands,
  * nor once the person has gone on to something else, nor where the press gave the button no focus (a
  * mouse in Safari). Who went on by Tab stands on another control, and that can go with the same answer,
- * as one of the same row does: then `to` gets the focus too. Once the button itself has gone, its answer
- * is drawn, and what goes later is not for `to`.
+ * as one of the same row does: then `to` gets the focus too. Once the button itself is gone or
+ * `disabled`, what goes at a later drawing is not for `to`. Nor is, where the button stays and its
+ * answer has come, what goes after the next press for which this is called.
  */
 export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
-  const held = useRef<Element | null>(null);
-  /** Called at the answer, and the person had gone on: for the next drawing only. */
-  const late = useRef(false);
+  /** `late`: called at the answer, and the person had gone on: for the next drawing only. */
+  const held = useRef<{ readonly at: Element; readonly late: boolean } | null>(null);
+  const end = useCallback(() => {
+    if (held.current !== null) holds.delete(held.current);
+    held.current = null;
+  }, []);
   useEffect(() => {
     // The same listener is added to a document once only, however many views ask.
     for (const s of SIGNS) document.addEventListener(s, note, { capture: true, passive: true });
-  }, []);
+    return end;
+  }, [end]);
   // After every drawing: the button can go at a later one than the next.
   useEffect(() => {
-    const pressed = held.current;
-    if (pressed === null) return;
+    if (held.current === null || !holds.has(held.current)) return;
+    const { at: pressed, late } = held.current;
     const was = goneOn ? standsOn : pressed;
     const now = document.activeElement;
     const gone = was !== null && isGone(was);
-    const waits = goneOn ? !late.current && !isGone(pressed) : now === was;
+    const waits = goneOn ? !late && !isGone(pressed) : now === was;
     if (!gone && waits) return;
-    held.current = null;
+    end();
     if (gone && (now === was || now === null || now === document.body)) to.current?.focus();
   });
   return useCallback(() => {
-    const now = document.activeElement;
-    held.current = now === document.body ? null : now;
-    late.current = goneOn;
-  }, []);
+    end();
+    const at = document.activeElement;
+    // At a press only. An answer can come while the person is at another thing, and that is held on.
+    if (!goneOn) {
+      for (const h of holds) {
+        if (h.at !== at && h.at.getAttribute('aria-disabled') !== 'true') holds.delete(h);
+      }
+    }
+    if (at === null || at === document.body) return;
+    held.current = { at, late: goneOn };
+    holds.add(held.current);
+  }, [end]);
 }
 
 /**
