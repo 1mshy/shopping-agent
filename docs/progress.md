@@ -24,6 +24,8 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The recorder of model exchanges masked the user name after `/home/`, `/Users/` and `\Users\` as spelled there. It now does so in any letter case, with the separators escaped more than once or percent-encoded, and takes the whole of a name with spaces. More text that only looks like such a path is masked than before (`/users/...` in an address). Its check before a commit also looks for the home folder's name, which on Windows can differ from the user's.
 - Not covered: the run records of two labs (`lab/transport/run.ts`, `lab/directory-gate/run.ts`) hold the command line as typed. They go to the gitignored `lab/out/`.
 - **The lab's one retry was skipped on Windows for a connection that was reset**, which two of its three clients word otherwise there (`kind: ConnectionReset`, `(os error 10054)`). It is known now, before an answer and in the body, tested with each client against a server on loopback that resets. Node's own fetch gave `ECONNRESET` there already. The product's own client had it right. A connection closed without a reset is told differently by each client, on Windows at least, and is left as it was.
+- The three tests owed since P2-W4 are written, without a change to the app: a chip's refusal stays on a search that has ended; the page asks for the server's build when the code of the chat or of the review queue could not be loaded; and it hears the build's name from the answer that says why a stream was refused. Each was seen to fail on a break of what it guards (five breaks, each undone).
+- Not verified: none of this was run on macOS, and on Linux only CI will have run it.
 
 ### 2027-01-01 · The tests on a Windows machine (P2-T2)
 
