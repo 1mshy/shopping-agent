@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import { t } from '../strings.ts';
-import { Button, Message } from '../ui.tsx';
+import { Button, Form, Message } from '../ui.tsx';
 
 export function ChangePassword() {
   const [busy, setBusy] = useState(false);
@@ -34,7 +34,7 @@ export function ChangePassword() {
   return (
     <details className="card">
       <summary>{t.changePassword}</summary>
-      <form onSubmit={submit}>
+      <Form onSubmit={submit}>
         <label htmlFor="current-password">{t.currentPassword}</label>
         <input
           id="current-password"
@@ -58,7 +58,7 @@ export function ChangePassword() {
         </Button>
         <Message kind="error" text={error} />
         <Message kind="ok" text={saved ? t.passwordChanged : null} />
-      </form>
+      </Form>
     </details>
   );
 }

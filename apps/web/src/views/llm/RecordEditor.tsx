@@ -23,7 +23,7 @@ import {
   toRefusal,
 } from '../../llm/endpoints.ts';
 import { t, worded } from '../../strings.ts';
-import { Button } from '../../ui.tsx';
+import { Button, Form } from '../../ui.tsx';
 import { SaidList } from './EndpointForm.tsx';
 
 const l = t.llm;
@@ -123,7 +123,7 @@ export function RecordEditor({
   }
 
   return (
-    <form onSubmit={save} className="card llm-record">
+    <Form onSubmit={save} className="card llm-record">
       <h3>{l.pricesTitle}</h3>
       <p className="muted">{l.pricesHelp}</p>
       {PRICE_FIELDS.map(([k, name]) => (
@@ -190,6 +190,6 @@ export function RecordEditor({
           {busy ? t.saving : t.save}
         </Button>
       </div>
-    </form>
+    </Form>
   );
 }

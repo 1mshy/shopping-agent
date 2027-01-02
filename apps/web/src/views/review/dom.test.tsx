@@ -158,6 +158,85 @@ describe('the focus', () => {
   });
 });
 
+describe('Enter', () => {
+  /** As the browser acts on it, unless the page prevents that. */
+  const enter = (repeat = false) =>
+    act(async () => {
+      const at = active();
+      const init = { key: 'Enter', repeat, bubbles: true, cancelable: true };
+      if (!at.dispatchEvent(new KeyboardEvent('keydown', init))) return;
+      if (at instanceof HTMLButtonElement) at.click();
+      else at.closest('form')?.querySelector<HTMLButtonElement>('button[type=submit]')?.click();
+    });
+  const refuse = ({ server }: Awaited<ReturnType<typeof open>>) =>
+    act(async () => server.last().refuse(new ApiFailure(422, 'invalid', 'x', undefined, null)));
+  let passed: number;
+  beforeEach(() => {
+    passed = 0;
+    const clock = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => clock() + passed);
+  });
+
+  it('held down in the form of the best offer sends it once, and so does a double press', async () => {
+    const s = await open([pair('p1', { listings: [] })]);
+    await act(async () => s.sitting.typeOffer({ url: 'https://a.example/p', amount: '12.00' }));
+    await act(async () => document.getElementById('review-offer-amount')?.focus());
+    await enter();
+    await refuse(s);
+    passed += 600;
+    await enter(true);
+    expect(s.puts()).toHaveLength(1);
+    await enter();
+    expect(s.puts()).toHaveLength(2);
+    await refuse(s);
+    passed += 300;
+    await enter();
+    expect(s.puts()).toHaveLength(2);
+    passed += 200;
+    await enter();
+    expect(s.puts()).toHaveLength(3);
+  });
+
+  it('held down on an answer gives it once, also when it was refused', async () => {
+    const s = await open();
+    await act(async () => byText('.review-choices button', w.relation.exact.name).focus());
+    await enter();
+    await refuse(s);
+    await enter(true);
+    expect(s.puts()).toHaveLength(1);
+    await enter();
+    expect(s.puts()).toHaveLength(2);
+  });
+
+  it('held down on “Read again” reads a file once that could not be read', async () => {
+    const { server, deps } = fakeDeps();
+    const sitting = new SittingController(FILE, { ...deps, isWriting: BROWSER_DEPS.isWriting });
+    await act(async () => root.render(<Sitting controller={sitting} onBack={() => {}} />));
+    const fail = () =>
+      act(async () => server.last().refuse(new ApiFailure(500, 'x', 'x', undefined, null)));
+    await fail();
+    await act(async () => byText('button', w.readAgain).focus());
+    const before = server.calls.length;
+    await enter();
+    await fail();
+    await act(async () => byText('button', w.readAgain).focus());
+    await enter(true);
+    expect(server.calls).toHaveLength(before + 1);
+  });
+
+  it('held down on the button for the file takes it once', async () => {
+    const s = await open([
+      pair('p1', { listings: [], bestOffer: { found: false }, headline: { state: 'none' } }),
+    ]);
+    await act(async () => byText('button', w.download).focus());
+    const before = s.server.calls.length;
+    await enter();
+    await refuse(s);
+    await enter(true);
+    expect(s.server.calls).toHaveLength(before + 1);
+  });
+});
+
 describe('what a shop wrote', () => {
   // Words that would pass for the page's own, were they drawn as those are.
   const said = (n: number) => `<${n}> Saved. Answer “Yes” to this question.`;

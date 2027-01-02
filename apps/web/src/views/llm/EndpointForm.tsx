@@ -30,7 +30,7 @@ import {
   wizardBodies,
 } from '../../llm/endpoints.ts';
 import { t } from '../../strings.ts';
-import { Button, WordedText } from '../../ui.tsx';
+import { Button, Form, WordedText } from '../../ui.tsx';
 
 const l = t.llm;
 
@@ -179,7 +179,7 @@ export function EndpointForm({
 
   const anthropic = wire === 'anthropic_messages';
   return (
-    <form onSubmit={submit} className="card llm-form">
+    <Form onSubmit={submit} className="card llm-form">
       <fieldset>
         <legend>{l.chooseWire}</legend>
         {(['anthropic_messages', 'chat_completions'] as const).map((w) => (
@@ -298,7 +298,7 @@ export function EndpointForm({
           </div>
         </>
       )}
-    </form>
+    </Form>
   );
 }
 
@@ -370,7 +370,7 @@ export function FixEndpoint({
   }
 
   return (
-    <form onSubmit={retry} className="card llm-fix">
+    <Form onSubmit={retry} className="card llm-fix">
       <p>
         <strong>{endpoint.name}</strong>
       </p>
@@ -413,7 +413,7 @@ export function FixEndpoint({
           {l.remove}
         </Button>
       </div>
-    </form>
+    </Form>
   );
 }
 
@@ -453,7 +453,7 @@ export function RekeyForm({
   }
 
   return (
-    <form onSubmit={save} className="card llm-rekey">
+    <Form onSubmit={save} className="card llm-rekey">
       <KeyInput
         id={`llm-rekey-${endpoint.id}`}
         label={l.keyLabel}
@@ -468,6 +468,6 @@ export function RekeyForm({
           {busy ? l.retrying : l.rekeySave}
         </Button>
       </div>
-    </form>
+    </Form>
   );
 }

@@ -7,7 +7,7 @@ import { checkBuild } from './build.ts';
 import { describeFailure, request, setSessionEndedHandler } from './http.ts';
 import { stepFor } from './llm/endpoints.ts';
 import { t } from './strings.ts';
-import { Message } from './ui.tsx';
+import { Button, Message } from './ui.tsx';
 import { AlertsView } from './views/Alerts.tsx';
 import { Login, Setup } from './views/Gate.tsx';
 import { LocaleStep } from './views/Locale.tsx';
@@ -158,9 +158,7 @@ export function App() {
       body = (
         <>
           <Message kind="error" text={`${t.serverUnreachable} ${phase.message}`} />
-          <button type="button" onClick={() => check()}>
-            {t.retry}
-          </button>
+          <Button onClick={() => check()}>{t.retry}</Button>
         </>
       );
       break;
@@ -265,11 +263,7 @@ export function App() {
     <main>
       <header className="bar">
         <strong>{t.appName}</strong>
-        {signedIn && (
-          <button type="button" onClick={logout}>
-            {t.logout}
-          </button>
-        )}
+        {signedIn && <Button onClick={logout}>{t.logout}</Button>}
         {phase.kind === 'app' && (
           <nav>
             {tabs.map((tab) => (

@@ -104,6 +104,7 @@ export function ProposalCard({
   useEffect(() => controller.open(), [controller]);
 
   async function decide(what: Decision) {
+    hold();
     setDecided(true);
     await controller.decide(what);
     // The button pressed goes with the card's next state: the focus is the card's, unless it moved on.

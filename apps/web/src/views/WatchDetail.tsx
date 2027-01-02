@@ -38,6 +38,7 @@ import { t, worded } from '../strings.ts';
 import {
   Button,
   ExternalLink,
+  Form,
   formatTime,
   isHttpUrl,
   Message,
@@ -236,7 +237,7 @@ export function Rules({
   }
 
   return (
-    <form className="card" onSubmit={submit}>
+    <Form className="card" onSubmit={submit}>
       <h2>{t.rulesTitle}</h2>
       <label htmlFor="drop">{t.dropLabel}</label>
       <input
@@ -278,7 +279,7 @@ export function Rules({
           {busy ? t.saving : t.save}
         </Button>
       </div>
-    </form>
+    </Form>
   );
 }
 
@@ -430,7 +431,7 @@ function VariantLine({
         <p className="muted">{t.defaultVariantHint}</p>
       )}
       {variant.choices.length > 0 && listing.role === 'tracked' && !archived && (
-        <form onSubmit={switchTo}>
+        <Form onSubmit={switchTo}>
           <label htmlFor={id}>{t.otherVariant}</label>
           <select id={id} value={key} onChange={(e) => setKey(e.target.value)}>
             <option value="">{t.chooseVariant}</option>
@@ -445,7 +446,7 @@ function VariantLine({
               {t.trackVariant}
             </Button>
           </div>
-        </form>
+        </Form>
       )}
       <Message kind="error" text={error} />
     </div>
