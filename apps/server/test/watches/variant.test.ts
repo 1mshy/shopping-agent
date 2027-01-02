@@ -229,6 +229,39 @@ describe('intake stores only what selects a variant', () => {
     expect(
       identityOf(db, { watch, link, listing, store, versions: CODE_ONLY_VERSIONS }),
     ).toMatchObject({ confirmed: false, markedWrong: true });
+    // And it reads: the row's options are not sent.
+    const page = ld({
+      '@type': 'Product',
+      name: 'Widget',
+      offers: { price: '9', priceCurrency: 'CAD' },
+    });
+    const result = await readStored(url, answering(page, url));
+    expect(result.kind === 'read' && result.read.sticker).toBe(900);
+  });
+
+  it('a word that is tracking with one value only is an option with any other', async () => {
+    const colours = ['Blue', 'Red'].map((color, i) => ({
+      '@type': 'Product',
+      sku: `T-${color}`,
+      color,
+      offers: { price: `${i + 1}0.00`, priceCurrency: 'CAD', availability: 'InStock' },
+    }));
+    const page = ld({
+      '@type': 'ProductGroup',
+      name: 'Tee',
+      variesBy: 'https://schema.org/color',
+      hasVariant: colours,
+    });
+    const outcome = async (value: string) => {
+      const url = `${PAGE}?athena=${value}`;
+      await watchOf(url);
+      const result = await readStored(url, answering(page, url));
+      return result.kind === 'read' ? result.read.sticker : result.reason;
+    };
+    // Walmart's: the plain product, the cheapest.
+    expect(await outcome('true')).toBe(1000);
+    // A choice under a name the page does not use: refused, never the cheapest in its place.
+    expect(await outcome('Red')).toBe('variant_not_found');
   });
 
   it('a link with ?variant= selects at least what its URL selects: offers named only by SKU', async () => {

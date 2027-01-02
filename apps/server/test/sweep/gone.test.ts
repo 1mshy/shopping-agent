@@ -241,6 +241,7 @@ describe('the gone signal of one failed read', () => {
       // Any other parameter that differs names another page (the third review).
       `${own}?variant=1`,
       `${own}?conditionGroupCode=2`,
+      `${own}?athena=Red`,
     ]) {
       expect(
         goneSignal(notFound, seen(null, { url: own, marketPrefix: '/en-ca', ...at(other) })),
