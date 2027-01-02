@@ -10,7 +10,7 @@ import { isTrackingParameter, listingKey } from '@agentic-dasher/core';
  * Bumped when what `pageKey` folds changes, a name added to `isTrackingParameter` included: labels
  * are of units, and the units are named by this key. The report prints it.
  */
-export const PAGE_KEY_VERSION = 2;
+export const PAGE_KEY_VERSION = 3;
 
 /** A Shopify product under a collection, after its market prefix if any (`/en-ca`). */
 const IN_COLLECTION = /^((?:\/[a-z]{2}(?:-[a-z]{2})?)?)\/collections\/[^/]+(\/products\/[^/]+)$/i;

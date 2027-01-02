@@ -27,6 +27,27 @@ const NAMES: ReadonlySet<string> = new Set([
   'ref',
   'ref_',
   'tag',
+  // Bing's session id, on the links of its results.
+  'msockid',
+  // Shopify's Catalog: the attribution it documents for its links.
+  '_gsid',
+  'shcgid',
+  'shclid',
+  // Walmart: the carousel, badge and advertisement a link was followed from. Named one by one: a
+  // parameter that only starts with "ath" can be an option. What picks a condition, a seller or an
+  // offer there (`conditionGroupCode`, `selectedSellerId`, `selectedOfferId`) is never listed.
+  'adsredirect',
+  'athasset',
+  'athancid',
+  'athbdg',
+  'athcgid',
+  'athcpid',
+  'athena',
+  'athguid',
+  'athieid',
+  'athpgid',
+  'athstid',
+  'athznid',
   // Shopify search and recommendation tracking.
   '_pos',
   '_sid',
