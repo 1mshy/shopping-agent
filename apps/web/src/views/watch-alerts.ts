@@ -45,13 +45,13 @@ function saysNow(condition: string): string {
   return notNew(condition.startsWith('used') ? 'used' : condition);
 }
 
-/** The drops that the watch's rule finds and does not tell, a sentence for each listing. */
+/** The drops that the watch's rule finds and does not tell: a sentence for each listing, then what to do. */
 function dropsNotTold(listings: readonly Followed[]): string | null {
   const money = (m: Money) => formatMoney(m.amountMinor, m.currency);
   const said = listings.flatMap(({ storeHost, condition, dropNotTold: drop }) =>
     drop ? [t.dropNotTold(storeHost, money(drop.price), money(drop.from), saysNow(condition))] : [],
   );
-  return said.length === 0 ? null : said.join(' ');
+  return said.length === 0 ? null : [...said, t.dropNotToldNext].join(' ');
 }
 
 /** What the top of a watch's page says; null for a watch that can alert and kept no drop back. */
