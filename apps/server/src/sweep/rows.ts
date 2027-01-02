@@ -89,8 +89,9 @@ export function selectorOf(
  * The failed checks a read may count towards giving up the person's currency (S§5.2 "Currency
  * steering"). None for a listing read without some of its stored options (`optionsOf`): its checks
  * failed for those options, which says nothing of the shop's currencies. It so never gives up while it
- * has no pin and no currency: a shop that refuses the steering itself leaves it unread, never in
- * another currency. The back-off and the count shown go by `consecutive_errors` itself.
+ * has no pin and no currency: a shop that refuses the steering itself, or its product endpoint,
+ * leaves it unread, never in another currency. The back-off and the count shown go by
+ * `consecutive_errors` itself.
  */
 export function steeringFailuresOf(
   listing: Pick<ListingRow, 'variant' | 'variantPin' | 'urlCanonical' | 'consecutiveErrors'>,

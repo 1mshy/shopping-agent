@@ -18,7 +18,13 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readHints, storefrontOf } from '../../src/search/store.ts';
 import { notNewOf } from '../../src/sweep/condition.ts';
-import { askedOf, CODE_ONLY_VERSIONS, identityOf } from '../../src/sweep/identity.ts';
+import {
+  askedOf,
+  CODE_ONLY_VERSIONS,
+  identityOf,
+  listingIdentityOf,
+  PINNED_VARIANT,
+} from '../../src/sweep/identity.ts';
 import { checkListing } from '../../src/sweep/index.ts';
 import { selectorOf } from '../../src/sweep/rows.ts';
 import {
@@ -346,6 +352,18 @@ describe('the matcher reads such a row as it is read: without those options', ()
     expect(judged.identity()).toMatchObject({ confirmed: true, by: 'model' });
     await readAs(judged.id, null);
     expect(judged.identity()).toMatchObject({ confirmed: true, by: 'model' });
+  });
+
+  it('the key of its verdicts holds them also once a variant is pinned', () => {
+    const listing = listingRow(tmp.db, stored(url, older));
+    const store = listing && storeRow(tmp.db, listing.storeId);
+    if (!listing || !store) throw new Error('rows missing');
+    const pin = { by: 'default', key: 'sku:A1', selector: { sku: 'A1' }, label: 'A1' } as const;
+    expect(listingIdentityOf(listing, store).variant).toEqual(older);
+    expect(listingIdentityOf({ ...listing, variantPin: pin }, store).variant).toEqual({
+      ...older,
+      [PINNED_VARIANT]: 'sku:A1',
+    });
   });
 
   it('a word in them does not make the goods refurbished', () => {
