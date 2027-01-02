@@ -729,11 +729,33 @@ describe('while the search runs', () => {
     // Ended by the stored run, and its log not here to its end: how this read ended is not known.
     const unfollowed = { text: 'not known: this page did not follow it to its end', code: null };
     expect(states(board({ live: at, run: failed }))).toEqual([unfollowed, priced]);
-    expect(states(board({ live: at, run: { ...failed, status: 'running' } }))).toEqual([
-      { text: 'reading…', code: null },
-      priced,
-    ]);
+    // While the page still takes its log in, that is on its way.
+    const loading = { text: 'loading…', code: null };
+    expect(states(board({ live: at, run: failed, following: true }))).toEqual([loading, priced]);
+    for (const following of [true, false]) {
+      const going = { live: at, run: { ...failed, status: 'running' as const }, following };
+      expect(states(board(going))).toEqual([{ text: 'reading…', code: null }, priced]);
+    }
   });
+
+  // Its last events could not be written, and its end was, alone: the read may well have ended.
+  it.each(['completed', 'cancelled'] as const)(
+    'does not say of a page of a %s search that it was not finished (P2-W4e)',
+    (status) => {
+      const text = (input: Partial<BoardInput>) => board(input).reads.map((r) => r.state.text);
+      const ranked = { ...run({ exact: [row(1, 40_000)] }), status };
+      const ended = live([reading('a.example.ca')], status);
+      const unrecorded = ['not known: how it ended was not recorded'];
+      expect(text({ live: ended, run: ranked })).toEqual(unrecorded);
+      expect(text({ live: ended })).toEqual(unrecorded);
+      expect(text({ live: ended, following: true })).toEqual(unrecorded);
+      const open = live([reading('a.example.ca')], null);
+      expect(text({ live: open, run: ranked, following: true })).toEqual(['loading…']);
+      expect(text({ live: open, run: ranked })).toEqual([
+        'not known: this page did not follow it to its end',
+      ]);
+    },
+  );
 });
 
 describe('the coverage strip', () => {

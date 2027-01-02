@@ -110,6 +110,21 @@ it('an end it cannot read is an end', async () => {
   expect(progress()).toBe(s.progressEnded.completed);
 });
 
+it('a search that is over, opened: its pages are loading until its log is here (P2-W4e)', async () => {
+  const pages = () => document.querySelector('ul.reads')?.textContent;
+  status = 'completed';
+  await act(async () =>
+    root.render(
+      <RunView key="again" id={12} onOpen={() => {}} onBack={() => {}} onMarketNotSet={() => {}} />,
+    ),
+  );
+  await send(message(1, 'block', { blockId: 1, block: reading('one.example.ca') }));
+  expect(progress()).toBe(s.progressEnded.completed);
+  expect(pages()).toBe('one.example.ca: loading…');
+  await send(end(2));
+  expect(pages()).toBe('one.example.ca: not known: how it ended was not recorded');
+});
+
 it('follows again on one stream', async () => {
   await send(unreadable);
   await press(s.followAgain);
