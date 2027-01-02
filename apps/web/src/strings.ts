@@ -609,6 +609,11 @@ export const t = {
       cut: 'cut off by the time limit or a cancel',
       failed: 'the page could not be fetched',
     } as Record<string, string>,
+    /** Of a read, and of a model step, that was cut, where the record of the search tells by what. */
+    cutBy: {
+      cancel: 'stopped by the cancel',
+      deadline: 'cut off by the time limit',
+    },
     /** Of a read that was going on when the page lost the live view. */
     readUnfollowed: 'not known: this page did not follow it to its end',
     /** Why a read failed, by its reason (packages/shared `STORE_READ_FAILURES`). */
