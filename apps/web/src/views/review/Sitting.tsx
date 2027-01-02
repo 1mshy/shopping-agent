@@ -7,7 +7,7 @@ import { type Action, actionOf } from '../../review/keys.ts';
 import { isFree, type SittingController } from '../../review/sitting.ts';
 import { pairOf, valueAt } from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
-import { Message, useEnterOnce } from '../../ui.tsx';
+import { Button, Message, useEnterOnce } from '../../ui.tsx';
 import { Card, HEADING } from './Card.tsx';
 import { FILE_HEADING, FileBox } from './FileBox.tsx';
 import { showQuestion, writeOn } from './look.ts';
@@ -146,9 +146,7 @@ export function Sitting({
         <Message kind="error" text={state.loadError} />
         {state.loading && <p className="muted">{w.loading}</p>}
         {state.loadError !== null && (
-          <button type="button" onClick={() => void controller.load()}>
-            {w.readAgain}
-          </button>
+          <Button onClick={() => void controller.load()}>{w.readAgain}</Button>
         )}
       </section>
     );

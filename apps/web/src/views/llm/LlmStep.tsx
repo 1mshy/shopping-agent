@@ -88,9 +88,9 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
       <SaidList said={passed ? [...said, ...missingSaid(missing)] : said} nth={answers} />
       {passed ? (
         <div className="actions">
-          <button type="button" className="primary" onClick={onDone}>
+          <Button className="primary" onClick={onDone}>
             {l.continue}
-          </button>
+          </Button>
         </div>
       ) : (
         // While a saved-off endpoint waits to be fixed or removed, it is the form on screen.

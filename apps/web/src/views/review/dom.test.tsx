@@ -208,6 +208,22 @@ describe('Enter', () => {
     expect(s.puts()).toHaveLength(2);
   });
 
+  it('held down on “Read again” reads a file once that could not be read', async () => {
+    const { server, deps } = fakeDeps();
+    const sitting = new SittingController(FILE, { ...deps, isWriting: BROWSER_DEPS.isWriting });
+    await act(async () => root.render(<Sitting controller={sitting} onBack={() => {}} />));
+    const fail = () =>
+      act(async () => server.last().refuse(new ApiFailure(500, 'x', 'x', undefined, null)));
+    await fail();
+    await act(async () => byText('button', w.readAgain).focus());
+    const before = server.calls.length;
+    await enter();
+    await fail();
+    await act(async () => byText('button', w.readAgain).focus());
+    await enter(true);
+    expect(server.calls).toHaveLength(before + 1);
+  });
+
   it('held down on the button for the file takes it once', async () => {
     const s = await open([
       pair('p1', { listings: [], bestOffer: { found: false }, headline: { state: 'none' } }),
