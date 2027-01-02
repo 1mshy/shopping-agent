@@ -88,10 +88,15 @@ hear. In `error_503` the free record tells nothing apart: it is answered in the 
 arm or during `hang`, on one before the "down" or after the "back", on a second for an endpoint at one
 slot, on one that no run row holds, and on one to an endpoint whose breaker is open. It reads each
 call as the server heard it: the stored key and model, no tools, thinking off, at most 16 output
-tokens. And it fails when a breaker has counted a failure over one of the slots 1 to 5, when nobody
-searches: a probe that fails is not to be counted. In `error_503` a probe is sent and fails at every slot after the
-"down" but slot 5, where the second searches have just opened the breakers, and the arm shows that
-none of them brings a "back" before the server answers again.
+tokens. In `error_503` a probe is sent and fails at every slot after the "down" but slot 5, where the
+second searches have just opened the breakers, and the arm shows that none of them brings a "back"
+before the server answers again.
+
+The same check fails when a breaker's count stands higher, or its open window ends later, than before
+the slot, while nobody searched: a probe that fails is not to be counted, nor to hold back a person's calls. The
+breakers are read when the searches before a slot have ended and again two minutes after the slot, at
+every slot. So that a slot's health run cannot fall among the searches, they begin three minutes before
+it; a run in which they still reach it stops with an error and gives no verdict.
 
 While it answers, the scripted server refuses a key that is not the stored one (401) and a model it
 does not have (404).
@@ -111,8 +116,11 @@ What it does not show:
   instead (control and `refused`, five slots and one of recovery), after a jumped baseline.
 - **A failure other than a 503.** No other failed answer is played: a "back" after a 401, a 404, a 429
   or a probe that timed out would not be seen here (`apps/server/test/llm` has such cases).
-- **A failure counted late.** From slot 6 on the breakers are read only after the health run, so a
-  failed probe counted there is not seen, and "open" is as that run left it.
+- **What moved a breaker.** Its count and its window are compared before and after a slot. One that was
+  moved and put back between the two looks, or moved while a search ran, is not seen. Nor is a count
+  that was set back to 0, whether or not a failure was counted after it: a product whose failed probe
+  closes the breaker passes, and so does one that counts a failure just after the probe that worked.
+  Nor is a move between the look after one slot and the searches before the next.
 - **An outage of a part.** Both endpoints go down and come back at the same slot. One that fails later
   than the other, or stays down longer, is told after an hour (S§5.7); the drill has no such arm
   (`apps/server/test/llm/health-outage.test.ts` has the cases).
