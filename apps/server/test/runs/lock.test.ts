@@ -7,6 +7,7 @@ import { FakeAdapter, fakeReply } from '@agentic-dasher/llm/testing';
 import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RUN_LOCK_WAIT_MS, RunsProcess, type SqliteRunStore } from '../../src/runs/index.ts';
+import { briefly } from '../../src/runs/tx.ts';
 import {
   agentOptions,
   callEcho,
@@ -84,6 +85,19 @@ describe('a run-record write under a lock another connection holds', () => {
     });
     const longest = Math.max(...writes.map((w) => w.ms));
     process.stdout.write(`longest block under a held lock: ${Math.round(longest)} ms\n`);
+  });
+
+  it('does not wait at all when asked not to, and restores the busy timeout (P2-W4d)', () => {
+    const write = () => briefly(db, () => db.exec('CREATE TABLE t (x)'), 0);
+    locker.exec('BEGIN IMMEDIATE');
+    const tries = [timed(write), timed(write), timed(write)];
+    locker.exec('ROLLBACK');
+    for (const t of tries) expect(t.error).toBeInstanceOf(RunStoreBusyError);
+    // A wait would be in each of them; a slow moment of the machine is not.
+    expect(Math.min(...tries.map((t) => t.ms))).toBeLessThan(100);
+    expect(busyTimeout(db)).toBe(5000);
+    expect(timed(write).error).toBeNull();
+    expect(busyTimeout(db)).toBe(5000);
   });
 
   it('loses nothing of a run: the recorder writes what waited once the lock is free', async () => {

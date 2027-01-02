@@ -310,7 +310,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
     w = new World();
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
     w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
-    const { post } = setup();
+    const { post, get } = setup();
     const id = await started(await post('/search', { input: 'Widget Pro' }));
     await w.advance(SEC);
     const stranger = await post(`/search/${id}/cancel`, {}, 2);
@@ -319,7 +319,15 @@ describe('the search routes (S§5.6, S§5.12)', () => {
     const first = await post(`/search/${id}/cancel`, {});
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({ ok: true, status: 'running' });
+    // The run shows when it was asked to stop, before it has ended and after (P2-W4d).
+    const at = w.clock.iso;
+    w.readOnly(true);
+    await w.advance(50);
+    expect(await (await get(`/search/${id}`)).json()).toMatchObject({ cancelRequestedAt: at });
+    expect(w.run(id)).toMatchObject({ status: 'running', endedAt: null, cancelRequestedAt: at });
+    w.readOnly(false);
     await w.finish(id);
+    expect(w.run(id)?.cancelRequestedAt).toBe(at);
     const again = await post(`/search/${id}/cancel`, {});
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({ ok: false, status: 'cancelled' });

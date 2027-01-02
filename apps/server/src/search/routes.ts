@@ -218,7 +218,7 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
     .post('/search/:id/cancel', (c) => {
       const own = owned(c);
       if (own === null) return refuse(c, 'not_found');
-      const { ok, status } = search.cancel(own.id);
+      const { ok, status } = search.cancel(own.id, { askedByPerson: true });
       return c.json({ ok, status } satisfies CancelSearchResponse);
     })
     .post('/search/:id/refine', async (c) => {

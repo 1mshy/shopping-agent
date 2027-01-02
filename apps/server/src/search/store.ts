@@ -41,7 +41,7 @@ import {
   selectorOf,
   statedBy,
 } from '../sweep/rows.ts';
-import { type EventLog, endAbandoned } from './events.ts';
+import { type EventLog, endAbandoned, loggedCoverage } from './events.ts';
 import type { SearchRunView, StoredResult } from './types.ts';
 
 const run = schema.searchRun;
@@ -119,6 +119,26 @@ export function updateOpenRun(
 }
 
 /**
+ * When a running search that a person cancels was asked to stop, stored before its end is (P2-W4d),
+ * so that it outlives the process. The first time stays. Best effort, and the one write here that
+ * does not wait for the lock: where the database is busy or refuses it, the end writes it.
+ */
+export function storeCancel(db: Database, id: number, at: string): void {
+  const write = () => {
+    db.orm
+      .update(run)
+      .set({ cancelRequestedAt: at })
+      .where(and(eq(run.id, id), isNull(run.endedAt), isNull(run.cancelRequestedAt)))
+      .run();
+  };
+  try {
+    briefly(db, write, 0);
+  } catch {
+    // The end writes it.
+  }
+}
+
+/**
  * Ends a run: its row and its progress log's `end`, in one transaction. First with the events
  * still pending; when those cannot be written for a reason other than a locked database, the
  * `end` alone, numbered after the last event the database holds (as `endAbandoned` does), with
@@ -166,7 +186,9 @@ export function finishRun(
 
 /**
  * At boot: every run still open was left by a process that died (one process runs searches). Each
- * ends `failed`, saying so, keeping the coverage it saved, with an `end` after its events.
+ * ends `failed`, saying so, keeping the coverage it saved, with an `end` after its events. One whose
+ * cancel is stored keeps that time, and takes the coverage its log holds, which says what the cancel
+ * stopped. Not one without: a shutdown, or the chat, stops a search as a person's cancel does.
  */
 export function recoverRuns(db: Database, at: string, skip: ReadonlySet<number>): number {
   return briefly(db, () => {
@@ -177,7 +199,9 @@ export function recoverRuns(db: Database, at: string, skip: ReadonlySet<number>)
       .all()
       .filter((r) => !skip.has(r.id));
     for (const r of open) {
-      const coverage = (r.coverage as CoverageRecord | null) ?? { sources: [] };
+      const cancelAt = r.cancelRequestedAt;
+      const logged = cancelAt === null ? null : loggedCoverage(db, r.id);
+      const coverage = (r.coverage as CoverageRecord | null) ?? logged ?? { sources: [] };
       const result: StoredResult = {
         kind: 'failed',
         code: 'interrupted',
@@ -190,7 +214,8 @@ export function recoverRuns(db: Database, at: string, skip: ReadonlySet<number>)
           status: 'failed',
           coverage,
           result,
-          endedAt: at < (r.createdAt ?? at) ? r.createdAt : at,
+          // Not before its start or its cancel, where the clock was set back since.
+          endedAt: [r.createdAt ?? at, cancelAt ?? at].reduce((a, b) => (a < b ? b : a), at),
         })
         .where(eq(run.id, r.id))
         .run();
