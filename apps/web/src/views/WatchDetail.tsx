@@ -26,6 +26,7 @@ import {
   sortListings,
   takenText,
   trustPoints,
+  versionAdvice,
 } from '../listing-view.ts';
 import {
   basisPointsToPercent,
@@ -584,6 +585,7 @@ export function ListingCard({
   const goneRun = goneRunText(listing, formatTime);
   const noAlert = noAlertHere(listing, watch);
   const refused = refusedText(listing, watch);
+  const advice = versionAdvice(listing, watch);
   return (
     <article className={listing.role === 'excluded' ? 'card past' : 'card'}>
       <h3 ref={headingRef} tabIndex={-1}>
@@ -625,6 +627,7 @@ export function ListingCard({
       {held !== null && <p className="msg warn">{held}</p>}
       {noAlert !== null && <p className="msg warn">{noAlert}</p>}
       <TrustPointsList reasons={listing.trustReasons ?? []} />
+      {advice !== null && <p>{advice}</p>}
       <VariantLine
         watchId={watchId}
         listing={listing}

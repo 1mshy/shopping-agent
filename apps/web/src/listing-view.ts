@@ -163,6 +163,23 @@ export function refusedText(
 }
 
 /**
+ * What helps where the last read found no version that is surely the one followed (S§5.2): to choose it on
+ * the card, where that read saw the variants the card offers (an older read's can be gone), else at the
+ * link. Null for any other failure, and where nobody follows the listing or nothing is read for it.
+ */
+export function versionAdvice(
+  l: Pick<WatchListingView, 'role' | 'lastError' | 'lastReadAt' | 'variant'>,
+  watch: Pick<WatchView, 'status'>,
+): string | null {
+  if (l.role !== 'tracked' || watch.status !== 'active') return null;
+  if (l.lastError !== 'variant_not_found') return null;
+  const offered = l.variant !== null && l.variant.choices.length > 0;
+  return offered && l.variant.seenAt === l.lastReadAt
+    ? t.versionAdvice.choose
+    : t.versionAdvice.open;
+}
+
+/**
  * What goes with the button "This is still my product" (S§5.8 "Another product at the listing's
  * address"): the number the last read was refused for, which the press sends back, and the words
  * beside it. Null where there is no such number to take, or nothing would be read: only beside
@@ -192,7 +209,7 @@ export function takenText(
   const said = [t.product.taken(time(taken.at))];
   const active = l.role === 'tracked' && watch.status === 'active';
   // A version made again has a new number too, and no read finds the one followed (S§5.2). Such a read
-  // is `variant_not_found` since P2-W7, and `t.readFailure` gives the advice then; one stored before is
+  // is `variant_not_found` since P2-W7, and `versionAdvice` says what helps; one stored before is
   // `no_price`.
   if (active && l.variant !== null && l.lastError === 'no_price') said.push(t.product.versions);
   if (active) said.push(t.product.takeBackHint);

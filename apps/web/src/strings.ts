@@ -306,7 +306,7 @@ export const t = {
       'the page is too large or too complex for this app to read, so no price was taken.',
     // The version followed is gone, the page never had it, or none of several could be picked (S§5.2).
     variant_not_found:
-      'this app found no version on the page that it can be sure is the one to follow, so no price was taken. If yours is there when you open the link, choose it and paste the address of that page on the Watches page.',
+      'this app found no version on the page that it can be sure is the one to follow, so no price was taken.',
     multiple_prices: 'the page showed several prices for this product, so none was taken.',
     // The three of a read that something else than this listing's product answered (S§5.8). A new
     // number can be the same product made again, so none of them says that it is another product.
@@ -328,6 +328,15 @@ export const t = {
       'This link now leads to an address that looks like the store’s home page or a list of products (a collection, category or search), so no price is taken there. No alert comes from this listing while this lasts. Open the link: if the page it opens is your product after all, paste the address of that page on the Watches page to watch it there.',
   } as Record<string, string>,
   readFailureUnknown: 'of a problem this screen cannot name.',
+  /**
+   * What helps after `variant_not_found` (listing-view.ts `versionAdvice`). The page may have no versions
+   * to choose, or none with an address of its own: nothing here says that it has, or that it will work.
+   */
+  versionAdvice: {
+    choose:
+      'The last read saw the variants offered here, but this app cannot tell which one to follow. Choose yours under “Track another variant instead” and press “Track this variant”.',
+    open: 'Open the link. If you can choose your version there and the address changes when you do, paste the new address on the Watches page to watch it there. If not, this app may not be able to follow that version at this store.',
+  },
   /**
    * A person's word that what the store has under another product number is still their product
    * (listing-view.ts `productOffer`, `takenText`). It is theirs: the app cannot tell.

@@ -5,6 +5,7 @@ import {
   READ_FAILURE_CAUSES,
   type ReadFailureCause,
   type WatchListingView,
+  type WatchView,
 } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
@@ -29,6 +30,7 @@ import {
   takenText,
   trustPoints,
   verdictRefusalText,
+  versionAdvice,
 } from './listing-view.ts';
 import { t } from './strings.ts';
 
@@ -167,6 +169,45 @@ describe('a read that something else than the product answered (P2-S14)', () => 
   });
 });
 
+describe('what helps where no version was surely the one followed (P2-W7)', () => {
+  const AT = '2026-12-01T09:00:00.000Z';
+  const EARLIER = '2026-11-30T09:00:00.000Z';
+  const choices = [{ key: 'sku:M', label: 'M' }];
+  const variant = { label: null, chosenBy: 'link', choices, seenAt: AT } as const;
+  const said = (over: Partial<WatchListingView> = {}, status: WatchView['status'] = 'active') =>
+    versionAdvice(
+      { ...base, lastError: 'variant_not_found', lastReadAt: AT, variant, ...over },
+      { status },
+    );
+
+  it('is to choose on the card where the last read saw what it offers, else at the link', () => {
+    expect(said()).toBe(t.versionAdvice.choose);
+    // Seen by an earlier read: the last one found the version followed gone, and what else is there
+    // is not known.
+    expect(said({ variant: { ...variant, seenAt: EARLIER } })).toBe(t.versionAdvice.open);
+    expect(said({ variant: { ...variant, choices: [] } })).toBe(t.versionAdvice.open);
+    expect(said({ variant: null })).toBe(t.versionAdvice.open);
+  });
+
+  it('is not given where nobody follows the listing, or nothing is read', () => {
+    for (const v of [variant, null]) {
+      for (const role of ['candidate', 'excluded'] as const) {
+        expect(said({ role, variant: v }), role).toBeNull();
+      }
+      for (const status of ['paused', 'archived'] as const) {
+        expect(said({ variant: v }, status), status).toBeNull();
+      }
+    }
+  });
+
+  it('is not given for any other failure or a good read', () => {
+    for (const cause of READ_FAILURE_CAUSES) {
+      if (cause !== 'variant_not_found') expect(said({ lastError: cause }), cause).toBeNull();
+    }
+    expect(said({ lastError: null })).toBeNull();
+  });
+});
+
 describe('"This is still my product" (P2-S18)', () => {
   const active = { status: 'active' } as const;
   const refused = { now: '900', refused: '700', taken: null, ended: null };
@@ -268,7 +309,7 @@ describe('"This is still my product" (P2-S18)', () => {
     expect(said({ variant, lastError: 'wall' })).not.toContain(t.product.versions);
     // P2-W3b: a page refused unread showed nothing of its versions.
     expect(said({ variant, lastError: 'too_much_work' })).not.toContain(t.product.versions);
-    // P2-W7: why the read failed says it already, on the same card.
+    // P2-W7: `versionAdvice` says it, on the same card.
     expect(said({ variant, lastError: 'variant_not_found' })).not.toContain(t.product.versions);
     expect(said({ variant: null, lastError: 'no_price' })).not.toContain(t.product.versions);
   });

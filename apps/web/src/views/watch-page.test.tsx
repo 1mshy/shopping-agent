@@ -3,6 +3,7 @@
 import type { NotificationItem, WatchListingView, WatchView } from '@agentic-dasher/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { t } from '../strings.ts';
 import { AlertCard } from './Alerts.tsx';
 import { ListingCard, ReferenceLine, Rules } from './WatchDetail.tsx';
 import { WatchCard } from './Watches.tsx';
@@ -83,10 +84,14 @@ describe('the rules of a watch', () => {
 });
 
 describe('why the last read of a listing failed', () => {
-  const card = (lastError: string | null, over: Partial<WatchListingView> = {}) =>
+  const card = (
+    lastError: string | null,
+    over: Partial<WatchListingView> = {},
+    status: WatchView['status'] = 'active',
+  ) =>
     renderToStaticMarkup(
       <ListingCard
-        watch={watch}
+        watch={{ ...watch, status }}
         listing={{
           ...listing,
           listingId: 5,
@@ -161,17 +166,45 @@ describe('why the last read of a listing failed', () => {
     expect(card('newer_code')).toContain('(code: newer_code)');
     expect(card('newer_code')).not.toContain('msg warn');
   });
-  // P2-W7: what helps is to choose the version on the store's own page.
+  // P2-W7: what helps is to choose the version, on the card or on the store's own page.
   const variant = { label: 'S', chosenBy: 'default', choices: [], seenAt: null } as const;
+  /** As a refused default leaves it: the last read saw the variants, none of them followed. */
+  const seen = {
+    label: null,
+    chosenBy: 'link',
+    choices: [{ key: 'sku:M', label: 'M' }],
+    seenAt: '2026-11-21T09:01:00.000Z',
+  } as const;
   const taken = { at: '2026-11-20T09:00:00.000Z', before: '900' };
   const product = { now: '700', refused: null, taken, ended: null };
-  const advice = /paste the address of that page on the Watches page/g;
-  it.each([
-    ['a version followed', { variant }],
-    ['none followed yet', {}],
-    ['a version of a product the person took for theirs', { variant, product }],
-  ])('gives the advice for a version not found once on a card: %s', (_case, over) => {
-    expect(card('variant_not_found', over).match(advice)).toHaveLength(1);
+  const advice = /on the Watches page|Choose yours under/g;
+  it.each<[string, Partial<WatchListingView>, 'open' | 'choose']>([
+    ['a version followed', { variant }, 'open'],
+    ['none followed yet', {}, 'open'],
+    ['a version of a product the person took for theirs', { variant, product }, 'open'],
+    ['variants the last read saw', { variant: seen }, 'choose'],
+    ['the same of a product the person took for theirs', { variant: seen, product }, 'choose'],
+  ])('gives the advice for a version not found once on a card: %s', (_case, over, which) => {
+    const html = card('variant_not_found', over);
+    expect(html).toContain(`<p>${t.versionAdvice[which]}</p>`);
+    expect(html.match(advice)).toHaveLength(1);
+  });
+  it('sends the person to a control that the card has', () => {
+    const html = card('variant_not_found', { variant: seen });
+    expect(html).toContain(`>${t.otherVariant}</label>`);
+    expect(html).toContain(`>${t.trackVariant}</button>`);
+  });
+  it.each<[string, Partial<WatchListingView>, WatchView['status']]>([
+    ['no longer followed', { role: 'excluded' }, 'active'],
+    ['only suggested', { role: 'candidate' }, 'active'],
+    ['of a paused watch', {}, 'paused'],
+    ['of an archived watch', {}, 'archived'],
+  ])('gives the reason and no advice on a listing %s', (_case, over, status) => {
+    for (const v of [variant, seen]) {
+      const html = card('variant_not_found', { variant: v, ...over }, status);
+      expect(html).toContain('this app found no version on the page');
+      expect(html.match(advice)).toBeNull();
+    }
   });
   it('gives it as before after a read that showed no price: only of a product taken', () => {
     expect(card('no_price', { variant }).match(advice)).toBeNull();
