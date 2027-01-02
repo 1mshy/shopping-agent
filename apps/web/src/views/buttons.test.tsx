@@ -7,6 +7,7 @@ import type { WatchDetail, WatchListingView, WatchView } from '@agentic-dasher/s
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App.tsx';
 import { ConversationController } from '../chat/conversation.ts';
 import { BROWSER_DEPS } from '../chat/deps.ts';
 import { answered, asking, card, conversation, asked as question } from '../chat/fixtures.ts';
@@ -135,8 +136,13 @@ const GOES_ON: readonly [string, () => void][] = [
   ['the wheel', () => happen(new Event('wheel', { bubbles: true }))],
   ['a finger', () => happen(new Event('touchmove', { bubbles: true }))],
   ['Tab', () => happen(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }), true)],
-  ['Page Down', () => happen(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }))],
+  ...['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp'].map(
+    (key): [string, () => void] => [key, () => goesDown(key)],
+  ),
 ];
+function goesDown(key: string) {
+  happen(new KeyboardEvent('keydown', { key, bubbles: true }));
+}
 function happen(e: Event, drops = false) {
   (document.activeElement ?? document.body).dispatchEvent(e);
   if (drops) (document.activeElement as HTMLElement).blur();
@@ -362,6 +368,51 @@ describe('on the settings page', () => {
       await letGo();
       expect(field()).not.toBe(was);
       expect(focused()).toBe(named(`Edit capabilities and prices: ${ONE}`));
+    },
+  );
+
+  it('scrolled, then to another window and back: the focus that comes again is no Tab', async () => {
+    answers['DELETE /channels/1'] = { channel: { ...channel(1, 'Phone'), removedAt: AT } };
+    const letGo = wait();
+    await press('Remove: Phone');
+    await act(async () => {
+      happen(new Event('wheel', { bubbles: true }));
+      // The browser tells it of the control that has had it all along.
+      happen(new FocusEvent('focusin', { bubbles: true }));
+    });
+    await letGo();
+    expect(buttons().map(nameOf)).not.toContain('Remove: Phone');
+    expect(focused()).toBe(document.body);
+  });
+
+  it.each([false, true])(
+    'the form of the first model goes once the list was read again: the heading has the focus (Tab in it before: %s)',
+    async (tab) => {
+      answers['GET /llm/endpoints'] = { endpoints: [] };
+      await show(<SettingsView key="first" onChangeMarket={() => {}} />);
+      const wire = document.querySelectorAll<HTMLInputElement>('input[name=llm-wire]')[1];
+      await act(async () => wire?.click());
+      await fill('#llm-base-url', 'https://x.example/v1');
+      await fill('#llm-model-id', 'm');
+      answers['POST /llm/endpoints'] = {
+        ...{ endpoint: endpoint(1, 'm'), probe: { ok: true, prices: { incomplete: false } } },
+      };
+      const field = () => document.querySelector('#llm-model-id') as HTMLInputElement;
+      const letGo: (() => void)[] = [];
+      const hold = () => {
+        gate = new Promise((resolve) => letGo.push(resolve));
+      };
+      hold();
+      await press('Save and test');
+      if (tab) await tabTo(field);
+      answers['GET /llm/endpoints'] = { endpoints: [endpoint(1, 'm')] };
+      // The list is asked for with the answer, and comes later.
+      hold();
+      await act(async () => letGo[0]?.());
+      expect(field()).not.toBeNull();
+      await act(async () => letGo[1]?.());
+      expect(field()).toBeNull();
+      expect(focused()?.textContent).toBe(t.llm.sectionTitle);
     },
   );
 
@@ -708,6 +759,105 @@ describe('on a watch’s own page', () => {
     expect(focused()?.tagName).toBe('H3');
   });
 
+  const choices = [{ key: 'b', label: 'Blue' }];
+  const red = { key: 'r', label: 'Red', chosenBy: 'link', choices } as never;
+  const list = () => document.querySelector('#variant-3') as HTMLSelectElement;
+  it.each(['ArrowDown', 'ArrowUp', 'Home', 'End'])(
+    'and where %s was pressed in that list, which scrolls nothing',
+    async (key) => {
+      await open(watch(), listing(3, { variant: red }));
+      answers['POST /watches/7/listings/3/exclude'] = {};
+      const letGo = wait();
+      await press('Stop following: Widget, Red, shop.example.ca');
+      now(watch(), listing(3, { role: 'excluded', alerts: null, variant: red }));
+      await tabTo(list);
+      await act(async () => goesDown(key));
+      await letGo();
+      expect(list()).toBeNull();
+      expect(focused()?.tagName).toBe('H3');
+    },
+  );
+
+  it('but not where a click with the mouse led to the list', async () => {
+    await open(watch(), listing(3, { variant: red }));
+    answers['POST /watches/7/listings/3/exclude'] = {};
+    const letGo = wait();
+    await press('Stop following: Widget, Red, shop.example.ca');
+    now(watch(), listing(3, { role: 'excluded', alerts: null, variant: red }));
+    await act(async () => {
+      list().dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      list().focus();
+      list().click();
+    });
+    await letGo();
+    expect(list()).toBeNull();
+    expect(focused()).toBe(document.body);
+  });
+
+  it.each([
+    ['Follow', 'track', { role: 'candidate' }],
+    ['Read it again', 'unblock', { blocked: true }],
+  ] as const)(
+    '“%s” of one listing, Tab to that of the next, and its own Enter: the next has the focus',
+    async (words, path, over) => {
+      const [one, two] = [1, 2].map((id) => listing(id, { title: id === 1 ? 'One' : 'Two' }));
+      const first = { ...one, ...over } as WatchListingView;
+      const second = { ...two, ...over } as WatchListingView;
+      await open(watch(), first, second);
+      for (const id of [1, 2]) answers[`POST /watches/7/listings/${id}/${path}`] = {};
+      const letGo = wait();
+      await press(`${words}: One, shop.example.ca`);
+      await tabTo(() => named(`${words}: Two, shop.example.ca`));
+      now(watch(), one as WatchListingView, second);
+      await letGo();
+      expect(focused()).toBe(named(`${words}: Two, shop.example.ca`));
+      now(watch(), one as WatchListingView, two as WatchListingView);
+      passed += 600;
+      await enter();
+      expect(buttons().map((b) => b.textContent)).not.toContain(words);
+      expect(focused()?.textContent).toBe('Two');
+    },
+  );
+
+  it('a listing that is done takes nothing from “Archive”, which was pressed after it', async () => {
+    await open(watch(), listing(3, { blocked: true }));
+    answers['POST /watches/7/listings/3/unblock'] = {};
+    answers['DELETE /watches/7'] = {};
+    const letGo = wait();
+    await press(`Read it again: ${HERE}`);
+    await tabTo(() => named('Archive'));
+    now(watch(), listing(3));
+    await letGo();
+    now(watch({ status: 'archived' }), listing(3));
+    passed += 600;
+    await enter();
+    expect(focused()?.tagName).toBe('H1');
+  });
+
+  it.each([
+    ['', () => {}],
+    [', the wheel first', () => happen(new Event('wheel', { bubbles: true }))],
+  ] as const)(
+    'the page drawn again between the Tab and the answer ends nothing%s',
+    async (_what, goOn) => {
+      // Scrolled before the press too: that is over with it.
+      await open(watch(), listing(3));
+      answers['DELETE /watches/7'] = {};
+      const draw = () => show(<WatchDetailView id={7} onBack={() => {}} />);
+      const letGo = wait();
+      await act(async () => happen(new Event('wheel', { bubbles: true })));
+      await press('Archive');
+      await act(async () => goOn());
+      await draw();
+      await tabTo(() => named('Pause'));
+      await draw();
+      now(watch({ status: 'archived' }), listing(3));
+      await letGo();
+      expect(buttons().map(nameOf)).not.toContain('Pause');
+      expect(focused()?.tagName).toBe('H1');
+    },
+  );
+
   it('a button that its answer switches off hands the focus on, as one that goes away', async () => {
     await open(watch());
     answers['POST /refresh'] = { watch: { state: 'not_due', nextCheckAt: AT } };
@@ -977,6 +1127,71 @@ describe('in a search and in the chat', () => {
     expect(focused()?.tagName).toBe('ARTICLE');
   });
 
+  const chat = (over: object, ...messages: unknown[]) => {
+    answers['GET /chat/conversations/1'] = conversation(messages as never[], over as never);
+  };
+  const openChat = () =>
+    show(
+      <ConversationView
+        controller={new ConversationController(1, BROWSER_DEPS)}
+        onOpen={() => {}}
+        onBack={() => {}}
+        newConversation={null}
+      />,
+    );
+  const withCards = (...ids: number[]) =>
+    answered(2, { refs: { searchRunIds: [], proposalIds: ids } } as never);
+
+  it('one that is done long since takes nothing when “Stop” goes, as the answer ends', async () => {
+    const messages = [question(1), withCards(8), question(3)];
+    const proposals = [{ id: 8, state: 'pending' }];
+    chat({ run: { answers: 3, state: 'running' }, proposals }, ...messages);
+    answers['GET /chat/proposals/8'] = card();
+    answers['POST /chat/proposals/8/dismiss'] = {
+      ...{ id: 8, result: 'dismissed', message: 'done', applied: null, refusalCode: null },
+    };
+    await openChat();
+    const letGo = wait();
+    await press(
+      buttons()
+        .map(nameOf)
+        .find((n) => n.startsWith('Dismiss')) as string,
+    );
+    answers['GET /chat/proposals/8'] = card({ state: 'dismissed' });
+    await tabTo(() => named(t.chat.stop));
+    await letGo();
+    expect(focused()).toBe(named(t.chat.stop));
+    chat({ run: null, proposals: [{ id: 8, state: 'dismissed' }] }, ...[...messages, answered(4)]);
+    await act(async () => send({ event: 'end', id: '2', data: '{}' } as never));
+    expect(buttons().map(nameOf)).not.toContain(t.chat.stop);
+    expect(focused()?.tagName).toBe('TEXTAREA');
+  });
+
+  it('of two that are dismissed in turn, each takes the focus of its own button', async () => {
+    const states = [8, 9].map((id) => ({ id, state: 'pending' }));
+    chat({ proposals: states }, question(1), withCards(8, 9));
+    for (const id of [8, 9]) {
+      answers[`GET /chat/proposals/${id}`] = card({ id });
+      answers[`POST /chat/proposals/${id}/dismiss`] = {
+        ...{ id, result: 'dismissed', message: 'done', applied: null, refusalCode: null },
+      };
+    }
+    await openChat();
+    const [first, second] = buttons()
+      .map(nameOf)
+      .filter((n) => n.startsWith('Dismiss'));
+    const letGo = wait();
+    await press(first as string);
+    await tabTo(() => named(second as string));
+    answers['GET /chat/proposals/8'] = card({ state: 'dismissed' });
+    await letGo();
+    answers['GET /chat/proposals/9'] = card({ id: 9, state: 'dismissed' });
+    passed += 600;
+    await enter();
+    expect(focused()?.tagName).toBe('ARTICLE');
+    expect(focused()?.id).toContain('9');
+  });
+
   it('the buttons of a suggestion’s card say which suggestion', async () => {
     const card = {
       ...{ id: 5, state: 'pending', change: null, wouldRefuse: null, expiresAt: AT },
@@ -1007,6 +1222,44 @@ describe('a key that is held down', () => {
       return e.defaultPrevented;
     };
     expect([down(false), down(true), down(true, 'Tab')]).toEqual([false, true, false]);
+  });
+
+  it('asks the server once by “Log out” and by “Try again”', async () => {
+    const once = async (name: string, request: string) => {
+      await act(async () => named(name).focus());
+      asked = [];
+      const letGo = wait();
+      await enter();
+      await stayDown();
+      await letGo();
+      expect([name, asked.filter((a) => a === request)]).toEqual([name, [request]]);
+    };
+    await show(<App />);
+    await once(t.retry, 'GET /auth/status');
+    answers['GET /auth/status'] = { passwordSet: true, signedIn: true };
+    answers['GET /setup'] = { passwordSet: true, localeSet: true, llmStepDone: true, market: 'CA' };
+    answers['GET /watches'] = { watches: [] };
+    passed += 600;
+    await enter();
+    await once(t.logout, 'POST /auth/logout');
+  });
+
+  it('ends the step of the model once', async () => {
+    const onDone = vi.fn();
+    await show(<LlmStep onDone={onDone} />);
+    const wire = document.querySelectorAll<HTMLInputElement>('input[name=llm-wire]')[1];
+    await act(async () => wire?.click());
+    await fill('#llm-base-url', 'https://x.example/v1');
+    await fill('#llm-model-id', 'm');
+    answers['POST /llm/endpoints'] = {
+      ...{ endpoint: endpoint(1, 'm'), probe: { ok: true, prices: { incomplete: false } } },
+    };
+    answers['PUT /settings/setup.llmStepDone'] = {};
+    await press('Save and test');
+    await act(async () => named(t.llm.continue).focus());
+    await enter();
+    await stayDown();
+    expect(onDone).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1592,11 +1845,27 @@ describe('a form', () => {
     // Accepts a word, held or not.
     expect(left({ key: 'Enter', isComposing: true })).toBe(true);
     expect(left({ key: 'Enter', isComposing: true, repeat: true })).toBe(true);
-    for (const key of ['Process', 'Unidentified', 'a', 'Backspace']) {
+    for (const key of ['Process', 'Unidentified', 'a', 'Backspace', ' ']) {
       expect(left({ key, repeat: true })).toBe(true);
     }
     await act(async () => document.querySelector('form')?.requestSubmit());
     expect(submitted).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes no line of the Enter that accepted a word, held on, and one of the next', async () => {
+    await show(
+      <Form>
+        <textarea />
+      </Form>,
+    );
+    const box = document.querySelector('textarea') as HTMLTextAreaElement;
+    await act(async () => box.focus());
+    const e = { key: 'Enter', isComposing: true, bubbles: true, cancelable: true };
+    await act(async () => happen(new KeyboardEvent('keydown', e)));
+    await stayDown();
+    expect(box.value).toBe('');
+    await enter();
+    expect(box.value).toBe('\n');
   });
 
   it('takes no line of an Enter held on a button outside it, also where lines were made before', async () => {

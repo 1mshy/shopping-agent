@@ -183,8 +183,10 @@ function onlyOnce(e: KeyboardEvent) {
  * line, but only of an Enter pressed in it, not of one still held on the button that gave it the focus.
  *
  * Nothing but a repeat is left out, and nothing waits for the key to come up, which the page may not be
- * told. So the next press always acts, as does what is no repeat of a key: a click, a phone's keyboard,
- * a screen reader. An input method has its Enter to itself.
+ * told. So the next press acts, as does what is no repeat of a key: a click, a phone's keyboard, a
+ * screen reader. An input method has the Enter that accepts a word to itself; held on after that, it is
+ * left out here as any other that was not pressed in the field. A keyboard that calls a first press a
+ * repeat is not told from an Enter still held from elsewhere, and is left out too: a click does it.
  */
 export function useEnterOnce() {
   /** What Enter was pressed in, until the focus leaves it. */
@@ -216,18 +218,26 @@ const LEAVING_KEYS: ReadonlySet<string> = new Set([
   ...['Tab', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'],
 ]);
 const SIGNS = ['click', 'pointerdown', 'wheel', 'touchmove', 'keydown', 'focusin'] as const;
+/** In a field these move within it. */
+const FIELD_KEYS: ReadonlySet<string> = new Set(['Home', 'End', 'ArrowUp', 'ArrowDown']);
 let goneOn = false;
-/** The control the focus came to last, unless the person has gone on from it since. */
-let standsOn: HTMLElement | null = null;
+/** It was by Tab that the person went on last. */
+let byTab = false;
+/** The control that Tab led to, unless the person has gone on from it since. */
+let standsOn: Element | null = null;
 function note(e: Event) {
+  const at = e.target instanceof Element ? e.target : null;
   if (e.type === 'focusin') {
-    // Not the form or the card around a plain text that was clicked.
-    const at = e.target as HTMLElement;
-    standsOn = at.tabIndex < 0 ? null : at;
+    // A click gives the focus too, and so does the browser when its window is looked at again.
+    standsOn = byTab ? at : null;
   } else if (e.type === 'click') {
-    if (e.target instanceof Element && e.target.closest('a, button') !== null) goneOn = false;
-  } else if (e.type !== 'keydown' || LEAVING_KEYS.has((e as Event & { key: string }).key)) {
+    if (at !== null && at.closest('a, button') !== null) goneOn = false;
+  } else {
+    const key = e.type === 'keydown' ? (e as Event & { key: string }).key : null;
+    if (key !== null && !LEAVING_KEYS.has(key)) return;
+    if (key !== null && FIELD_KEYS.has(key) && at?.matches('input, select, textarea')) return;
     goneOn = true;
+    byTab = key === 'Tab';
     standsOn = null;
   }
 }
@@ -246,7 +256,8 @@ const isGone = (at: Element) => !at.isConnected || at.matches(':disabled');
  * once what has the focus is gone or `disabled`, `to` gets it. Nothing is moved while it still stands,
  * nor once the person has gone on to something else, nor where the press gave the button no focus (a
  * mouse in Safari). Who went on by Tab stands on another control, and that can go with the same answer,
- * as one of the same row does: then `to` gets the focus too.
+ * as one of the same row does: then `to` gets the focus too. Once the button itself has gone, its answer
+ * is drawn, and what goes later is not for `to`.
  */
 export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
   const held = useRef<Element | null>(null);
@@ -263,7 +274,7 @@ export function useFocusHeld(to: RefObject<HTMLElement | null>): () => void {
     const was = goneOn ? standsOn : pressed;
     const now = document.activeElement;
     const gone = was !== null && isGone(was);
-    const waits = goneOn ? was !== null && !late.current : now === was;
+    const waits = goneOn ? !late.current && !isGone(pressed) : now === was;
     if (!gone && waits) return;
     held.current = null;
     if (gone && (now === was || now === null || now === document.body)) to.current?.focus();

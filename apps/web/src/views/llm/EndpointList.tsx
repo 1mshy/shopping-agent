@@ -227,14 +227,18 @@ export function EndpointList() {
   const holdAtForm = useFocusHeld(form);
   const holdAtAdder = useFocusHeld(adder);
 
-  const load = useCallback(async () => {
-    try {
-      const r = await request<{ endpoints: EndpointView[] }>('GET', '/llm/endpoints');
-      setEndpoints(r.endpoints);
-    } catch (err) {
-      say([refusalSaid(toRefusal(err))]);
-    }
-  }, [say]);
+  const load = useCallback(
+    async (before?: () => void) => {
+      try {
+        const r = await request<{ endpoints: EndpointView[] }>('GET', '/llm/endpoints');
+        before?.();
+        setEndpoints(r.endpoints);
+      } catch (err) {
+        say([refusalSaid(toRefusal(err))]);
+      }
+    },
+    [say],
+  );
 
   useEffect(() => {
     void load();
@@ -258,7 +262,8 @@ export function EndpointList() {
     say(s.said);
     setToFix(s.toFix);
     if (s.toFix.length === 0) setAdding(false);
-    void load();
+    // With no model switched on the form stays until the list has come, and goes with that.
+    void load(anyOn ? undefined : hold);
   }
 
   const anyOn = endpoints?.some((e) => e.disabledAt === null) ?? false;
