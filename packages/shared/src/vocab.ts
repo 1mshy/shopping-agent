@@ -453,7 +453,8 @@ export type WatchLookupState = z.infer<typeof WatchLookupState>;
 /**
  * Why a read failed (listing_check.last_error, store.last_error): a fetch outcome other than `ok`
  * (S§5.1), or a fetched page the reader got no price from (`no_price`), refused unread for the work
- * that reading it would ask (`too_much_work`, S§2.7) or got more than one distinct price from
+ * that reading it would ask (`too_much_work`, S§2.7), found no variant in that is surely the one
+ * followed (`variant_not_found`, S§5.2) or got more than one distinct price from
  * (`multiple_prices`, S§5.2). A failed read writes no observation (S§2.10). `wall` and
  * `rate_limited` are only what one of the read's own requests was answered; a read this app held a
  * request back from, because the store had refused an earlier read's, is `refused_by_policy`.
@@ -474,6 +475,7 @@ export const READ_FAILURE_CAUSES = [
   'refused_by_policy',
   'no_price',
   'too_much_work',
+  'variant_not_found',
   'multiple_prices',
   'other_id_here',
   'other_id_elsewhere',

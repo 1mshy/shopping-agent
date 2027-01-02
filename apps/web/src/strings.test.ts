@@ -156,6 +156,11 @@ describe('every code the watch page shows has words (M1)', () => {
       text: t.readFailureUnknown,
       code: 'too_much_work',
     });
+    // P2-W7: true of a version that is gone, of one the page never had, and of several of which none
+    // could be picked, so it says neither that there is no price nor which of these it was.
+    expect(t.readFailure.variant_not_found).toBe(
+      'this app found no version on the page that it can be sure is the one to follow, so no price was taken. If yours is there when you open the link, choose it and paste the address of that page on the Watches page.',
+    );
     // An inherited property name is not a word for a code.
     expect(worded(t.readFailure, 'toString', t.readFailureUnknown).code).toBe('toString');
   });

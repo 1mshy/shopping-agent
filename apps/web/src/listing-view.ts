@@ -191,7 +191,9 @@ export function takenText(
   if (taken === null) return null;
   const said = [t.product.taken(time(taken.at))];
   const active = l.role === 'tracked' && watch.status === 'active';
-  // A version made again has a new number too, and no read finds the one followed (S§5.2).
+  // A version made again has a new number too, and no read finds the one followed (S§5.2). Such a read
+  // is `variant_not_found` since P2-W7, and `t.readFailure` gives the advice then; one stored before is
+  // `no_price`.
   if (active && l.variant !== null && l.lastError === 'no_price') said.push(t.product.versions);
   if (active) said.push(t.product.takeBackHint);
   return { text: said.join(' '), back: active ? taken.before : null };

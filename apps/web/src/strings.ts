@@ -304,6 +304,9 @@ export const t = {
     no_price: 'the page was read but showed no price for this product.',
     too_much_work:
       'the page is too large or too complex for this app to read, so no price was taken.',
+    // The version followed is gone, the page never had it, or none of several could be picked (S§5.2).
+    variant_not_found:
+      'this app found no version on the page that it can be sure is the one to follow, so no price was taken. If yours is there when you open the link, choose it and paste the address of that page on the Watches page.',
     multiple_prices: 'the page showed several prices for this product, so none was taken.',
     // The three of a read that something else than this listing's product answered (S§5.8). A new
     // number can be the same product made again, so none of them says that it is another product.

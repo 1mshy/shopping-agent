@@ -151,12 +151,31 @@ describe('why the last read of a listing failed', () => {
     expect(card('too_much_work')).toContain('the page is too large or too complex for this app');
     expect(card('too_much_work')).not.toContain(OLD);
     expect(card('too_much_work')).not.toContain('msg warn');
+    expect(card('variant_not_found')).toContain('this app found no version on the page');
+    expect(card('variant_not_found')).not.toContain(OLD);
+    expect(card('variant_not_found')).not.toContain('msg warn');
     expect(card(null)).not.toContain('Last read failed because');
     expect(card(null)).not.toContain('msg warn');
     // What a page of an older build does with a reason it does not know.
     expect(card('newer_code')).toContain('of a problem this screen cannot name.');
     expect(card('newer_code')).toContain('(code: newer_code)');
     expect(card('newer_code')).not.toContain('msg warn');
+  });
+  // P2-W7: what helps is to choose the version on the store's own page.
+  const variant = { label: 'S', chosenBy: 'default', choices: [], seenAt: null } as const;
+  const taken = { at: '2026-11-20T09:00:00.000Z', before: '900' };
+  const product = { now: '700', refused: null, taken, ended: null };
+  const advice = /paste the address of that page on the Watches page/g;
+  it.each([
+    ['a version followed', { variant }],
+    ['none followed yet', {}],
+    ['a version of a product the person took for theirs', { variant, product }],
+  ])('gives the advice for a version not found once on a card: %s', (_case, over) => {
+    expect(card('variant_not_found', over).match(advice)).toHaveLength(1);
+  });
+  it('gives it as before after a read that showed no price: only of a product taken', () => {
+    expect(card('no_price', { variant }).match(advice)).toBeNull();
+    expect(card('no_price', { variant, product }).match(advice)).toHaveLength(1);
   });
 });
 
