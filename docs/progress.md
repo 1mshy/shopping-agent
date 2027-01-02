@@ -18,6 +18,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2027-01-01 · A shop that answered is not told as timed out (P2-W4a)
+
+- A search that reached its deadline called every source timed out that had not completed: also a shop that had refused the app, or whose read had failed long before. Now only what was still under way then is timed out, and what had run out of its own time. Any other shop keeps its own reason. Spec 4.2 and 5.6.
+- The record no longer works this out from the cut. The search names what was under way, at the deadline as it has at a cancel since P2-W3b.
+- A shop's own search gives no reason when it fails, so the search now looks at what the shop's requests were answered. One that ran out of time is timed out. **This also shows in a search that ends early:** such a shop was told there as failed, without a reason, and the chat now calls that result partial, as it does for a read that timed out.
+- What a person sees: a smaller "timed out" count under a search that took its 40 seconds, and a search engine or the Catalog that failed at once is no longer named as late. The counts of stores checked, refused and without a price are the same. For the chat `timed_out` is smaller in the same way; such a result is still partial, by its time.
+- A result stored before this is told as before: its record does not say which of its "timed out" had ended.
+- Shown by made-up searches: one with every kind of end, cut by the deadline and by a cancel, and 40 random ones, where no shop whose one read had ended is timed out. They fail without the change.
+- Not verified: nothing was looked at in a browser, and no real shop was asked.
+
 ### 2027-01-01 · The tests on a Windows machine (P2-T2)
 
 - The tests ran on macOS and in the Linux CI only. On Windows a part of them failed for reasons that were not the product's. The product still ships as a Linux container, and CI stays Linux.

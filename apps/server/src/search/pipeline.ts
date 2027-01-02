@@ -19,8 +19,8 @@
 // attempted, unless a read was made there. One host is one store source: the first store id this
 // run used for the host stands for it, and the listings of every market prefix count under it.
 //
-// P2-W3b: at the deadline every source asked and not completed is timed out; at a cancel, those
-// with something they were asked still under way are `stopped`, and the others stay as they ended.
+// P2-W3b, P2-W4a: at the cut, a source with something it was asked still under way is timed out (the
+// deadline) or `stopped` (a cancel), and the others stay as they ended.
 //
 // Every candidate is read fresh, a listing a watch follows included, and its own observation is
 // shown; `saveRead` marks it as the search's, so the watch path never reads it (S§5.8).
@@ -143,6 +143,7 @@ import {
   type SearchLogRecord,
   STORE_SEARCH_LINKS,
   type StoredResult,
+  type StoreSearchReport,
 } from './types.ts';
 
 /** A read whose time or turn runs out this close to the search's deadline ran out of its time. */
@@ -761,21 +762,21 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   }
 
   /**
-   * The run's cut, last in the record. A cancel stopped only what was under way, and what had ended by
-   * then it neither stopped nor timed out (P2-W3b). `why` null: the run crashed.
+   * The run's cut, last in the record. It stopped or timed out only what was under way, and what had
+   * ended by then stays as it ended (P2-W3b, P2-W4a). `why` null: the run crashed, and what that left
+   * unfinished is told as timed out, for want of a word of its own.
    */
   function cutRun(why: CutReason | null): void {
-    if (why === 'cancelled') {
-      const stopped = [...asking].map((a) => a.source);
-      for (const [host, h] of hosts) {
-        if (h.inFlight > 0 || (h.searching && h.asked > 0)) stopped.push(sourceOf(host));
-      }
-      for (const source of stopped) {
-        attempt(source);
-        feed({ type: 'source_stopped', source });
-      }
+    const type = why === 'cancelled' ? 'source_stopped' : 'source_timed_out';
+    const open = [...asking].map((a) => a.source);
+    for (const [host, h] of hosts) {
+      if (h.inFlight > 0 || (h.searching && h.asked > 0)) open.push(sourceOf(host));
     }
-    feed(why === 'cancelled' ? { type: 'run_cut', by: 'cancel' } : { type: 'run_cut' });
+    for (const source of open) {
+      attempt(source);
+      feed({ type, source });
+    }
+    feed({ type: 'run_cut' });
     cutReads();
   }
 
@@ -1185,15 +1186,28 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         // Attempted when something was asked of it in this run: by its report, or, when the cut
         // finds it still searching, by the requests its search made (counted here).
         h.searching = true;
+        const answers: Answer[] = [];
         const counted: Fetcher = {
-          get: (request) => {
+          get: async (request) => {
             h.asked += 1;
-            return fetcher.get(request);
+            const answer = await fetcher.get(request);
+            const { outcome, closedBy } = answer;
+            answers.push({ outcome, at: run.now(), closedBy });
+            return answer;
           },
         };
-        const report = await deadline.race(
+        let report: StoreSearchReport | typeof CUT = await deadline.race(
           directory.search(store, q, market, deadline.signal, machineDeadline(), counted),
         );
+        // As a read's: one whose request ran out of the search's own time was cut, not failed.
+        const late =
+          report !== CUT &&
+          report.state === 'failed' &&
+          !report.walled &&
+          answers.some((a) => ranOut(a.outcome, answers, deadline.at));
+        if (late && deadline.at - run.now() <= TIMER_SLACK_MS) {
+          report = await deadline.race(new Promise<never>(() => {}));
+        }
         if (report === CUT) return;
         h.searching = false;
         if (report.state === 'skipped') return;
@@ -1201,6 +1215,9 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         if (report.state === 'failed') {
           h.failed = true;
           if (report.walled) feed({ type: 'source_walled', source });
+          else if (answers.some(({ outcome: o }) => 'code' in o && o.code === TIMEOUT_CODE)) {
+            feed({ type: 'source_timed_out', source });
+          }
           return;
         }
         h.answered = true;

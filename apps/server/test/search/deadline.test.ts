@@ -3,12 +3,16 @@
 // result reaches the coverage record before the run is cut; a cancelled or timed-out run ranks and
 // saves what it has; no request starts after a cancel. Then the same over random interleavings.
 import { schema } from '@agentic-dasher/db';
-import { foldStream } from '@agentic-dasher/shared';
+import { type Fetcher, TIMEOUT_CODE } from '@agentic-dasher/fetch';
+import { type FetchOutcome, foldStream } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { hits, SEC, World } from './harness.ts';
 
 const ENGINE = 'searxng:duckduckgo';
 const page = (host: string) => `https://${host}.example.ca/products/widget-pro`;
+
+const TIMED_OUT = { kind: 'network_error', rung: 'http', code: TIMEOUT_CODE } as const;
+const NO_TURN = { kind: 'refused_by_policy', rung: 'http', reason: 'host_limit' } as const;
 
 type Sources = { sources: Record<string, unknown>[] };
 
@@ -69,7 +73,7 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     /** A search with every kind of end, cut at 10 s by a cancel or at 40 s by the deadline. */
     async function searched(by: 'cancel' | 'deadline') {
       w = new World();
-      const hosts = ['priced', 'silent', 'refused', 'late', 'slow'];
+      const hosts = ['priced', 'silent', 'refused', 'late', 'slow', 'broke', 'heavy'];
       w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...hosts.map(page)) } });
       w.webAnswers.set('Widget Pro Canada', { hang: true, outcome: {} });
       w.reads.set(page('priced'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
@@ -77,7 +81,9 @@ describe('the shared deadline and cancel (S§5.6)', () => {
       w.reads.set(page('refused'), [{ fail: 'wall' }]);
       w.reads.set(page('late'), [{ fail: 'timeout' }]);
       w.reads.set(page('slow'), [{ hang: true, read: {} }]);
-      w.directoryStores = ['looking', 'cached'].map((h, i) => ({
+      w.reads.set(page('broke'), [{ fail: 'network' }]);
+      w.reads.set(page('heavy'), [{ fail: 'too_much_work' }]);
+      w.directoryStores = ['looking', 'cached', 'failing'].map((h, i) => ({
         storeId: 50 + i,
         host: `${h}.example.ca`,
         marketPrefix: '',
@@ -89,8 +95,9 @@ describe('the shared deadline and cancel (S§5.6)', () => {
         silent: true,
         report: { state: 'skipped' },
       });
+      w.directoryAnswers.set('failing.example.ca', { report: { state: 'failed', walled: false } });
       w.catalogTiming = { hang: true };
-      const svc = w.build({ catalog: w.catalog(), limits: { readsPerSearch: 5 } });
+      const svc = w.build({ catalog: w.catalog(), limits: { readsPerSearch: 7 } });
       const started = svc.start({ input: 'Widget Pro', origin: 'user' });
       if (!started.ok) throw new Error('not started');
       await w.advance(10 * SEC);
@@ -121,13 +128,50 @@ describe('the shared deadline and cancel (S§5.6)', () => {
       ]);
     });
 
-    it('at the deadline the record is as it was: cut is timed out, and nothing is stopped', async () => {
+    // P2-W4a: the deadline timed out every shop that had failed by then, though it had answered.
+    it('at the deadline only what was under way is timed out, and nothing is stopped', async () => {
       const sources = await searched('deadline');
-      for (const host of ['slow', 'looking', 'refused', 'late']) {
+      for (const host of ['slow', 'looking', 'late']) {
         expect(of(sources, host), host).toMatchObject({ ...OPEN, timedOut: true });
       }
+      expect(of(sources, 'refused')).toMatchObject({ ...OPEN, walled: true });
+      expect(of(sources, 'late')).toMatchObject({ readFailures: ['timed_out'] });
+      expect(of(sources, 'broke')).toMatchObject({ ...OPEN, readFailures: ['network_error'] });
+      expect(of(sources, 'heavy')).toMatchObject({ ...OPEN, readFailures: ['too_much_work'] });
+      expect(of(sources, 'priced')).toMatchObject({ ...DONE, verified: 1 });
+      expect(of(sources, 'silent')).toMatchObject(DONE);
+      expect(of(sources, 'failing')).toMatchObject(OPEN);
       expect(sources.find((s) => s.kind === 'catalog')).toMatchObject({ timedOut: true });
       for (const s of sources) expect(s).not.toHaveProperty('stopped');
+    });
+
+    // P2-W4a: a shop's own search reports no cause, so the run reads it from what the shop answered.
+    it.each<[string, number, FetchOutcome, boolean]>([
+      ['a request that gave up early', 5 * SEC, TIMED_OUT, true],
+      ['a request cut a hair before the deadline', 40 * SEC - 1, TIMED_OUT, true],
+      ['a turn at the host that never came', 40 * SEC - 1, NO_TURN, true],
+      ['a turn refused early', 5 * SEC, NO_TURN, false],
+      ['a server error, however late', 40 * SEC - 1, { kind: 'server_error', rung: 'http' }, false],
+    ])('a directory shop: %s (%i ms)', async (_, at, outcome, timedOut) => {
+      w = new World();
+      w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('slow')) } });
+      w.reads.set(page('slow'), [{ hang: true, read: {} }]);
+      w.directoryStores = [{ storeId: 50, host: 'dir.example.ca', marketPrefix: '' }];
+      w.directoryAnswers.set('dir.example.ca', { report: { state: 'failed', walled: false } });
+      const fetcher: Fetcher = {
+        get: async (request) => {
+          const seen = await w.fetcher.get(request);
+          if (!request.url.startsWith('directory:')) return seen;
+          await w.wait({ delayMs: at });
+          return { ...seen, outcome };
+        },
+      };
+      const started = w.build({ fetcher }).start({ input: 'Widget Pro', origin: 'user' });
+      if (!started.ok) throw new Error('not started');
+      await w.finish(started.searchRunId);
+      const sources = w.coverage(started.searchRunId);
+      expect(of(sources, 'dir')).toMatchObject({ ...OPEN, timedOut });
+      expect(of(sources, 'slow')).toMatchObject({ ...OPEN, timedOut: true });
     });
 
     it('a web search and a Catalog that had failed by then are not stopped', async () => {
@@ -384,6 +428,10 @@ describe('random interleavings of arms, reads, failures, a cancel and the deadli
             (store?.foundUnverified ?? 0) + (store?.verified ?? 0),
             `seed ${seed} ${f.host}`,
           ).toBe(1);
+          // P2-W4a: such a shop's one read had ended, so the deadline timed nothing out there.
+          if (f.host !== 'dir.example.ca') {
+            expect(store, `seed ${seed} ${f.host}`).toMatchObject({ timedOut: false });
+          }
         }
       } finally {
         w.dispose();
