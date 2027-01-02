@@ -11,7 +11,6 @@ import { request } from '../../http.ts';
 import {
   createBody,
   type EndpointView,
-  endpointName,
   type FormInput,
   type FormWire,
   modelsBody,
@@ -36,12 +35,12 @@ import { Button, WordedText } from '../../ui.tsx';
 const l = t.llm;
 
 /** Sentences in a live region that stays mounted while empty. */
-export function SaidList({ said }: { said: readonly Said[] }) {
+export function SaidList({ said, nth = 0 }: { said: readonly Said[]; nth?: number }) {
   return (
     <div role="status" aria-live="polite">
       {said.map((s, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list of sentences, replaced whole
-        <p key={i} className={`msg ${s.kind}`}>
+        <p key={`${nth}-${i}`} className={`msg ${s.kind}`}>
           <WordedText value={{ text: s.text, code: s.code }} />
         </p>
       ))}
@@ -290,8 +289,9 @@ export function EndpointForm({
             <Button
               type="submit"
               className="primary"
-              // A save that settles empties the list of models, and so switches its own button off.
-              closed={busy !== null || model.trim() === '' || (anthropic && models === null)}
+              closed={busy !== null}
+              // A save that settles empties the list of models.
+              empty={model.trim() === '' || (anthropic && models === null)}
             >
               {l.save}
             </Button>
@@ -308,9 +308,12 @@ export function EndpointForm({
  */
 export function FixEndpoint({
   endpoint,
+  name,
   onChanged,
 }: {
   endpoint: EndpointView;
+  /** What its buttons act on, for their accessible names. */
+  name: string;
   onChanged: (endpoint: EndpointView | null, said: readonly Said[]) => void;
 }) {
   const keyRef = useRef<HTMLInputElement>(null);
@@ -320,7 +323,6 @@ export function FixEndpoint({
   const [said, setSaid] = useState<readonly Said[]>([]);
   const wire = endpoint.wire === 'anthropic_messages' ? 'anthropic_messages' : 'chat_completions';
   const prefix = `llm-fix-${endpoint.id}`;
-  const about = endpointName(endpoint);
 
   async function retry(e: FormEvent) {
     e.preventDefault();
@@ -404,10 +406,10 @@ export function FixEndpoint({
       <SaidList said={said} />
       {busy && <p className="muted">{l.retrying}</p>}
       <div className="actions">
-        <Button type="submit" className="primary" closed={busy} about={about}>
+        <Button type="submit" className="primary" closed={busy} about={name}>
           {l.retry}
         </Button>
-        <Button closed={busy} about={about} onClick={remove}>
+        <Button closed={busy} about={name} onClick={remove}>
           {l.remove}
         </Button>
       </div>
@@ -421,9 +423,12 @@ export function FixEndpoint({
  */
 export function RekeyForm({
   endpoint,
+  name,
   onDone,
 }: {
   endpoint: EndpointView;
+  /** What its button acts on, for the button's accessible name. */
+  name: string;
   onDone: (next: EndpointView, said: readonly Said[]) => void;
 }) {
   const keyRef = useRef<HTMLInputElement>(null);
@@ -459,7 +464,7 @@ export function RekeyForm({
       />
       <SaidList said={said} />
       <div className="actions">
-        <Button type="submit" className="primary" closed={busy} about={endpointName(endpoint)}>
+        <Button type="submit" className="primary" closed={busy} about={name}>
           {busy ? l.retrying : l.rekeySave}
         </Button>
       </div>

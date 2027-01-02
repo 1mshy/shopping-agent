@@ -30,9 +30,12 @@ const l = t.llm;
 
 function Row({
   endpoint,
+  name,
   changed,
 }: {
   endpoint: EndpointView;
+  /** What its buttons act on, for their accessible names. */
+  name: string;
   changed: (next: EndpointView | null) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -43,7 +46,6 @@ function Row({
   const [editedAt, setEditedAt] = useState<string | null>(null);
   const row = endpointRow(endpoint, Date.now(), (iso) => formatTime(iso));
   const path = `/llm/endpoints/${endpoint.id}`;
-  const about = endpointName(endpoint);
   // Each form goes with its save, back to the button that opened it. The editor is a new one when the
   // record changed under it, and "Confirm these prices" goes once they are: to the editor's button too.
   const editor = useRef<HTMLButtonElement>(null);
@@ -124,14 +126,14 @@ function Row({
       <SaidList said={said} />
       {busy !== null && <p className="muted">{busy}</p>}
       <div className="actions">
-        <Button closed={busy !== null} about={about} onClick={toggle}>
+        <Button closed={busy !== null} about={name} onClick={toggle}>
           {row.on ? l.switchOff : l.switchOn}
         </Button>
-        <Button closed={busy !== null} about={about} onClick={probe}>
+        <Button closed={busy !== null} about={name} onClick={probe}>
           {l.probeAgain}
         </Button>
         {endpoint.recordMeta?.prices.incomplete === true && endpoint.prices !== null && (
-          <Button closed={busy !== null} about={about} onClick={confirmPrices}>
+          <Button closed={busy !== null} about={name} onClick={confirmPrices}>
             {l.confirmPrices}
           </Button>
         )}
@@ -139,7 +141,7 @@ function Row({
           ref={editor}
           aria-expanded={editing}
           closed={busy !== null}
-          about={about}
+          about={name}
           onClick={() => {
             const next = toggleEditor({ editing, editedAt });
             setEditing(next.editing);
@@ -152,18 +154,19 @@ function Row({
           ref={rekeyer}
           aria-expanded={rekeying}
           closed={busy !== null}
-          about={about}
+          about={name}
           onClick={() => setRekeying((v) => !v)}
         >
           {l.rekey}
         </Button>
-        <Button closed={busy !== null} about={about} onClick={remove}>
+        <Button closed={busy !== null} about={name} onClick={remove}>
           {l.remove}
         </Button>
       </div>
       {rekeying && (
         <RekeyForm
           endpoint={endpoint}
+          name={name}
           onDone={(next, lines) => {
             holdAtRekeyer();
             setSaid(lines);
@@ -179,6 +182,7 @@ function Row({
         <RecordEditor
           key={endpoint.updatedAt}
           endpoint={endpoint}
+          name={name}
           onSaved={(next, lines) => {
             holdAtEditor();
             setSaid(lines);
@@ -202,7 +206,15 @@ function Row({
 export function EndpointList() {
   const [endpoints, setEndpoints] = useState<readonly EndpointView[] | null>(null);
   const [adding, setAdding] = useState(false);
-  const [said, setSaid] = useState<readonly Said[]>([]);
+  /** `nth` counts them, so that the same sentence, as of a second removal, is announced again. */
+  const [{ said, nth }, setAnswer] = useState<{ said: readonly Said[]; nth: number }>({
+    said: [],
+    nth: 0,
+  });
+  const say = useCallback(
+    (lines: readonly Said[]) => setAnswer((was) => ({ said: lines, nth: was.nth + 1 })),
+    [],
+  );
   const [toFix, setToFix] = useState<readonly EndpointView[]>([]);
   // A row goes when it is removed, and a form with its save.
   const heading = useRef<HTMLHeadingElement>(null);
@@ -217,9 +229,9 @@ export function EndpointList() {
       const r = await request<{ endpoints: EndpointView[] }>('GET', '/llm/endpoints');
       setEndpoints(r.endpoints);
     } catch (err) {
-      setSaid([refusalSaid(toRefusal(err))]);
+      say([refusalSaid(toRefusal(err))]);
     }
-  }, []);
+  }, [say]);
 
   useEffect(() => {
     void load();
@@ -231,7 +243,7 @@ export function EndpointList() {
     // they are then (another row may have changed, been removed or added meanwhile).
     if (next === null) {
       hold();
-      setSaid([{ kind: 'ok', text: l.removed, code: null }]);
+      say([{ kind: 'ok', text: l.removed, code: null }]);
     }
     setEndpoints((rows) => replaceOrDrop(rows ?? [], id, next));
     setToFix((rows) => afterFix(rows, id, next));
@@ -240,7 +252,7 @@ export function EndpointList() {
   function saved(outcomes: RoleOutcome[]) {
     hold();
     const s = wizardSummary(outcomes);
-    setSaid(s.said);
+    say(s.said);
     setToFix(s.toFix);
     if (s.toFix.length === 0) setAdding(false);
     void load();
@@ -256,17 +268,23 @@ export function EndpointList() {
       {endpoints !== null && !anyOn && <p className="muted">{l.noModel}</p>}
       <ul className="plain">
         {endpoints?.map((e) => (
-          <Row key={e.id} endpoint={e} changed={(next) => changed(e.id, next)} />
+          <Row
+            key={e.id}
+            endpoint={e}
+            name={endpointName(e, endpoints)}
+            changed={(next) => changed(e.id, next)}
+          />
         ))}
       </ul>
-      <SaidList said={said} />
+      <SaidList said={said} nth={nth} />
       {toFix.map((e) => (
         <FixEndpoint
           key={e.id}
           endpoint={e}
+          name={endpointName(e, endpoints ?? toFix)}
           onChanged={(next, lines) => {
             hold();
-            setSaid(lines);
+            say(lines);
             // The server's answer replaces the entry, so a later PATCH carries its fresh stamp.
             setToFix((rows) => afterFix(rows, e.id, next));
             void load();

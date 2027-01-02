@@ -13,6 +13,7 @@ import type {
   SetupStatusResponse,
 } from '@agentic-dasher/shared';
 import { ApiFailure } from '../http.ts';
+import { nameAmong } from '../names.ts';
 import { t, type Worded, worded } from '../strings.ts';
 
 const l = t.llm;
@@ -111,9 +112,17 @@ export interface EndpointRow {
   readonly warnings: readonly string[];
 }
 
-/** What an endpoint's buttons say they act on: two can have one name, made from the use and the wire. */
-export const endpointName = (e: Pick<EndpointView, 'name' | 'model'>): string =>
-  `${e.name}, ${e.model}`;
+type Named = Pick<EndpointView, 'name' | 'model' | 'baseUrl'>;
+/**
+ * What an endpoint's buttons say they act on. The name is made from the use and the wire, so two can
+ * have one name and one model: the host then tells them apart, or the path.
+ */
+export function endpointName(e: Named, all: readonly Named[]): string {
+  return nameAmong(e, all, (x) => {
+    const at = URL.canParse(x.baseUrl) ? new URL(x.baseUrl) : null;
+    return [`${x.name}, ${x.model}`, ...(at === null ? [] : [at.host, at.pathname])];
+  });
+}
 
 /** A row of the Settings list. `now` decides only whether the breaker is still open. */
 export function endpointRow(

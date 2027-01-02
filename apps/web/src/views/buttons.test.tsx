@@ -1,27 +1,37 @@
 // @vitest-environment jsdom
 // The app's buttons as the keyboard and a screen reader meet them (S§5.12 "Buttons", P2-W5): each says
 // what it acts on, keeps the focus while its request runs and sends one request only, and hands the
-// focus on where it goes away with its result.
+// focus on where it goes away with its result. Every button that sends something is in the table at
+// the end.
 import type { WatchDetail, WatchListingView, WatchView } from '@agentic-dasher/shared';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConversationController } from '../chat/conversation.ts';
+import { BROWSER_DEPS } from '../chat/deps.ts';
+import { answered, asking, card, conversation, asked as question } from '../chat/fixtures.ts';
 import { ListController } from '../chat/list.ts';
 import { ProposalController } from '../chat/proposal.ts';
 import type { EndpointView } from '../llm/endpoints.ts';
 import { FilesController } from '../review/files.ts';
 import { sheet } from '../review/fixtures.ts';
-import { candidate, message } from '../search/fixtures.ts';
+import { candidate, coverageRecord, message } from '../search/fixtures.ts';
 import type { SseMessage } from '../search/live.ts';
 import { t } from '../strings.ts';
-import { Button } from '../ui.tsx';
+import { Button, formatTime } from '../ui.tsx';
 import { AlertsView } from './Alerts.tsx';
-import type { Channel } from './Channels.tsx';
-import { ConversationList } from './chat/ConversationList.tsx';
+import { type Channel, ChannelForm, ChannelRow } from './Channels.tsx';
+import { ConversationList, StartButton } from './chat/ConversationList.tsx';
+import { ConversationView } from './chat/ConversationView.tsx';
 import { ProposalCard } from './chat/ProposalCard.tsx';
+import { Login, Setup } from './Gate.tsx';
+import { LocaleStep } from './Locale.tsx';
+import { EndpointList } from './llm/EndpointList.tsx';
+import { LlmStep } from './llm/LlmStep.tsx';
 import { FileList } from './review/FileList.tsx';
 import { SettingsView } from './Settings.tsx';
 import { RunView } from './search/RunView.tsx';
+import { SearchView } from './search/SearchView.tsx';
 import { WatchDetailView } from './WatchDetail.tsx';
 import { WatchesView } from './Watches.tsx';
 
@@ -33,6 +43,8 @@ let asked: string[];
 /** The next answers wait until they are let go. */
 let gate: Promise<void> | null;
 let send: (m: SseMessage) => void;
+/** How far the browser's clock has been put on. */
+let passed: number;
 
 async function request(method: string, path: string): Promise<Response> {
   asked.push(`${method} ${path}`);
@@ -60,9 +72,19 @@ beforeEach(() => {
       close() {}
     },
   );
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
   answers = {};
   asked = [];
   gate = null;
+  passed = 0;
+  const clock = performance.now.bind(performance);
+  vi.spyOn(performance, 'now').mockImplementation(() => clock() + passed);
   vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
     request(init.method ?? 'GET', url.replace('/api', '')),
   );
@@ -73,6 +95,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const show = (view: ReactNode) => act(async () => root.render(view));
@@ -86,11 +109,37 @@ const named = (name: string) => {
   return found[0] as HTMLButtonElement;
 };
 /** As the keyboard does it: the focus is there first. */
-const press = (name: string) =>
+const pressAtOnce = (name: string) =>
   act(async () => {
     named(name).focus();
     named(name).click();
   });
+/** A press of its own, half a second after all that was before. */
+function press(name: string) {
+  passed += 500;
+  return pressAtOnce(name);
+}
+async function fill(selector: string, value: string) {
+  const field = document.querySelector(selector) as HTMLInputElement;
+  await act(async () => {
+    // Past React's own setter, which would take the value for one it knows.
+    const own = Object.getPrototypeOf(field);
+    Object.getOwnPropertyDescriptor(own, 'value')?.set?.call(field, value);
+    for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, { bubbles: true }));
+  });
+}
+/** What a person does elsewhere on the page; a click on plain text, or a Tab out, drops the focus. */
+const GOES_ON: readonly [string, () => void][] = [
+  ['a click on plain text', () => happen(new Event('pointerdown', { bubbles: true }), true)],
+  ['the wheel', () => happen(new Event('wheel', { bubbles: true }))],
+  ['a finger', () => happen(new Event('touchmove', { bubbles: true }))],
+  ['Tab', () => happen(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }), true)],
+  ['Page Down', () => happen(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }))],
+];
+function happen(e: Event, drops = false) {
+  (document.activeElement ?? document.body).dispatchEvent(e);
+  if (drops) (document.activeElement as HTMLElement).blur();
+}
 /** Holds the answers from now on, until the function given back is called. */
 function wait() {
   let letGo = () => {};
@@ -200,6 +249,120 @@ describe('on the settings page', () => {
     await letGo();
     expect(buttons().map(nameOf)).not.toContain('Remove: Phone');
     expect(focused()).toBe(named('Test: Tablet'));
+  });
+
+  it.each(GOES_ON)('nor after %s', async (_what, goOn) => {
+    answers['DELETE /channels/1'] = { channel: { ...channel(1, 'Phone'), removedAt: AT } };
+    const letGo = wait();
+    await press('Remove: Phone');
+    await act(async () => goOn());
+    await letGo();
+    expect(buttons().map(nameOf)).not.toContain('Remove: Phone');
+    expect(focused()).toBe(document.body);
+  });
+
+  it('the second removal is announced though it reads as the first did', async () => {
+    answers['GET /channels'] = { channels: [channel(1, 'Phone'), channel(2, 'Phone')] };
+    await show(<SettingsView key="two" onChangeMarket={() => {}} />);
+    const line = (text: string) =>
+      [...document.querySelectorAll('[role="status"] p')].find((p) => p.textContent === text);
+    const AS_KIND = 'Phone, ntfy, ntfy.example.org';
+    answers['DELETE /channels/1'] = { channel: { ...channel(1, 'Phone'), removedAt: AT } };
+    answers['DELETE /channels/2'] = { channel: { ...channel(2, 'Phone'), removedAt: AT } };
+    passed += 500;
+    await act(async () =>
+      buttons()
+        .find((b) => nameOf(b) === `Remove: ${AS_KIND}`)
+        ?.click(),
+    );
+    const first = line('“Phone” was removed.');
+    await press('Remove: Phone');
+    expect(line('“Phone” was removed.')).toBeDefined();
+    expect(line('“Phone” was removed.')).not.toBe(first);
+    for (const id of [1, 2]) answers[`DELETE /llm/endpoints/${id}`] = {};
+    await press(`Remove it: ${ONE}`);
+    const model = line(t.llm.removed);
+    await press('Remove it: Anthropic (Claude) for judging matches, model-two');
+    expect(line(t.llm.removed)).toBeDefined();
+    expect(line(t.llm.removed)).not.toBe(model);
+  });
+
+  it('two of one name are told apart by their kind or host, never by more of the address', async () => {
+    const hook = { type: 'webhook', config: { url: 'https://hooks.example.org/made-up-secret' } };
+    const other = { config: { serverUrl: 'https://push.example.net', topic: 'made-up-secret' } };
+    answers['GET /channels'] = {
+      channels: [
+        channel(1, 'Phone'),
+        { ...channel(2, 'Phone'), ...hook },
+        { ...channel(3, 'Phone'), ...other },
+        channel(4, 'Tablet'),
+      ],
+    };
+    const at = (id: number, baseUrl: string) => ({ ...endpoint(id, 'm'), name: 'Local', baseUrl });
+    answers['GET /llm/endpoints'] = {
+      endpoints: [
+        at(1, 'https://one.example/v1'),
+        at(2, 'https://two.example/v1'),
+        at(3, 'https://two.example/v2'),
+      ],
+    };
+    await show(<SettingsView key="alike" onChangeMarket={() => {}} />);
+    expectTold();
+    const tests = buttons().filter((b) => ['Test', 'Remove it'].includes(b.textContent ?? ''));
+    expect(tests.map(nameOf)).toEqual([
+      'Remove it: Local, m, one.example',
+      'Remove it: Local, m, two.example, /v1',
+      'Remove it: Local, m, two.example, /v2',
+      'Test: Phone, ntfy, ntfy.example.org',
+      'Test: Phone, webhook',
+      'Test: Phone, ntfy, push.example.net',
+      'Test: Tablet',
+    ]);
+    expect(buttons().map(nameOf).join()).not.toContain('made-up-secret');
+  });
+
+  it('what is in a channel’s form cannot be changed while it saves', async () => {
+    const withSecret = { channels: [{ ...channel(1, 'Phone'), hasSecret: true }] };
+    answers['GET /channels'] = withSecret;
+    await show(<SettingsView key="form" onChangeMarket={() => {}} />);
+    await press('Edit channel: Phone');
+    const fields = () => [...document.querySelectorAll<HTMLInputElement>('.channel-form input')];
+    const typed = () => fields().filter((f) => f.type !== 'checkbox');
+    const box = () => fields().find((f) => f.type === 'checkbox') as HTMLInputElement;
+    expect(typed()).toHaveLength(5);
+    expect(typed().some((f) => f.readOnly)).toBe(false);
+    const letGo = wait();
+    await press('Save: Phone');
+    expect(typed().every((f) => f.readOnly && !f.disabled)).toBe(true);
+    await act(async () => box().click());
+    expect([box().checked, box().disabled]).toEqual([false, false]);
+    // Refused: all of it can be changed again.
+    await letGo();
+    expect(typed().some((f) => f.readOnly)).toBe(false);
+    await act(async () => box().click());
+    expect(box().checked).toBe(true);
+  });
+
+  it('a key cannot be typed while a request runs, and a model is saved once one was listed', async () => {
+    await press('Add a model');
+    await act(async () =>
+      document.querySelector<HTMLInputElement>('input[name=llm-wire]')?.click(),
+    );
+    const save = () => named('Save and test');
+    const key = () => document.querySelector('#llm-key') as HTMLInputElement;
+    await fill('#llm-key', 'a-made-up-key');
+    expect(save().getAttribute('aria-disabled')).toBe('true');
+    await press('Save and test');
+    expect(sent('POST')).toEqual([]);
+    answers['POST /llm/models'] = { models: [{ id: 'a', displayName: 'A' }] };
+    const letGo = wait();
+    await press(t.llm.listModels);
+    expect([key().readOnly, key().disabled]).toEqual([true, false]);
+    await letGo();
+    expect(key().readOnly).toBe(false);
+    expect(save().hasAttribute('aria-disabled')).toBe(false);
+    await press('Save and test');
+    expect(sent('POST').at(-1)).toBe('POST /llm/endpoints');
   });
 
   it('nor where the press gave the button no focus, as a mouse in Safari', async () => {
@@ -377,6 +540,94 @@ describe('on a watch’s own page', () => {
     expect(focused()?.tagName).toBe('H1');
   });
 
+  it.each(GOES_ON)('"Archive" leaves the focus and the window after %s', async (_what, goOn) => {
+    await open(watch());
+    answers['DELETE /watches/7'] = {};
+    const letGo = wait();
+    await press('Archive');
+    now(watch({ status: 'archived' }));
+    await act(async () => goOn());
+    await letGo();
+    expect(buttons().map((b) => b.textContent)).not.toContain('Archive');
+    expect(focused()).toBe(document.body);
+  });
+
+  it('a button that went away takes no focus from the one the person went to', async () => {
+    await open(watch(), listing(3));
+    answers['POST /watches/7/listings/3/exclude'] = { changed: true };
+    const letGo = wait();
+    await press(`Stop following: ${HERE}`);
+    await act(async () => named(`History: ${HERE}`).focus());
+    now(watch(), listing(3, { role: 'excluded', alerts: null }));
+    await letGo();
+    expect(focused()).toBe(named(`History: ${HERE}`));
+  });
+
+  it('a button that its answer switches off hands the focus on, as one that goes away', async () => {
+    await open(watch());
+    answers['POST /refresh'] = { watch: { state: 'not_due', nextCheckAt: AT } };
+    // Archived meanwhile on another page.
+    now(watch({ status: 'archived' }));
+    await press('Check now');
+    expect(named('Check now').disabled).toBe(true);
+    expect(focused()?.tagName).toBe('H1');
+  });
+
+  it('of an archived watch a listing’s buttons are off, all but its history', async () => {
+    const red = {
+      key: 'r',
+      label: 'Red',
+      chosenBy: 'link',
+      choices: [{ key: 'b', label: 'Blue' }],
+    };
+    await open(
+      watch({ status: 'archived' }),
+      listing(1, { title: 'Lamp', variant: red as never }),
+      listing(2, { role: 'candidate' }),
+      listing(3, { blocked: true }),
+    );
+    const on = [...document.querySelectorAll<HTMLButtonElement>('article button')].filter(
+      (b) => !b.disabled,
+    );
+    expect(on.map((b) => b.textContent)).toEqual(['History', 'History', 'History']);
+  });
+
+  it('the second of a double press does not undo the first, and a later one is a press', async () => {
+    await open(watch());
+    answers['PATCH /watches/7'] = {};
+    now(watch({ status: 'paused' }));
+    await press('Pause');
+    passed += 300;
+    await pressAtOnce('Resume');
+    expect(sent('PATCH')).toHaveLength(1);
+    // Nothing tells that it waits: it is over before a person has read the answer.
+    expect(named('Resume').hasAttribute('aria-disabled')).toBe(false);
+    passed += 200;
+    await pressAtOnce('Resume');
+    expect(sent('PATCH')).toHaveLength(2);
+  });
+
+  it('after a failure too, and a press left out does not make the wait longer', async () => {
+    await open(watch());
+    await press('Pause');
+    expect(said()).toContain('refused');
+    passed += 400;
+    await pressAtOnce('Pause');
+    expect(sent('PATCH')).toHaveLength(1);
+    passed += 100;
+    await pressAtOnce('Pause');
+    expect(sent('PATCH')).toHaveLength(2);
+  });
+
+  it('and another button can be pressed at once', async () => {
+    await open(watch());
+    answers['PATCH /watches/7'] = {};
+    answers['POST /refresh'] = { watch: { state: 'not_due', nextCheckAt: AT } };
+    await press('Pause');
+    await pressAtOnce('Check now');
+    expect(asked.slice(-3)).toEqual(['GET /watches/7', 'POST /refresh', 'GET /watches/7']);
+  });
+
   it('"Check now" and the Save of the rules keep it', async () => {
     await open(watch());
     answers['POST /refresh'] = { watch: { state: 'not_due', nextCheckAt: AT } };
@@ -429,6 +680,39 @@ describe('in the lists', () => {
     expectTold();
     await (await expectHeld('Delete the conversation: talk 1', 'DELETE'))();
     expect(focused()?.textContent).toBe(t.chat.listTitle);
+  });
+
+  it('but not where the person went on by a click on plain text', async () => {
+    const item = (id: number) => ({ id, createdAt: AT, preview: `talk ${id}` });
+    answers['GET /chat/conversations'] = { items: [item(1), item(2)], next: null };
+    answers['DELETE /chat/conversations/1'] = {};
+    await show(
+      <ConversationList controller={new ListController(BROWSER_DEPS)} onOpen={() => {}} />,
+    );
+    const letGo = wait();
+    await press('Delete the conversation: talk 1');
+    await act(async () => GOES_ON[0]?.[1]());
+    await letGo();
+    expect(buttons().map(nameOf)).not.toContain('Delete the conversation: talk 1');
+    expect(focused()).toBe(document.body);
+  });
+
+  it('conversations that begin alike, or are empty, are told apart by when they began', async () => {
+    const item = (id: number, preview: string | null) => ({
+      ...{ id, preview, createdAt: `2026-11-${10 + id}T09:30:00.000Z` },
+    });
+    answers['GET /chat/conversations'] = {
+      items: [item(1, 'hello'), item(2, 'hello'), item(3, null), item(4, null), item(5, 'lamp')],
+      next: null,
+    };
+    await show(
+      <ConversationList controller={new ListController(BROWSER_DEPS)} onOpen={() => {}} />,
+    );
+    expectTold();
+    const day = formatTime('2026-11-12T09:30:00.000Z');
+    named(`hello, ${day}`);
+    named(`Delete the conversation: hello, ${day}`);
+    named('Delete the conversation: lamp');
   });
 
   it('a file to label that is deleted or set aside does too', async () => {
@@ -495,6 +779,21 @@ describe('in a search and in the chat', () => {
     expect(focused()?.textContent).toBe('Search #12: Widget');
   });
 
+  it('a suggestion that is done takes the focus, but not after a click on plain text', async () => {
+    const done = { id: 8, result: 'dismissed', message: 'done', applied: null, refusalCode: null };
+    for (const goOn of [false, true]) {
+      answers['GET /chat/proposals/8'] = card();
+      answers['POST /chat/proposals/8/dismiss'] = done;
+      const controller = new ProposalController(8, BROWSER_DEPS);
+      await show(<ProposalCard key={String(goOn)} controller={controller} name="Suggestion A" />);
+      const letGo = wait();
+      await press('Dismiss: Suggestion A');
+      if (goOn) await act(async () => GOES_ON[0]?.[1]());
+      await letGo();
+      expect(focused()?.tagName).toBe(goOn ? 'BODY' : 'ARTICLE');
+    }
+  });
+
   it('the buttons of a suggestion’s card say which suggestion', async () => {
     const card = {
       ...{ id: 5, state: 'pending', change: null, wouldRefuse: null, expiresAt: AT },
@@ -515,6 +814,19 @@ describe('in a search and in the chat', () => {
   });
 });
 
+describe('a key that is held down', () => {
+  it.each(['Enter', ' '])('presses once: “%s”', async (key) => {
+    await show(<Button>Test</Button>);
+    const down = (repeat: boolean, k = key) => {
+      const e = new KeyboardEvent('keydown', { key: k, repeat, bubbles: true, cancelable: true });
+      named('Test').dispatchEvent(e);
+      // The browser presses the button unless this is so.
+      return e.defaultPrevented;
+    };
+    expect([down(false), down(true), down(true, 'Tab')]).toEqual([false, true, false]);
+  });
+});
+
 describe('a button of a form', () => {
   it('that is closed sends nothing, by a press or by Enter in a field, which presses it', async () => {
     const submitted = vi.fn((e: { preventDefault(): void }) => e.preventDefault());
@@ -530,7 +842,373 @@ describe('a button of a form', () => {
     await press('Save');
     expect(submitted).not.toHaveBeenCalled();
     await show(form(false));
+    // The one before was no request, but looked like one to the button.
     await press('Save');
     expect(submitted).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('every button that sends something sends it once, pressed again while it waits', () => {
+  const no = () => {};
+  const RUN = {
+    ...{ id: 12, status: 'running', input: 'Widget', market: null, intent: null, coverage: null },
+    ...{ result: null, createdAt: null, endedAt: null, cancelRequestedAt: null, refines: null },
+    origin: 'user',
+  };
+  const priced = {
+    ...endpoint(1, 'model-one'),
+    prices: {
+      currency: 'USD',
+      standard: { input: 1000, output: 2000, cacheRead: null, cacheWrite: null },
+      longPrompt: null,
+    },
+    recordMeta: { prices: { incomplete: true, note: null }, lastProbe: null },
+  };
+  const robots = { key: 'fetch.robots', value: 'observe', isSet: true, source: 'default' };
+  const wire = (n: number) =>
+    act(async () =>
+      document.querySelectorAll<HTMLInputElement>('input[name=llm-wire]')[n]?.click(),
+    );
+  const chat = (over: object, ...messages: never[]) => {
+    answers['GET /chat/conversations/1'] = conversation(messages, over as never);
+    return show(
+      <ConversationView
+        controller={new ConversationController(1, BROWSER_DEPS)}
+        onOpen={no}
+        onBack={no}
+        newConversation={null}
+      />,
+    );
+  };
+  const proposal = (given: unknown) => {
+    answers['GET /chat/proposals/8'] = given;
+    const controller = new ProposalController(8, BROWSER_DEPS);
+    return show(<ProposalCard controller={controller} name="Suggestion A" />);
+  };
+  const run = () => <RunView id={12} onOpen={no} onBack={no} onMarketNotSet={no} />;
+  const median = { amountMinor: 1000, currency: 'CAD' };
+  const chip = {
+    ...{ type: 'clarify', ask: true, attribute: 'colour', spreadBp: 500 },
+    options: [
+      { value: 'Red', offers: 2, stores: 2, median },
+      { value: 'Blue', offers: 2, stores: 2, median },
+    ],
+  };
+
+  /** Draws each view, in a state in which its buttons can be pressed; and what each then sends. */
+  const VIEWS: readonly [string, () => Promise<unknown>, Record<string, string>][] = [
+    [
+      'the settings',
+      async () => {
+        answers['GET /settings'] = { settings: [robots] };
+        answers['GET /channels'] = { channels: [] };
+        answers['GET /llm/endpoints'] = { endpoints: [] };
+        await show(<SettingsView onChangeMarket={no} />);
+        await fill('#robots-mode', 'strict');
+        await fill('#current-password', 'made-up');
+        await fill('#new-password', 'made-up-password-1');
+        await fill('#confirm-password', 'made-up-password-1');
+      },
+      {
+        [`Save: ${t.robotsMode}`]: 'PUT /settings/fetch.robots',
+        'Change password': 'POST /auth/password',
+      },
+    ],
+    [
+      'a channel and its form, and the form that adds one',
+      async () => {
+        await show(
+          <>
+            <ChannelForm changed={no} />
+            <ChannelRow channel={channel(1, 'Phone')} name="Phone" changed={no} />
+          </>,
+        );
+        await press('Add channel');
+        await press('Edit channel: Phone');
+        await fill('.card.channel-form input[name=name]', 'New');
+        await fill('.card.channel-form input[name=url]', 'https://h.example/x');
+      },
+      {
+        'Save: the new channel': 'POST /channels',
+        'Test: Phone': 'POST /channels/1/test',
+        'Disable: Phone': 'POST /channels/1/disable',
+        'Remove: Phone': 'DELETE /channels/1',
+        'Save: Phone': 'PATCH /channels/1',
+      },
+    ],
+    [
+      'a model and its forms, and the form that adds one',
+      async () => {
+        answers['GET /llm/endpoints'] = { endpoints: [priced] };
+        await show(<EndpointList />);
+        await press('Add a model');
+        await wire(1);
+        await fill('#llm-base-url', 'https://x.example/v1');
+        await fill('#llm-model-id', 'm');
+        await press(`Enter the key again: ${ONE}`);
+        await fill('#llm-rekey-1', 'made-up');
+        await press(`Edit capabilities and prices: ${ONE}`);
+        await fill('#llm-record-1-maxOutputTokens', '5');
+      },
+      {
+        [`Switch off: ${ONE}`]: 'POST /llm/endpoints/1/disable',
+        [`Test again: ${ONE}`]: 'POST /llm/endpoints/1/probe',
+        [`Confirm these prices: ${ONE}`]: 'PUT /llm/endpoints/1/record',
+        [`Remove it: ${ONE}`]: 'DELETE /llm/endpoints/1',
+        [`Save the key and test: ${ONE}`]: 'PATCH /llm/endpoints/1',
+        [`Save: ${ONE}`]: 'PUT /llm/endpoints/1/record',
+        'Save and test': 'POST /llm/endpoints',
+      },
+    ],
+    [
+      'the wizard’s model step',
+      async () => {
+        await show(<LlmStep onDone={no} />);
+        await wire(0);
+        await fill('#llm-key', 'made-up');
+        answers['POST /llm/models'] = { models: [{ id: 'a', displayName: 'A' }] };
+        await press(t.llm.listModels);
+      },
+      {
+        [t.llm.listModels]: 'POST /llm/models',
+        'Save and test': 'POST /llm/endpoints',
+        [t.llm.skip]: 'PUT /settings/setup.llmStepDone',
+      },
+    ],
+    [
+      'the wizard’s model step with a model to mend',
+      async () => {
+        await show(<LlmStep onDone={no} />);
+        await wire(1);
+        await fill('#llm-base-url', 'https://x.example/v1');
+        await fill('#llm-model-id', 'm');
+        let id = 0;
+        answers['POST /llm/endpoints'] = () => {
+          id += 1;
+          return {
+            endpoint: {
+              ...endpoint(id, `model-${id}`, AT),
+              name: 'Local',
+              wire: 'chat_completions',
+            },
+            probe: { ok: false, reason: 'auth', detail: null },
+          };
+        };
+        await press('Save and test');
+      },
+      {
+        'Try again: Local, model-1': 'POST /llm/endpoints/1/probe',
+        'Remove it: Local, model-1': 'DELETE /llm/endpoints/1',
+        'Try again: Local, model-2': 'POST /llm/endpoints/2/probe',
+        'Remove it: Local, model-2': 'DELETE /llm/endpoints/2',
+        [t.llm.skip]: 'PUT /settings/setup.llmStepDone',
+      },
+    ],
+    [
+      'a watch',
+      async () => {
+        const choices = [{ key: 'b', label: 'Blue' }];
+        answers['GET /watches/7'] = {
+          watch: watch(),
+          listings: [
+            listing(1, {
+              title: 'Lamp',
+              variant: { key: 'r', label: 'Red', chosenBy: 'link', choices } as never,
+            }),
+            listing(2, { title: 'Two', role: 'candidate' }),
+            listing(3, {
+              ...{ title: 'Three', lastError: 'other_id_here' },
+              product: { now: '900', refused: '700', taken: null, ended: null },
+            }),
+            listing(4, { title: 'Four', blocked: true }),
+          ],
+        };
+        await show(<WatchDetailView id={7} onBack={no} />);
+        await fill('#variant-1', 'b');
+      },
+      {
+        'Check now': 'POST /refresh',
+        Pause: 'PATCH /watches/7',
+        Archive: 'DELETE /watches/7',
+        Save: 'PATCH /watches/7',
+        'Track this variant: Lamp, Red, shop.example.ca': 'POST /watches/7/listings/1/variant',
+        'Stop following: Lamp, Red, shop.example.ca': 'POST /watches/7/listings/1/exclude',
+        'Wrong match: Lamp, Red, shop.example.ca': 'POST /watches/7/listings/1/wrong-match',
+        'Stop following: Two, shop.example.ca': 'POST /watches/7/listings/2/exclude',
+        'Follow: Two, shop.example.ca': 'POST /watches/7/listings/2/track',
+        'Wrong match: Two, shop.example.ca': 'POST /watches/7/listings/2/wrong-match',
+        [`${t.product.take}: Three, shop.example.ca`]: 'POST /watches/7/listings/3/product',
+        'Stop following: Three, shop.example.ca': 'POST /watches/7/listings/3/exclude',
+        'Wrong match: Three, shop.example.ca': 'POST /watches/7/listings/3/wrong-match',
+        'Stop following: Four, shop.example.ca': 'POST /watches/7/listings/4/exclude',
+        'Wrong match: Four, shop.example.ca': 'POST /watches/7/listings/4/wrong-match',
+        'Read it again: Four, shop.example.ca': 'POST /watches/7/listings/4/unblock',
+      },
+    ],
+    [
+      'the watches',
+      async () => {
+        answers['GET /watches'] = { watches: [] };
+        await show(<WatchesView onOpen={no} onMarketNotSet={no} />);
+        await fill('form input', 'Widget');
+      },
+      { Watch: 'POST /watches' },
+    ],
+    [
+      'the alerts',
+      async () => {
+        answers['GET /notifications'] = { items: [], next: 9 };
+        await show(<AlertsView />);
+      },
+      { 'Load more': 'GET /notifications?before=9' },
+    ],
+    [
+      'the searches',
+      async () => {
+        answers['GET /search'] = { items: [], next: 9 };
+        await show(<SearchView onOpen={no} onMarketNotSet={no} />);
+        await fill('form input', 'Widget');
+      },
+      { Search: 'POST /search', 'Load more': 'GET /search?before=9' },
+    ],
+    [
+      'a search going on',
+      async () => {
+        answers['GET /search/12'] = RUN;
+        await show(run());
+        const block = candidate(1, 'one.example.ca', 39_999);
+        await act(async () => send(message(1, 'block', { blockId: 1, block })));
+      },
+      {
+        'Cancel search': 'POST /search/12/cancel',
+        [`Watch this: ${candidate(1, 'x', 1).title}, one.example.ca`]: 'POST /watches',
+      },
+    ],
+    [
+      'a search that asks back',
+      async () => {
+        const result = {
+          ...{ kind: 'ranked', groups: [], apart: [], headline: null, noHeadline: null },
+          ...{ rulesOnly: true, clarify: chip },
+        };
+        const ended = { status: 'completed', coverage: coverageRecord };
+        answers['GET /search/12'] = { ...RUN, ...ended, result };
+        await show(run());
+        await act(async () => {
+          send(message(1, 'block', { blockId: 1, block: chip }));
+          send(message(2, 'end', ended));
+        });
+      },
+      { Red: 'POST /search/12/refine', Blue: 'POST /search/12/refine' },
+    ],
+    [
+      'the conversations',
+      async () => {
+        const item = (id: number) => ({ id, createdAt: AT, preview: `talk ${id}` });
+        answers['GET /chat/conversations'] = { items: [item(1)], next: 1 };
+        const controller = new ListController(BROWSER_DEPS);
+        await show(<ConversationList controller={controller} onOpen={no} />);
+      },
+      {
+        [t.chat.start]: 'POST /chat/conversations',
+        'Delete the conversation: talk 1': 'DELETE /chat/conversations/1',
+        'Load more': 'GET /chat/conversations?before=1',
+      },
+    ],
+    [
+      'the start of a conversation',
+      () => show(<StartButton controller={new ListController(BROWSER_DEPS)} onOpen={no} />),
+      { [t.chat.start]: 'POST /chat/conversations' },
+    ],
+    [
+      'a conversation',
+      async () => {
+        await chat({}, question(1) as never, answered(2) as never);
+        await fill('textarea', 'hello');
+      },
+      { [t.chat.send]: 'POST /chat/conversations/1/messages' },
+    ],
+    [
+      'a conversation that is being answered',
+      () => chat({ run: { answers: 1, state: 'running' } }, question(1) as never),
+      { [t.chat.stop]: 'POST /chat/conversations/1/cancel' },
+    ],
+    [
+      'a suggestion',
+      () => proposal(card()),
+      {
+        'Confirm: Suggestion A': 'POST /chat/proposals/8/confirm',
+        'Dismiss: Suggestion A': 'POST /chat/proposals/8/dismiss',
+      },
+    ],
+    [
+      'a suggestion that asks for a target',
+      () => proposal(card({ change: asking() })),
+      { 'Dismiss: Suggestion A': 'POST /chat/proposals/8/dismiss' },
+    ],
+    [
+      'the files to label',
+      async () => {
+        const { pairs: _, ...rest } = sheet();
+        const entry = { ...rest, id: 'a', reviewedAt: null };
+        answers['GET /review/files'] = { entries: [entry], damaged: ['c'], unreadable: [] };
+        const controller = new FilesController(BROWSER_DEPS as never, no);
+        await show(<FileList controller={controller} onOpen={no} onBack={no} />);
+      },
+      {
+        [`Delete ${sheet().run.id}`]: 'DELETE /review/files/a',
+        'Move it out of the list: c': 'DELETE /review/files/c',
+      },
+    ],
+    [
+      'the first password',
+      async () => {
+        await show(<Setup onDone={no} />);
+        await fill('#pw', 'a-made-up-password-1');
+        await fill('#pw2', 'a-made-up-password-1');
+      },
+      { [t.setupSubmit]: 'POST /auth/setup' },
+    ],
+    [
+      'the sign-in',
+      async () => {
+        await show(<Login onDone={no} notice={null} />);
+        await fill('#pw', 'made-up');
+      },
+      { [t.loginSubmit]: 'POST /auth/login' },
+    ],
+    [
+      'the market',
+      async () => {
+        answers['GET /settings'] = { settings: [] };
+        await show(<LocaleStep onDone={no} />);
+        await fill('#country', 'CA');
+        await fill('#currency', 'CAD');
+        await fill('#language', 'en');
+      },
+      { [t.localeSubmit]: 'PUT /settings/market.country' },
+    ],
+  ];
+
+  it.each(VIEWS)('%s', async (_view, draw, sends) => {
+    const found: Record<string, string> = {};
+    await draw();
+    const count = buttons().length;
+    for (let i = 0; i < count; i++) {
+      await show(null);
+      await draw();
+      const pressed = buttons()[i] as HTMLButtonElement;
+      const name = nameOf(pressed);
+      asked = [];
+      passed += 500;
+      const letGo = wait();
+      await act(async () => pressed.click());
+      await act(async () => pressed.click());
+      const requests = asked.filter((a) => !a.startsWith('GET ') || a.includes('before='));
+      if (requests.length > 0) found[name] = requests.join(' and ');
+      await show(null);
+      await letGo();
+    }
+    expect(found).toEqual(sends);
   });
 });

@@ -46,7 +46,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   // Nothing has the focus here: where it goes is tested in buttons.test.tsx, which has a document.
   const body = {};
-  vi.stubGlobal('document', { body, activeElement: body });
+  vi.stubGlobal('document', { body, activeElement: body, addEventListener() {} });
   watch = {
     id: 7,
     kind: 'query',

@@ -11,7 +11,7 @@ import {
   storedOf,
 } from '../../chat/proposal.ts';
 import { t } from '../../strings.ts';
-import { Button, formatTime, useFocusHeld, WordedText } from '../../ui.tsx';
+import { Button, formatTime, hasGoneOn, useFocusHeld, WordedText } from '../../ui.tsx';
 import { AS_TITLE, Name, Theirs } from './Reply.tsx';
 
 const c = t.chat;
@@ -107,6 +107,7 @@ export function ProposalCard({
     setDecided(true);
     await controller.decide(what);
     // The button pressed goes with the card's next state: the focus is the card's, unless it moved on.
+    if (hasGoneOn()) return;
     const at = document.activeElement;
     if (at === document.body || box.current?.contains(at)) box.current?.focus();
   }

@@ -73,6 +73,9 @@ export const hooks = {
   },
 };
 
+/** A press comes this long after what was before it: one sooner is left out (`Button`, ui.tsx). */
+const PRESS_AFTER_MS = 500;
+
 /** Draws `root` and keeps it. `pass` lets this much time go by (of vitest's fake timers). */
 export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<unknown>) {
   let places = new Map<string, Place>();
@@ -150,6 +153,7 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
   };
   /** As a browser sends a form, by its button or by Enter: that is a press of its submit button first. */
   async function submit() {
+    await settle(PRESS_AFTER_MS);
     let stopped = false;
     const button = one('button', (e) => e.props.type === 'submit');
     if (button.props.disabled === true) return;
@@ -192,10 +196,12 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
     ticked: () => one('input', (e) => e.props.type === 'checkbox').props.checked,
     tick: (checked: boolean) =>
       act(one('input', (e) => e.props.type === 'checkbox').props.onChange, { target: { checked } }),
-    press: (name: string) =>
-      act(one('button', (e) => e.text === name && e.props.disabled !== true).props.onClick, {
+    press: async (name: string) => {
+      await settle(PRESS_AFTER_MS);
+      await act(one('button', (e) => e.text === name && e.props.disabled !== true).props.onClick, {
         preventDefault() {},
-      }),
+      });
+    },
     submit,
     after: settle,
   };

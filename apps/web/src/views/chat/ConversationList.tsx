@@ -2,6 +2,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { type ListController, previewText } from '../../chat/list.ts';
 import { drawable } from '../../chat/visible.ts';
+import { nameAmong } from '../../names.ts';
 import { t } from '../../strings.ts';
 import { Button, formatTime, LoadMore, Message, useFocusHeld, WordedText } from '../../ui.tsx';
 import { Theirs } from './Reply.tsx';
@@ -86,15 +87,25 @@ export function ConversationList({
       <ul className="plain">
         {items?.map((item) => {
           const preview = previewText(item);
+          const words = drawable(preview);
+          const name = nameAmong(item, items, (x) => [
+            drawable(previewText(x)),
+            formatTime(x.createdAt),
+          ]);
           return (
             <li key={item.id} className="card">
-              <button type="button" className="link" onClick={() => onOpen(item.id)}>
+              <button
+                type="button"
+                className="link"
+                aria-label={name === words ? undefined : name}
+                onClick={() => onOpen(item.id)}
+              >
                 <Theirs text={preview} />
               </button>
               <p className="muted">{formatTime(item.createdAt)}</p>
               <div className="actions">
                 <Button
-                  aria-label={c.removeLabel(drawable(preview))}
+                  aria-label={c.removeLabel(name)}
                   closed={removing !== null}
                   onClick={() => {
                     hold();

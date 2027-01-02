@@ -1,5 +1,6 @@
 import { type FormEvent, useRef, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
+import { nameAmong } from '../names.ts';
 import { t } from '../strings.ts';
 import { Button, formatTime, Message, useFocusHeld } from '../ui.tsx';
 
@@ -31,11 +32,25 @@ function originOf(address: string | undefined): string | null {
   }
 }
 
+/**
+ * What a channel's buttons say they act on: its name, and where another has it too its kind, then its
+ * host. No more of the address is said: a topic, or the path of a webhook, can be its only secret.
+ */
+export function channelName(channel: Channel, all: readonly Channel[]): string {
+  return nameAmong(channel, all, ({ name, type, config }) => {
+    const address = config.serverUrl ?? config.url ?? '';
+    return [name, type, ...(URL.canParse(address) ? [new URL(address).host] : [])];
+  });
+}
+
 interface Props {
   channel?: Channel;
+  /** What its buttons act on, for their accessible names; none for the form that adds one. */
+  name?: string;
   changed: (channel: Channel) => void;
 }
-export function ChannelForm({ channel, changed }: Props) {
+export function ChannelForm({ channel, name, changed }: Props) {
+  // While it saves the fields are read-only: what is typed then would go with the form.
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState(channel?.type ?? 'webhook');
   const [busy, setBusy] = useState(false);
@@ -49,7 +64,7 @@ export function ChannelForm({ channel, changed }: Props) {
   const holdAtForm = useFocusHeld(form);
   const holdAtOpener = useFocusHeld(opener);
   const title = channel ? t.editChannel : t.addChannel;
-  const about = channel?.name ?? t.newChannel;
+  const about = name ?? t.newChannel;
   const config = channel?.config;
   const from = originOf(config?.serverUrl ?? config?.url);
   const to = address === null ? from : originOf(address);
@@ -96,7 +111,7 @@ export function ChannelForm({ channel, changed }: Props) {
       <div className="actions">
         <Button
           ref={opener}
-          about={channel?.name}
+          about={name}
           onClick={() => {
             holdAtForm();
             setOpen(true);
@@ -112,7 +127,7 @@ export function ChannelForm({ channel, changed }: Props) {
     <form
       ref={form}
       tabIndex={-1}
-      aria-label={channel ? t.about(title, channel.name) : title}
+      aria-label={name === undefined ? title : t.about(title, name)}
       className={channel ? 'channel-form' : 'card channel-form'}
       onSubmit={save}
     >
@@ -121,7 +136,7 @@ export function ChannelForm({ channel, changed }: Props) {
         {!channel && (
           <label>
             {t.channelType}
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+            <select value={kind} disabled={busy} onChange={(e) => setKind(e.target.value)}>
               <option value="webhook">Webhook</option>
               <option value="ntfy">ntfy</option>
             </select>
@@ -129,13 +144,14 @@ export function ChannelForm({ channel, changed }: Props) {
         )}
         <label>
           {t.channelName}
-          <input name="name" defaultValue={channel?.name} required maxLength={80} />
+          <input name="name" defaultValue={channel?.name} readOnly={busy} required maxLength={80} />
         </label>
         <label>
           {kind === 'ntfy' ? t.ntfyServer : t.webhookUrl}
           <input
             name="url"
             type="url"
+            readOnly={busy}
             required
             defaultValue={config?.serverUrl ?? config?.url}
             onChange={(e) => setAddress(e.target.value)}
@@ -145,7 +161,7 @@ export function ChannelForm({ channel, changed }: Props) {
           <>
             <label>
               {t.ntfyTopic}
-              <input name="topic" required defaultValue={config?.topic} />
+              <input name="topic" required readOnly={busy} defaultValue={config?.topic} />
             </label>
             <label>
               {t.ntfyPriority}
@@ -154,6 +170,7 @@ export function ChannelForm({ channel, changed }: Props) {
                 type="number"
                 min="1"
                 max="5"
+                readOnly={busy}
                 defaultValue={config?.priority}
               />
             </label>
@@ -161,7 +178,11 @@ export function ChannelForm({ channel, changed }: Props) {
         ) : (
           <label>
             {t.secretHeader}
-            <input name="header" defaultValue={config?.secretHeader ?? 'X-Agentic-Dasher-Secret'} />
+            <input
+              name="header"
+              readOnly={busy}
+              defaultValue={config?.secretHeader ?? 'X-Agentic-Dasher-Secret'}
+            />
           </label>
         )}
         <label>
@@ -171,6 +192,7 @@ export function ChannelForm({ channel, changed }: Props) {
             type="password"
             autoComplete="new-password"
             disabled={clear}
+            readOnly={busy}
             onChange={(e) => setSecretTyped(e.target.value !== '')}
           />
         </label>
@@ -179,7 +201,13 @@ export function ChannelForm({ channel, changed }: Props) {
           <>
             <small>{t.keepChannelSecret}</small>
             <label className="inline">
-              <input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={clear}
+                // It has no `readOnly`, and can have the focus: Enter in it sends the form.
+                aria-disabled={busy || undefined}
+                onChange={(e) => !busy && setClear(e.target.checked)}
+              />
               {t.clearChannelSecret}
             </label>
           </>
@@ -207,7 +235,15 @@ export function ChannelForm({ channel, changed }: Props) {
   );
 }
 
-export function ChannelRow({ channel, changed }: { channel: Channel; changed: Props['changed'] }) {
+export function ChannelRow({
+  channel,
+  name,
+  changed,
+}: {
+  channel: Channel;
+  name: string;
+  changed: Props['changed'];
+}) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -259,26 +295,26 @@ export function ChannelRow({ channel, changed }: { channel: Channel; changed: Pr
         text={refused ? t.channelRefused(refused.messages, formatTime(refused.since)) : null}
       />
       <div className="actions">
-        <Button closed={busy} about={channel.name} onClick={() => act('test')}>
+        <Button closed={busy} about={name} onClick={() => act('test')}>
           {t.test}
         </Button>
         {channel.type !== 'in_app' && (
           <>
             <Button
               closed={busy}
-              about={channel.name}
+              about={name}
               onClick={() => act(channel.enabled ? 'disable' : 'enable')}
             >
               {channel.enabled ? t.disableChannel : t.enableChannel}
             </Button>
-            <Button closed={busy} about={channel.name} onClick={() => act('remove')}>
+            <Button closed={busy} about={name} onClick={() => act('remove')}>
               {t.removeChannel}
             </Button>
           </>
         )}
       </div>
       {(channel.type === 'ntfy' || channel.type === 'webhook') && (
-        <ChannelForm changed={changed} channel={channel} />
+        <ChannelForm changed={changed} channel={channel} name={name} />
       )}
       <Message kind="warn" text={channel.secretCleared ? t.channelSecretCleared : null} />
       <Message kind="muted" text={testing ? t.testWaiting : null} />

@@ -111,6 +111,9 @@ it('takes its own old answer away at a new press, and keeps its room for the row
   await press('one.example.ca');
   expect(room()).toBe('0px');
   const letGo = held(() => Response.json({ created: false }));
+  // No double press: that one is left out.
+  const later = performance.now() + 500;
+  vi.spyOn(performance, 'now').mockReturnValue(later);
   await press('one.example.ca');
   expect(said('status')).toEqual(['', '']);
   expect(room()).toBe('55.2px');

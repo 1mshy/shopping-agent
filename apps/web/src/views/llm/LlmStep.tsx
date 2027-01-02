@@ -8,6 +8,7 @@ import { request } from '../../http.ts';
 import {
   afterFix,
   type EndpointView,
+  endpointName,
   missingSaid,
   type RoleOutcome,
   refusalSaid,
@@ -25,6 +26,8 @@ const STEP_DONE = '/settings/setup.llmStepDone';
 
 export function LlmStep({ onDone }: { onDone: () => void }) {
   const [said, setSaid] = useState<readonly Said[]>([]);
+  /** Counts the answers of the forms to fix, so that the same sentence is announced again. */
+  const [answers, setAnswers] = useState(0);
   const [passed, setPassed] = useState(false);
   const [missing, setMissing] = useState<readonly LlmEndpointRole[]>([]);
   const [toFix, setToFix] = useState<readonly EndpointView[]>([]);
@@ -57,6 +60,7 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
   function changed(id: number, next: EndpointView | null, lines: readonly Said[]) {
     hold();
     setSaid(lines);
+    setAnswers((n) => n + 1);
     setToFix((rows) => afterFix(rows, id, next));
     if (next !== null && next.disabledAt === null) {
       setMissing((m) => stillMissing(m, next.role));
@@ -81,7 +85,7 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
         {l.stepTitle}
       </h1>
       <p>{l.stepIntro}</p>
-      <SaidList said={passed ? [...said, ...missingSaid(missing)] : said} />
+      <SaidList said={passed ? [...said, ...missingSaid(missing)] : said} nth={answers} />
       {passed ? (
         <div className="actions">
           <button type="button" className="primary" onClick={onDone}>
@@ -96,6 +100,7 @@ export function LlmStep({ onDone }: { onDone: () => void }) {
         <FixEndpoint
           key={e.id}
           endpoint={e}
+          name={endpointName(e, toFix)}
           onChanged={(next, lines) => changed(e.id, next, lines)}
         />
       ))}

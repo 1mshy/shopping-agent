@@ -14,7 +14,6 @@ import { type FormEvent, useState } from 'react';
 import { request } from '../../http.ts';
 import {
   type EndpointView,
-  endpointName,
   type PriceForm,
   priceForm,
   recordEditBody,
@@ -50,11 +49,14 @@ const label = (key: string) => worded(l.capability, key, key).text;
 
 export function RecordEditor({
   endpoint,
+  name,
   onSaved,
   onConflict,
   onEdit,
 }: {
   endpoint: EndpointView;
+  /** What its Save acts on, for the button's accessible name. */
+  name: string;
   onSaved: (next: EndpointView, said: readonly Said[]) => void;
   /** The endpoint changed meanwhile: the caller shows the fresh one (this editor remounts). */
   onConflict: (fresh: EndpointView | null) => void;
@@ -184,7 +186,7 @@ export function RecordEditor({
       <p className="muted">{l.keptAsStored}</p>
       <SaidList said={said} />
       <div className="actions">
-        <Button type="submit" className="primary" closed={busy} about={endpointName(endpoint)}>
+        <Button type="submit" className="primary" closed={busy} about={name}>
           {busy ? t.saving : t.save}
         </Button>
       </div>
