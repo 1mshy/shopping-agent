@@ -92,8 +92,8 @@ tokens. In `error_503` a probe is sent and fails at every slot after the "down" 
 second searches have just opened the breakers, and the arm shows that none of them brings a "back"
 before the server answers again.
 
-The same check fails when a breaker counted a failure, or its open window was set to a later end,
-while nobody searched: a probe that fails is not to be counted, nor to hold back a person's calls. The
+The same check fails when a breaker's count stands higher, or its open window ends later, than before
+the slot, while nobody searched: a probe that fails is not to be counted, nor to hold back a person's calls. The
 breakers are read when the searches before a slot have ended and again two minutes after the slot, at
 every slot. So that a slot's health run cannot fall among the searches, they begin three minutes before
 it; a run in which they still reach it stops with an error and gives no verdict.
@@ -117,7 +117,10 @@ What it does not show:
 - **A failure other than a 503.** No other failed answer is played: a "back" after a 401, a 404, a 429
   or a probe that timed out would not be seen here (`apps/server/test/llm` has such cases).
 - **What moved a breaker.** Its count and its window are compared before and after a slot. One that was
-  moved and put back between the two looks, or moved while a search ran, is not seen.
+  moved and put back between the two looks, or moved while a search ran, is not seen. Nor is a count
+  that was set back to 0, whether or not a failure was counted after it: a product whose failed probe
+  closes the breaker passes, and so does one that counts a failure just after the probe that worked.
+  Nor is a move between the look after one slot and the searches before the next.
 - **An outage of a part.** Both endpoints go down and come back at the same slot. One that fails later
   than the other, or stays down longer, is told after an hour (S§5.7); the drill has no such arm
   (`apps/server/test/llm/health-outage.test.ts` has the cases).
