@@ -1319,20 +1319,21 @@ describe('in a search and in the chat', () => {
   });
 });
 
+/** A button, and a field beside it, that go together. */
+function Held({ field, gone }: { field: ReactNode; gone: boolean }) {
+  const to = useRef<HTMLHeadingElement>(null);
+  const hold = useFocusHeld(to);
+  return (
+    <>
+      <h2 ref={to} tabIndex={-1}>
+        Here
+      </h2>
+      {!gone && <Button onClick={hold}>Remove</Button>}
+      {!gone && field}
+    </>
+  );
+}
 describe('a key in a field that Tab led to, and that goes with the answer', () => {
-  function Held({ field, gone }: { field: ReactNode; gone: boolean }) {
-    const to = useRef<HTMLHeadingElement>(null);
-    const hold = useFocusHeld(to);
-    return (
-      <>
-        <h2 ref={to} tabIndex={-1}>
-          Here
-        </h2>
-        {!gone && <Button onClick={hold}>Remove</Button>}
-        {!gone && field}
-      </>
-    );
-  }
   const ARROWS = ['ArrowUp', 'ArrowDown'];
   const ENDS = ['Home', 'End'];
   const PAGES = ['PageUp', 'PageDown'];
